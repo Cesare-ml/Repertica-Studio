@@ -45,6 +45,7 @@ const ERROR_LABELS: Record<string, string> = {
   payment_already_recorded: 'Il pagamento è già stato registrato.',
   no_winner: 'L’asta non ha un vincitore.',
   payment_unavailable: 'Questa asta non ha un termine di pagamento.',
+  not_a_test_auction: 'Si possono eliminare solo le aste di prova.',
   invalid_payment: 'Richiesta non valida.',
 };
 /** Public address of the auction pages (the service the Desktop is connected to). */
@@ -89,7 +90,7 @@ const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
       <caption class="sr-only">{{ tr('Aste del profilo selezionato') }}</caption>
       <thead><tr><th>{{ tr('Opera') }}</th><th>{{ tr('Stato') }}</th><th>{{ tr('Offerta guida') }}</th><th>{{ tr('Offerte') }}</th><th>{{ tr('Chiusura') }}</th><th><span class="sr-only">{{ tr('Azione') }}</span></th></tr></thead>
       <tbody><tr *ngFor="let a of auctions" [class.selected]="a.auctionId === selected?.auctionId">
-        <td><strong>{{ a.title }}</strong></td><td>{{ tr(stateLabel(a.state)) }}</td>
+        <td><strong>{{ a.title }}</strong> <small class="od-test" *ngIf="a.test">{{ tr('Asta di prova') }}</small></td><td>{{ tr(stateLabel(a.state)) }}</td>
         <td>{{ a.currentAmount === null ? tr('Nessuna offerta') : euro(a.currentAmount) }}</td><td>{{ a.bidCount }}</td>
         <td>{{ when(a.endsAt, 'short') }}</td>
         <td><button type="button" (click)="open(a)" [attr.aria-label]="tr('Gestisci') + ': ' + a.title">{{ tr('Gestisci') }}</button></td>
@@ -109,6 +110,7 @@ const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
       <div class="online-actions">
         <button type="button" (click)="refreshDetail()" [disabled]="busy">{{ tr('Aggiorna dal server') }}</button>
         <button type="button" class="primary" *ngIf="winnerMail" (click)="writeToWinner()">{{ tr('Scrivi al vincitore') }}</button>
+        <button type="button" class="danger" *ngIf="a.test" (click)="removeTest()" [disabled]="busy">{{ tr('Elimina l’asta di prova') }}</button>
       </div>
       <dl>
         <div><dt>{{ tr('Stato') }}</dt><dd>{{ tr(stateLabel(a.state)) }}</dd></div>
@@ -124,6 +126,7 @@ const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
         <div><dt>{{ tr('Ultima offerta') }}</dt><dd>{{ latestBid ? euro(latestBid.amount) : tr('Nessuna offerta') }}</dd></div>
         <div><dt>{{ tr('Ultimo aggiornamento') }}</dt><dd>{{ loadedAt ? when(loadedAt, 'short') : tr('Mai') }}</dd></div>
       </dl>
+      <p class="online-note" *ngIf="a.test">{{ tr('Asta di prova: non compare nel sito né negli elenchi, la apri solo con questo link:') }} <a [href]="publicAddress(a, 'it')" target="_blank" rel="noopener">{{ publicAddress(a, 'it') }}</a> <button type="button" class="link" (click)="copyText(publicAddress(a, 'it'))">{{ tr('Copia indirizzo') }}</button></p>
       <p class="online-note" *ngIf="a.state === 'awarded'">{{ tr('Aggiudicazione non significa pagamento: nessuna vendita viene registrata automaticamente nell’archivio.') }}</p>
       <p class="online-alert" *ngIf="consistency === 'mismatch'">{{ tr('Offerta guida e cronologia del server non coincidono: aggiorna dal server. Nulla viene corretto qui.') }}</p>
 
@@ -315,6 +318,7 @@ const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
 .od-status{padding:4px 10px;border-radius:999px;background:#eef2ef;color:#33433b;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em}
 .od-status[data-state="live"]{background:#e6f2e9;color:#2f6b45}.od-status[data-state="cancelled"]{background:#fbeaea;color:#8a2b2b}
 .od-section{border-top:1px solid #edf0ee;padding-top:10px;display:grid;gap:8px}
+.od-test{display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;background:#f2e3d0;color:#7a5530;font-size:11px;text-transform:uppercase;letter-spacing:.08em}
 .od-eyebrow{margin:0;font-size:11px;text-transform:uppercase;letter-spacing:.12em;color:#657b6e}
 .od-filters{display:flex;gap:16px;flex-wrap:wrap}.od-filters label{display:flex;gap:6px;align-items:center;font-size:13px}
 .od-section textarea{width:100%;box-sizing:border-box;resize:vertical}
@@ -476,6 +480,21 @@ export class AuctionOnlineComponent implements OnInit {
     if (!bid?.bidderEmail || !auction || auction.state !== 'awarded' || auction.winningAmount === null) return null;
     try { return winnerMailDraft({ email: bid.bidderEmail, name: bid.bidderName, title: auction.title, amountCents: auction.winningAmount }); }
     catch { return null; }
+  }
+
+  /** Removes a test auction from every page, after confirmation; the server refuses anything that is not a test auction. */
+  async removeTest(): Promise<void> {
+    const auction = this.selected;
+    if (!auction?.test) return;
+    if (!(await confirmed(this.tr('Eliminare questa asta di prova? Sparisce da ogni pagina e non accetta più offerte. L’operazione non si annulla.')))) return;
+    await this.run(async () => {
+      const outcome = await this.online.manager.removeTestAuction(auction.auctionId);
+      if (outcome.needsSignIn) { await this.online.refreshStatus(); throw new Error('sign_in_required'); }
+      if (!outcome.ok) throw new Error(outcome.code ?? 'unknown');
+      this.closeDetail();
+      await this.loadAuctions();
+      this.notice = this.tr('Asta di prova eliminata.');
+    });
   }
 
   /** "3 giorni" / "36 ore": the window the artist chose, in the interface language. */

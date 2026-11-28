@@ -184,6 +184,13 @@ const REFUSALS: Record<string, string> = {
             <small>{{ tr('L’asta risulta annullata e l’opera non è venduta.') }}</small></span></label>
         <p class="auctions-muted">{{ tr('Sulla piattaforma non passano pagamenti: scaduto il termine sei tu a dire se il vincitore ha pagato.') }}</p>
       </fieldset>
+      <fieldset class="auctions-payment">
+        <legend>{{ tr('Asta di prova') }}</legend>
+        <label class="auctions-choice">
+          <input type="checkbox" name="auction-test" [ngModel]="editing.test === true" (ngModelChange)="editing.test = $event; reviewed = false">
+          <span><strong>{{ tr('Questa è un’asta di prova') }}</strong>
+            <small>{{ tr('Non compare in home, nell’elenco delle aste né nella tua pagina: si apre solo con il suo link, segnata come prova. Offerte ed email funzionano davvero. Non conta nel limite mensile e puoi eliminarla quando vuoi.') }}</small></span></label>
+      </fieldset>
     </div>
     <div class="auctions-row">
       <button type="button" (click)="cancelEdit()">{{ tr('Annulla') }}</button>
@@ -364,7 +371,8 @@ export class AuctionsComponent implements OnInit, OnChanges {
       startingAmount: euroToCents(this.startingText), minimumIncrementAmount: euroToCents(this.incrementText),
       reserveAmount: this.reserveText.trim() ? euroToCents(this.reserveText) ?? -1 : null,
       artistEmail: e.artistEmail ?? '', winnerMode: e.winnerMode ?? 'contact_privately', winnerSubject: e.winnerSubject ?? '',
-      winnerBody: e.winnerBody ?? '', paymentDays: e.paymentDays ?? null, ifUnpaid: e.ifUnpaid ?? 'second_bidder' };
+      winnerBody: e.winnerBody ?? '', paymentDays: e.paymentDays ?? null, ifUnpaid: e.ifUnpaid ?? 'second_bidder',
+      ...(e.test === true ? { test: true } : {}) };
   }
 
   save(): void {
@@ -457,7 +465,7 @@ export class AuctionsComponent implements OnInit, OnChanges {
       startsAt: 'Inizio (UTC)', endsAt: 'Fine (UTC)', startingAmount: 'Prezzo di partenza (centesimi)',
       minimumIncrementAmount: 'Rilancio minimo (centesimi)', currency: 'Valuta', reserveAmount: 'Prezzo di riserva (centesimi)',
       artistEmail: 'La tua email', winnerMode: 'Contatto con il vincitore', winnerSubject: 'Oggetto dell’email di vittoria',
-      winnerBody: 'Messaggio per il vincitore', paymentDays: 'Termine di pagamento (giorni)', ifUnpaid: 'Se il vincitore non paga', mainImage: 'Fotografia principale', year: 'Anno', technique: 'Tecnica',
+      winnerBody: 'Messaggio per il vincitore', paymentDays: 'Termine di pagamento (giorni)', ifUnpaid: 'Se il vincitore non paga', test: 'Asta di prova', mainImage: 'Fotografia principale', year: 'Anno', technique: 'Tecnica',
       support: 'Supporto', dimensions: 'Misure' };
     return this.tr(labels[field] ?? field);
   }
@@ -467,6 +475,7 @@ export class AuctionsComponent implements OnInit, OnChanges {
     if (row.field === 'winnerMode') {
       return this.tr(row.value === 'custom_email' ? 'Il vincitore riceve una mia email di vittoria' : 'Ricevo i dati del vincitore e lo contatto io');
     }
+    if (row.field === 'test') return this.tr('Sì');
     if (row.field === 'ifUnpaid') {
       return this.tr(row.value === 'cancel_sale' ? 'La vendita viene annullata' : 'Passa al secondo miglior offerente');
     }

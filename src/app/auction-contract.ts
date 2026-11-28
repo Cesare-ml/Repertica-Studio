@@ -61,6 +61,8 @@ export interface AuctionSummary {
   readonly paymentRecorded: boolean;
   /** Null for auctions published without payment terms (and for servers that do not send it). */
   readonly payment: PaymentView | null;
+  /** A test auction: not listed anywhere, reached only by its link; the artist can remove it. */
+  readonly test: boolean;
   readonly version: number;
 }
 
@@ -135,7 +137,7 @@ export function parseAuction(input: unknown): AuctionSummary {
     minimumNextBidAmount: cents(o['minimumNextBidAmount']),
     bidCount: count(o['bidCount']), cancelledBidCount: count(o['cancelledBidCount']),
     winnerBidId: nullable(o['winnerBidId'], id), winningAmount: nullable(o['winningAmount'], cents),
-    studioArtworkId, paymentRecorded, payment, version: count(o['version']),
+    studioArtworkId, paymentRecorded, payment, test: o['test'] === undefined ? false : bool(o['test']), version: count(o['version']),
   });
 }
 
@@ -156,6 +158,13 @@ function parsePayment(input: unknown): PaymentView {
   const dueAt = nullable(p['dueAt'], utcInstant), paidAt = nullable(p['paidAt'], utcInstant);
   if ((status === 'none') !== (dueAt === null) || (status === 'paid') !== (paidAt !== null)) fail();
   return Object.freeze({ ...parsePaymentTerms(p), status: status as PaymentView['status'], round, dueAt, paidAt });
+}
+
+/** POST /api/artist/auctions/:id/removal: a test auction removed from every page. */
+export function parseRemoval(input: unknown): { readonly auctionId: string; readonly removedAt: string } {
+  const o = record(input);
+  if (o['removed'] !== true) fail();
+  return Object.freeze({ auctionId: id(o['auctionId']), removedAt: utcInstant(o['removedAt']) });
 }
 
 /** What the server did with the artist's record of the winner's payment. */
@@ -273,6 +282,7 @@ export interface AuctionTermsView {
   readonly winner: WinnerTerms;
   /** Null for auctions published without payment terms. */
   readonly payment: PaymentTerms | null;
+  readonly test: boolean;
 }
 
 /** GET /api/artist/auctions/:id/terms: null when the server has no terms for the auction. */
@@ -285,7 +295,8 @@ export function parseTerms(input: unknown): AuctionTermsView | null {
     : w['mode'] === 'contact_privately' ? { mode: 'contact_privately' } : fail();
   return Object.freeze({ rulesVersion: text(t['rulesVersion'], 40), showClosedPublicly: bool(t['showClosedPublicly']),
     artistEmail: text(t['artistEmail'], 254, 3), winner: Object.freeze(winner),
-    payment: t['payment'] === undefined || t['payment'] === null ? null : parsePaymentTerms(t['payment']) });
+    payment: t['payment'] === undefined || t['payment'] === null ? null : parsePaymentTerms(t['payment']),
+    test: t['test'] === undefined ? false : bool(t['test']) });
 }
 
 /** An address the artist blocked: the server returns only a hint ("a***@example.com"), never the address. */
