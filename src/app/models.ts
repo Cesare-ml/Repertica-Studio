@@ -106,7 +106,7 @@ export interface Artwork {
 export type ArtworkInput = Pick<Artwork,
   'title' | 'year' | 'technique' | 'support' | 'width_cm' |
   'height_cm' | 'depth_cm' | 'description' | 'location' | 'status' | 'signed' | 'final_varnish' | 'framed' | 'artist_coefficient_override' | 'fixed_price_cents'
-> & { id?: string; code?: string | null };
+> & { id?: string; code?: string | null; expected_updated_at?: string };
 /** For a new artwork the archive code is assigned by the application. */
 export type NewArtworkRecord = ArtworkInput;
 export interface NewSaleInput {
@@ -173,9 +173,9 @@ export interface GalleryImage {
   caption: string | null; created_at: string; sort_order: number; kind: PhotoKind;
 }
 
-export type MediaProblem = 'unsafe_path' | 'missing' | 'unreadable' | 'not_regular' | 'invalid_size' | 'invalid_header' | 'invalid_snapshot';
+export type MediaProblem = 'unsafe_path' | 'missing' | 'unreadable' | 'not_regular' | 'invalid_size' | 'invalid_header' | 'invalid_snapshot' | 'invalid_metadata' | 'hash_mismatch';
 export interface MediaIssue {
-  artworkId: string; imageId: string | null; role: 'primary' | 'gallery' | 'certificate' | 'collector' | 'media';
+  artworkId: string; imageId: string | null; role: 'primary' | 'gallery' | 'certificate' | 'collector' | 'media' | 'raw';
   path: string; problem: MediaProblem;
 }
 export interface MediaAudit {
@@ -192,7 +192,7 @@ export interface Collector {
   created_at: string; updated_at: string;
 }
 export type CollectorInput = Pick<Collector, 'first_name' | 'last_name' | 'email' | 'phone' | 'address' | 'notes' |
-  'birth_date' | 'birth_time' | 'birth_place' | 'instagram' | 'facebook' | 'tiktok' | 'website' | 'linkedin'> & { id?: string };
+  'birth_date' | 'birth_time' | 'birth_place' | 'instagram' | 'facebook' | 'tiktok' | 'website' | 'linkedin'> & { id?: string; expected_updated_at?: string };
 export interface CollectorImage {
   id: string; collector_id: string; kind: 'PROFILE' | 'PHOTO'; image_path: string; created_at: string;
 }
@@ -320,7 +320,7 @@ export type BackupScheduleInput = Pick<BackupScheduleStatus,
 export interface McpClientStatus {
   id: string; name: string; configPath: string; appFound: boolean; configured: boolean; upToDate: boolean; error: string | null;
 }
-export interface McpSetup { command: string; args: string[]; dataDir: string; }
+export interface McpSetup { serverName: string; command: string; args: string[]; dataDir: string; }
 
 export interface UpdateReply {
   status: 'available' | 'current' | 'not_configured' | 'check_failed' | 'invalid_release' | 'busy' | 'stale'

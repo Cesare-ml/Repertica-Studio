@@ -1,3 +1,4 @@
+import { loadCertificatePreview } from './certificate-preview';
 import { CommonModule } from '@angular/common';
 import { ChangeDetectorRef, Component, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -7,6 +8,8 @@ import { locale as osLocale } from '@tauri-apps/plugin-os';
 import { AppLanguage, chooseLanguage, translate } from './i18n';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
+import { readImportFile, importErrorParts, type ArtworkMetadataPreview } from './artwork-metadata-import';
+import { BatchImportSession, type BatchProgress } from './archive-batch-progress';
 import { csvRegisterOptions, type CsvRegisterKind } from './csv-registers';
 import { PaymentPlanComponent } from './payment-plan.component';
 import { MediaCenterComponent } from './media-center.component';
@@ -22,7 +25,7 @@ import { buildSaleIndexes, filterArtworks, filterCollectors } from './archive-fi
 import type { ArtworkOrder, CollectorFilter } from './archive-filters';
 import { PHOTO_KINDS } from './models';
 import { MenuState, SUPPORTS, TECHNIQUES, menuStateFor, valueFor } from './artwork-options';
-import { EXAMPLE_SIZES, examplePriceCents, priceFieldsFor, priceModeOf, priceOf } from './pricing';
+import { EXAMPLE_SIZES, draftPriceFor, examplePriceCents, fixedPriceCentsFromEuros, priceFieldsFor, priceModeOf, priceOf } from './pricing';
 import type { PriceMode } from './pricing';
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
 import { badgeText, notificationContent } from './mail-sync';
@@ -225,6 +228,9 @@ export class AppComponent implements OnInit {
   galleryCaption = '';
   galleryKind: PhotoKind = 'OTHER';
   readonly photoKinds = PHOTO_KINDS;
+  importPhotoKindLabel(kind: string): string {
+    return this.tr(this.photoKinds.find(item => item.code === kind)?.label ?? kind);
+  }
   editingGalleryCaptionId: string | null = null;
   editingGalleryCaption = '';
   artworkDialog = false;
@@ -260,6 +266,7 @@ export class AppComponent implements OnInit {
     taxes_eur: 0, shipping_eur: 0, sold_at: today(), notes: null as string | null };
   certificateDraft: CertificateInput = { artwork_id: '', collector_name: null, notes: null, language: 'it', place: null };
   certificatePreview = false;
+  private certificateRequest = 0;
   certificateImage: string | null = null;
   private readonly placeKey = 'repertica-certificate-place';
   selectedCertificate: Certificate | null = null;
@@ -410,6 +417,7 @@ export class AppComponent implements OnInit {
     this.navigate('mail');
   }
   navigate(section: Section): void {
+    if (section !== 'settings') this.clearMetadataImport();
     this.section = section;
     this.mediaOpenId = null;
     this.search = '';
@@ -470,20 +478,20 @@ export class AppComponent implements OnInit {
   get mcpConfigJson(): string {
     const setup = this.mcpSetup;
     if (!setup) return '';
-    return JSON.stringify({ mcpServers: { 'repertica-studio': { command: setup.command, args: setup.args } } }, null, 2);
+    return JSON.stringify({ mcpServers: { [setup.serverName]: { command: setup.command, args: setup.args } } }, null, 2);
   }
   get mcpTomlSnippet(): string {
     const setup = this.mcpSetup;
     if (!setup) return '';
     // TOML literal strings need no escaping of backslashes.
     const literal = (value: string) => value.includes("'") ? JSON.stringify(value) : `'${value}'`;
-    return `[mcp_servers.repertica-studio]\ncommand = ${literal(setup.command)}\nargs = [${setup.args.map(literal).join(', ')}]`;
+    return `[mcp_servers.${setup.serverName}]\ncommand = ${literal(setup.command)}\nargs = [${setup.args.map(literal).join(', ')}]`;
   }
   get mcpCommands(): string {
     const setup = this.mcpSetup;
     if (!setup) return '';
     const quote = (value: string) => `"${value}"`;
-    const call = `repertica-studio -- ${quote(setup.command)} ${setup.args.map(a => a.startsWith('--') ? a : quote(a)).join(' ')}`;
+    const call = `${setup.serverName} -- ${quote(setup.command)} ${setup.args.map(a => a.startsWith('--') ? a : quote(a)).join(' ')}`;
     return `codex mcp add ${call}\nclaude mcp add ${call}`;
   }
   async copyText(text: string): Promise<void> {
@@ -594,7 +602,16 @@ export class AppComponent implements OnInit {
     }
   }
   private error(error: unknown): string {
-    return typeof error === 'string' ? error : error instanceof Error ? error.message : 'Operazione non riuscita';
+    const message = typeof error === 'string' ? error : error instanceof Error ? error.message : 'Operazione non riuscita';
+    return message === 'La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.' ? this.tr(message) : message;
+  }
+  private async refreshAfterStaleEdit(): Promise<void> {
+    const message = this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+    if (this.errorMessage !== message || this.busy) return;
+    // Refresh the list only: keep the unsaved draft and its original revision.
+    await this.refresh();
+    this.errorMessage = message;
+    this.change.detectChanges();
   }
   private async run(action: () => Promise<unknown>, success: string): Promise<boolean> {
     if (this.busy) return false;
@@ -634,7 +651,9 @@ export class AppComponent implements OnInit {
       not_regular: 'File non regolare o collegamento simbolico',
       invalid_size: 'Dimensione file non valida',
       invalid_header: 'Formato o intestazione non valida',
-      invalid_snapshot: 'Snapshot del certificato non valido'
+      invalid_snapshot: 'Snapshot del certificato non valido',
+      invalid_metadata: 'Metadati dell’allegato RAW non validi',
+      hash_mismatch: 'Integrità RAW compromessa (SHA-256 differente)'
     };
     return this.tr(labels[problem]);
   }
@@ -655,6 +674,153 @@ export class AppComponent implements OnInit {
       this.lastBackup = await api.createBackup(this.backupDestination);
     }, 'Backup completato e verificato. Conserva la cartella risultante in un luogo sicuro.');
   }
+  private readonly batchSession = new BatchImportSession<ArtworkMetadataPreview>({
+    preflight: api.preflightArchiveBatches,
+    review: api.reviewArchiveBatch,
+    commit: api.commitArchiveBatch
+  });
+  batchState: BatchProgress | null = null;
+  batchPreview: ArtworkMetadataPreview | null = null;
+  batchError = '';
+
+  private syncBatch(): void {
+    this.batchState = this.batchSession.state;
+    this.batchPreview = this.batchSession.preview;
+  }
+  private async batchAction(action: () => Promise<void>): Promise<void> {
+    if (this.busy || !this.initialized) return;
+    this.busy = true;
+    this.batchError = '';
+    try { await action(); }
+    catch { this.batchError = this.tr('Verifica del pacchetto non riuscita. Controlla la cartella e l’archivio.'); }
+    finally {
+      this.syncBatch();
+      this.busy = false;
+      this.change.detectChanges();
+    }
+  }
+  async chooseBatchFolder(): Promise<void> {
+    if (this.batchState || this.metadataImportUnknown) return;
+    await this.batchAction(async () => {
+      const directory = await open({directory:true, multiple:false, title:this.tr('Scegli cartella di migrazione')});
+      if (typeof directory !== 'string') return;
+      this.clearMetadataImport();
+      await this.batchSession.start(directory);
+    });
+  }
+  async reviewNextBatch(): Promise<void> {
+    if (this.batchState?.phase !== 'review') return;
+    await this.batchAction(() => this.batchSession.reviewNext());
+  }
+  async confirmReviewedBatch(): Promise<void> {
+    if (this.busy || !this.initialized || this.batchState?.phase !== 'confirm') return;
+    const state = this.batchState, preview = this.batchPreview, section = this.section;
+    if (!preview || !(await confirmed(this.tr('Importare solo il pacchetto in anteprima? I pacchetti già importati non saranno annullati.')))) return;
+    if (this.busy || !this.initialized || this.batchState !== state || this.batchPreview !== preview || this.section !== section) return;
+    await this.batchAction(async () => {
+      await this.batchSession.commitReviewed();
+      // Refresh even after a lost IPC response: the database may have changed.
+      this.syncBatch();
+      await this.refresh();
+    });
+  }
+  stopBatchImport(): void {
+    if (this.busy || !['review','confirm'].includes(this.batchState?.phase ?? '')) return;
+    this.batchSession.stop();
+    this.batchError = '';
+    this.syncBatch();
+  }
+  async resetBatchImport(): Promise<void> {
+    if (this.busy || !this.batchState) return;
+    const state = this.batchState, section = this.section;
+    const phase = state.phase;
+    if (!['complete','stopped','unknown'].includes(phase)) return;
+    if (phase === 'unknown' && !(await confirmed(this.tr('Ho controllato manualmente l’archivio e non ripeterò alla cieca il pacchetto incerto.')))) return;
+    if (this.busy || this.batchState !== state || this.section !== section) return;
+    this.batchSession.reset(phase === 'unknown');
+    this.batchError = '';
+    this.syncBatch();
+  }
+
+  metadataImport: ArtworkMetadataPreview | null = null;
+  private metadataSource: string | null = null;
+  metadataImportError = '';
+  metadataImported: number | null = null;
+  metadataImportUnknown = false;
+
+  clearMetadataImport(): void {
+    this.metadataImport = null;
+    this.metadataSource = null;
+    this.metadataImportError = '';
+    this.metadataImported = null;
+  }
+  private showMetadataImportError(error: unknown): void {
+    const {key, row} = importErrorParts(error);
+    const labels: Record<string,string> = {
+      size: 'Il file supera 16 MiB.',
+      format: 'Formato JSON di importazione non valido.',
+      count: 'Il file deve contenere da 1 a 1000 opere.',
+      invalid_row: 'Dati opera non validi. Riga:',
+      duplicate: 'Codice opera già presente. Riga:',
+      changed: 'Il contenuto è cambiato. Ripeti l’anteprima.',
+      relations: 'Relazioni o dati commerciali non validi o non supportati.',
+      collector_conflict: 'Collezionista già presente o ambiguo: nessuna fusione automatica.',
+      database: 'Importazione non riuscita. Verifica l’archivio e ripeti l’anteprima.'
+    };
+    this.metadataImportError = this.tr(labels[key]) + (row ? ' ' + row : '');
+  }
+  async chooseMetadataImport(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || this.busy || !this.initialized || this.batchState || this.metadataImportUnknown) return;
+    this.clearMetadataImport();
+    this.busy = true;
+    try {
+      const source = await readImportFile(file);
+      const preview = await api.previewArtworkMetadata(source);
+      if (this.section === 'settings') {
+        this.metadataSource = source;
+        this.metadataImport = preview;
+      }
+    } catch (error) { this.showMetadataImportError(error); }
+    finally { this.busy = false; this.change.detectChanges(); }
+  }
+  async confirmMetadataImport(): Promise<void> {
+    if (this.busy || !this.initialized || this.batchState || this.metadataImportUnknown || !this.metadataImport || this.metadataSource === null) return;
+    const source = this.metadataSource, preview = this.metadataImport, section = this.section;
+    const digest = preview.digest;
+    if (!(await confirmed(this.tr('Importare tutti i record in anteprima? Nessun record esistente sarà sostituito.')))) return;
+    if (this.busy || !this.initialized || this.batchState || this.metadataImportUnknown || this.metadataSource !== source || this.metadataImport !== preview || this.section !== section) return;
+    this.busy = true;
+    this.clearMetadataImport();
+    try {
+      // A rejected IPC or inconsistent acknowledgement can hide a committed write.
+      try {
+        const count = await api.importArtworkMetadata(source, digest);
+        if (count === preview.artworks.length && Number.isSafeInteger(count) && count > 0) {
+          this.metadataImported = count;
+        } else {
+          this.metadataImportUnknown = true;
+        }
+      } catch {
+        this.metadataImportUnknown = true;
+      }
+      // Refresh even on an uncertain reply, without losing an acknowledged success.
+      try { await this.refresh(); }
+      catch (error) { this.errorMessage = this.error(error); }
+    } finally { this.busy = false; this.change.detectChanges(); }
+  }
+
+  async acknowledgeMetadataImport(): Promise<void> {
+    if (this.busy || !this.initialized || !this.metadataImportUnknown) return;
+    const section = this.section;
+    if (!(await confirmed(this.tr('Ho controllato manualmente l’archivio e non ripeterò alla cieca il pacchetto incerto.')))) return;
+    if (this.busy || !this.initialized || !this.metadataImportUnknown || this.section !== section) return;
+    this.metadataImportUnknown = false;
+    this.change.detectChanges();
+  }
+
   async exportLedger(kind: CsvRegisterKind): Promise<void> {
     if (this.busy || !this.initialized) return;
     const option = csvRegisterOptions[kind];
@@ -693,11 +859,12 @@ export class AppComponent implements OnInit {
     }
   }
   async restoreSelectedBackup(): Promise<void> {
-    if (this.busy || !this.restoreCandidate) return;
-    const candidate = this.restoreCandidate;
+    if (this.busy || this.batchState || !this.restoreCandidate || this.metadataImportUnknown) return;
+    const candidate = this.restoreCandidate, preview = this.metadataImport, source = this.metadataSource;
     if (!(await confirmed('RIPRISTINO ARCHIVIO\n\nL’archivio locale attuale verrà sostituito con quello del backup. Una copia completa dell’archivio precedente verrà conservata accanto alla cartella dati.\n\nContinuare?'))) return;
-    // The native dialog is asynchronous: the inspected backup or operation may have changed.
-    if (this.busy || this.restoreCandidate !== candidate) return;
+    // A new backup, import preview or batch may have been selected while the dialog was open.
+    if (this.busy || this.batchState || this.metadataImportUnknown || this.restoreCandidate !== candidate || this.metadataImport !== preview || this.metadataSource !== source) return;
+    if (preview != null || source != null) this.clearMetadataImport();
     this.busy = true; this.errorMessage = ''; this.notice = '';
     try {
       this.lastRestore = await api.restoreBackup(candidate.directory);
@@ -905,13 +1072,11 @@ export class AppComponent implements OnInit {
   /** Price of the artwork in the form, recalculated as the measures, coefficient or fixed price change. */
   get draftPrice() {
     const d = this.artworkDraft;
-    const fixed = this.priceMode === 'fixed' ? d.fixed_price_cents : null;
-    const own = this.priceMode === 'coefficient' ? d.artist_coefficient_override : null;
-    return priceOf(d.width_cm, d.height_cm, this.priceRules, own, fixed);
+    return draftPriceFor(this.priceMode, d.width_cm, d.height_cm, this.priceRules, d.artist_coefficient_override, d.fixed_price_cents);
   }
   get fixedPriceEur(): number | null { return this.artworkDraft.fixed_price_cents === null ? null : this.artworkDraft.fixed_price_cents / 100; }
   setFixedPriceEur(value: number | null): void {
-    this.artworkDraft.fixed_price_cents = value === null || value === undefined || !Number.isFinite(value) ? null : Math.round(value * 100);
+    this.artworkDraft.fixed_price_cents = fixedPriceCentsFromEuros(value);
   }
   setPriceMode(mode: PriceMode): void {
     const d = this.artworkDraft;
@@ -1187,7 +1352,7 @@ export class AppComponent implements OnInit {
   }
   editArtwork(a: Artwork): void {
     this.artworkDraft = {
-      id: a.id, code: a.code, title: a.title, year: a.year, technique: a.technique,
+      id: a.id, expected_updated_at: a.updated_at, code: a.code, title: a.title, year: a.year, technique: a.technique,
       support: a.support, width_cm: a.width_cm, height_cm: a.height_cm,
       depth_cm: a.depth_cm, description: a.description, location: a.location, status: a.status,
       signed: a.signed, final_varnish: a.final_varnish, framed: a.framed,
@@ -1203,6 +1368,7 @@ export class AppComponent implements OnInit {
     this.artworkDraft = { ...this.artworkDraft, ...priced };
     if (this.artworkDraft.id) {
       if (await this.run(() => api.saveArtwork(this.artworkDraft), this.tr('Opera salvata'))) this.artworkDialog = false;
+      else await this.refreshAfterStaleEdit();
       return;
     }
     let sale: NewArtworkInput['sale'] = null;
@@ -1525,7 +1691,7 @@ export class AppComponent implements OnInit {
   }
   editCollector(c: Collector): void {
     this.collectorDraft = {
-      id: c.id, first_name: c.first_name, last_name: c.last_name, email: c.email, phone: c.phone,
+      id: c.id, expected_updated_at: c.updated_at, first_name: c.first_name, last_name: c.last_name, email: c.email, phone: c.phone,
       address: c.address, notes: c.notes, birth_date: c.birth_date, birth_time: c.birth_time,
       birth_place: c.birth_place, instagram: c.instagram, facebook: c.facebook, tiktok: c.tiktok,
       website: c.website, linkedin: c.linkedin
@@ -1556,6 +1722,7 @@ export class AppComponent implements OnInit {
   async saveCollector(): Promise<void> {
     if (this.collectorDraft.id) {
       if (await this.run(() => api.saveCollector(this.collectorDraft), this.tr('Collezionista salvato'))) this.collectorDialog = false;
+      else await this.refreshAfterStaleEdit();
       return;
     }
     const { id: _unused, ...record } = this.collectorDraft;
@@ -1870,33 +2037,62 @@ export class AppComponent implements OnInit {
       return null;
     } finally { this.busy = false; this.change.detectChanges(); }
   }
-  /** Frozen picture of the certificate: the exact file recorded in the snapshot, even if the cover changed since. */
-  private async certificatePicture(path: string | null | undefined): Promise<string | null> {
-    if (!path) return null;
-    try {
-      const id = await api.mediaIdForPath(path);
-      if (!id) return null;
-      const revision = (await api.mediaDetail(id)).revisions.find(r => r.image_path === path);
-      return (await api.mediaPreview(id, 1600, null, revision?.id ?? null)).data_url;
-    } catch { return null; }
-  }
-  async showCertificate(c: Certificate): Promise<void> {
+  async showCertificate(c: Certificate): Promise<boolean> {
+    const request = ++this.certificateRequest;
     this.selectedCertificate = c;
-    try { this.selectedSnapshot = JSON.parse(c.snapshot_json) as Artwork; }
-    catch { this.selectedSnapshot = null; }
+    this.selectedSnapshot = null;
     this.certificateImage = null;
+    this.certificatePreview = false;
+    this.errorMessage = '';
     this.change.detectChanges();
-    this.certificateImage = await this.certificatePicture(this.selectedSnapshot?.image_path);
-    this.change.detectChanges();
+    try {
+      const { snapshot, image } = await loadCertificatePreview(c.snapshot_json, c.artwork_id,
+        () => api.certificateImage(c.id, c.snapshot_json));
+      if (request !== this.certificateRequest) return false;
+      this.selectedSnapshot = snapshot;
+      this.certificateImage = image;
+      this.change.detectChanges();
+      return true;
+    } catch (error) {
+      if (request === this.certificateRequest) {
+        this.errorMessage = this.tr('Impossibile aprire il certificato: dati o fotografia storica non disponibili.') + ' ' + this.error(error);
+        this.change.detectChanges();
+      }
+      return false;
+    }
   }
   async previewCertificate(c: Certificate): Promise<void> {
-    await this.showCertificate(c);
+    const pending = this.showCertificate(c);
+    const request = this.certificateRequest;
+    if (!await pending || request !== this.certificateRequest) return;
     this.certificatePreview = true;
     this.change.detectChanges();
   }
-  closeCertificatePreview(): void { this.certificatePreview = false; }
+  closeCertificatePreview(): void {
+    ++this.certificateRequest;
+    this.certificatePreview = false;
+    this.selectedCertificate = null;
+    this.selectedSnapshot = null;
+    this.certificateImage = null;
+  }
   async printCertificate(c: Certificate): Promise<void> {
-    if (this.selectedCertificate?.id !== c.id || !this.selectedSnapshot) await this.showCertificate(c);
-    window.setTimeout(() => window.print(), 150);
+    const pending = this.showCertificate(c);
+    const request = this.certificateRequest;
+    if (!await pending || request !== this.certificateRequest) return;
+    try {
+      if (this.certificateImage) {
+        const image = document.querySelector<HTMLImageElement>('.print-only rp-certificate-sheet img');
+        if (!image) throw new Error('Historical photograph not rendered');
+        await image.decode();
+      }
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      if (request === this.certificateRequest) window.print();
+    } catch (error) {
+      if (request === this.certificateRequest) {
+        this.closeCertificatePreview();
+        this.errorMessage = this.tr('Impossibile aprire il certificato: dati o fotografia storica non disponibili.') + ' ' + this.error(error);
+        this.change.detectChanges();
+      }
+    }
   }
 }
