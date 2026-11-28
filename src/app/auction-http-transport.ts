@@ -121,6 +121,14 @@ export function createArtistV1Transport(port: HttpPort, tenantId: () => string |
       return { status: response.status, error: errorCode(response) };
     },
 
+    async postRemoval(auctionId, idempotencyKey) {
+      ensureId(auctionId, 'invalid_auction');
+      if (!KEY.test(idempotencyKey)) throw new Error('invalid_idempotency_key');
+      const response = answered(await port({ method: 'POST', path: `/api/artist/auctions/${auctionId}/removal`,
+        headers: { ...json, 'Idempotency-Key': idempotencyKey }, body: '{}' }));
+      return { status: response.status, error: errorCode(response), body: response.status === 200 ? response.body : undefined };
+    },
+
     async postPayment(auctionId, outcome, idempotencyKey) {
       ensureId(auctionId, 'invalid_auction');
       if (!KEY.test(idempotencyKey)) throw new Error('invalid_idempotency_key');

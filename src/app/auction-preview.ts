@@ -30,6 +30,8 @@ export interface AuctionDraft {
   /** Days the winner has to pay after the close (1 to 30) and what happens if they do not. */
   paymentDays?: number | null;
   ifUnpaid?: IfUnpaid;
+  /** A test auction: not listed anywhere, reached only by its link, outside the beta capacity (owner decision, 28 November 2026). */
+  test?: boolean;
 }
 
 /** Public artwork details shown on the auction page (Gestionale Opere), taken from the archive. */
@@ -137,7 +139,7 @@ export function preparePreview(draft: AuctionDraft, tenantId: string, idempotenc
   }
   const startingAmount = cents(draft.startingAmount);
   const reserve = draft.reserveAmount === null || draft.reserveAmount === undefined ? null : cents(draft.reserveAmount);
-  const terms = { ...winnerTerms(draft), payment: paymentTerms(draft) };
+  const terms = { ...winnerTerms(draft), payment: paymentTerms(draft), ...(draft.test === true ? { test: true } : {}) };
   if (media && !/^[a-f0-9]{64}$/.test(media.mainImageId)) throw new Error('image_required');
   const artwork = media?.artwork ? Object.fromEntries(Object.entries(media.artwork).filter(([, v]) => v !== null)) : null;
   const auctionId = `auc-${idempotencyKey}`;
@@ -165,7 +167,7 @@ export interface ReviewRow { readonly field: string; readonly value: string }
 export function reviewRows(draft: AuctionDraft, now: number = Date.now(), artwork: PublicArtwork | null = null): ReviewRow[] {
   const prepared = preparePreview(draft, 'review-offline', 'review-offline-0123456789', now);
   const body = JSON.parse(prepared.body) as { auction: Record<string, number | string>; details: Record<string, string>;
-    terms: { artistEmail: string; winner: { mode: WinnerMode; subject?: string; body?: string }; payment: { windowHours: number; ifUnpaid: IfUnpaid } } };
+    terms: { artistEmail: string; winner: { mode: WinnerMode; subject?: string; body?: string }; payment: { windowHours: number; ifUnpaid: IfUnpaid }; test?: boolean } };
   // Exactly the fields of the request; tenant and generated id are assigned at sign-in / send time.
   return [
     { field: 'title', value: body.details['title'] },
@@ -182,6 +184,7 @@ export function reviewRows(draft: AuctionDraft, now: number = Date.now(), artwor
       { field: 'winnerBody', value: body.terms.winner.body ?? '' }] : []),
     { field: 'paymentDays', value: String(body.terms.payment.windowHours / 24) },
     { field: 'ifUnpaid', value: body.terms.payment.ifUnpaid },
+    ...(body.terms.test === true ? [{ field: 'test', value: 'true' }] : []),
     // Gestionale Opere: the main image is required; it is re-encoded on this computer when publishing.
     { field: 'mainImage', value: 'main' },
     ...(artwork?.year ? [{ field: 'year', value: String(artwork.year) }] : []),

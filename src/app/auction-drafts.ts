@@ -36,7 +36,8 @@ function isDraft(value: unknown): value is LocalAuctionDraft {
     && (d['winnerSubject'] === undefined || str(d['winnerSubject'], 300))
     && (d['winnerBody'] === undefined || str(d['winnerBody'], 6000))
     && (d['paymentDays'] === undefined || d['paymentDays'] === null || days(d['paymentDays']))
-    && (d['ifUnpaid'] === undefined || IF_UNPAID.includes(d['ifUnpaid'] as IfUnpaid));
+    && (d['ifUnpaid'] === undefined || IF_UNPAID.includes(d['ifUnpaid'] as IfUnpaid))
+    && (d['test'] === undefined || typeof d['test'] === 'boolean');
 }
 
 export function loadDrafts(store: KeyValueStore): LocalAuctionDraft[] {
@@ -63,7 +64,7 @@ function pick(d: LocalAuctionDraft): LocalAuctionDraft {
     minimumIncrementAmount: d.minimumIncrementAmount, reserveAmount: d.reserveAmount ?? null,
     artistEmail: d.artistEmail ?? '', winnerMode: d.winnerMode ?? 'contact_privately', winnerSubject: d.winnerSubject ?? '',
     winnerBody: d.winnerBody ?? '', paymentDays: d.paymentDays ?? PAYMENT_DAYS_DEFAULT, ifUnpaid: d.ifUnpaid ?? 'second_bidder',
-    local: true, updatedAt: d.updatedAt };
+    ...(d.test === true ? { test: true } : {}), local: true, updatedAt: d.updatedAt };
 }
 
 function persist(store: KeyValueStore, drafts: LocalAuctionDraft[]): void {

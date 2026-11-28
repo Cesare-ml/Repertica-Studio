@@ -6,7 +6,7 @@
  * outcome is decided by re-reading the server state, and a failed re-read leaves the operation "pending
  * confirmation". Tests load it through tests/ts-resolve.mjs (extensionless imports, as the Angular build needs).
  */
-import { parseAuction, parseBidPage, parseEmailPolicy, parseParticipants, parsePaymentResult, parseTerms, type PaymentResult, type AuctionBid, type AuctionParticipant,
+import { parseAuction, parseBidPage, parseEmailPolicy, parseParticipants, parsePaymentResult, parseRemoval, parseTerms, type PaymentResult, type AuctionBid, type AuctionParticipant,
   type AuctionSummary, type AuctionTermsView, type CancelResult, CANCEL_REASONS, type CancelRequest, type EmailPolicy } from './auction-contract';
 import { newIdempotencyKey } from './auction-publications';
 import { afterTransport, beginOperation, confirmCancellation, confirmPublication, retry, type Operation } from './auction-operations';
@@ -25,6 +25,8 @@ export interface AuctionTransport {
   getEmailPolicy(): Promise<unknown>;
   blockEmail(email: string, reason: string | null, idempotencyKey: string): Promise<{ status: number; error?: string | null }>;
   unblockEmail(blockId: string, idempotencyKey: string): Promise<{ status: number; error?: string | null }>;
+  /** Removes a test auction from every page (artist-v1, "Aste di test"). */
+  postRemoval(auctionId: string, idempotencyKey: string): Promise<{ status: number; error?: string | null; body?: unknown }>;
   /** The artist records whether the winner paid (artist-v1, "Termine di pagamento"). */
   postPayment(auctionId: string, outcome: 'paid' | 'unpaid', idempotencyKey: string): Promise<{ status: number; error?: string | null; body?: unknown }>;
 }
@@ -69,6 +71,8 @@ export interface AuctionManager {
   loadEmailPolicy(): Promise<EmailPolicy>;
   blockEmail(email: string, reason: string | null): Promise<PolicyOutcome>;
   unblockEmail(blockId: string): Promise<PolicyOutcome>;
+  /** Removes a test auction for good from every page; only test auctions (the server refuses any other). */
+  removeTestAuction(auctionId: string): Promise<PolicyOutcome>;
   /** Records that the winner paid, or that they did not after the deadline (the server applies the choice made at publication). */
   recordPayment(auctionId: string, outcome: 'paid' | 'unpaid'): Promise<PaymentRecord>;
 }
@@ -185,6 +189,15 @@ export function createAuctionManager(transport: AuctionTransport, isOnline: () =
     return policyOutcome(answer.status, answer.error);
   }
 
+  // Idempotent on the server; the caller reloads the list, where a removed auction no longer appears.
+  async function removeTestAuction(auctionId: string): Promise<PolicyOutcome> {
+    requireOnline();
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(auctionId)) throw new Error('invalid_auction');
+    const answer = await transport.postRemoval(auctionId, newIdempotencyKey().replace(/^pub-/, 'remove-'));
+    if (answer.status === 200) parseRemoval(answer.body);
+    return policyOutcome(answer.status, answer.error);
+  }
+
   // Not queued or retried by the app: a lost answer is cleared by reloading the auction, whose state says what happened.
   async function recordPayment(auctionId: string, outcome: 'paid' | 'unpaid'): Promise<PaymentRecord> {
     requireOnline();
@@ -196,5 +209,5 @@ export function createAuctionManager(transport: AuctionTransport, isOnline: () =
     return Object.freeze({ ...base, result: parsed.outcome, auction: parsed.auction });
   }
 
-  return { loadAuctions, loadBids, publish, cancelBid, loadParticipants, loadTerms, loadEmailPolicy, blockEmail, unblockEmail, recordPayment };
+  return { loadAuctions, loadBids, publish, cancelBid, loadParticipants, loadTerms, loadEmailPolicy, blockEmail, unblockEmail, recordPayment, removeTestAuction };
 }

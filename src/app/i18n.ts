@@ -1140,6 +1140,14 @@ const EN: Record<string,string> = {
   "Il pagamento è già stato registrato.": "The payment has already been recorded.",
   "L’asta non ha un vincitore.": "The auction has no winner.",
   "Questa asta non ha un termine di pagamento.": "This auction has no payment deadline.",
+  "Asta di prova": "Test auction",
+  "Questa è un’asta di prova": "This is a test auction",
+  "Non compare in home, nell’elenco delle aste né nella tua pagina: si apre solo con il suo link, segnata come prova. Offerte ed email funzionano davvero. Non conta nel limite mensile e puoi eliminarla quando vuoi.": "It does not appear on the home page, in the auction list or on your page: it opens only through its link, marked as a test. Bids and e-mails really work. It does not count toward the monthly limit and you can delete it whenever you want.",
+  "Elimina l’asta di prova": "Delete the test auction",
+  "Asta di prova: non compare nel sito né negli elenchi, la apri solo con questo link:": "Test auction: it does not appear on the site or in lists, you open it only with this link:",
+  "Eliminare questa asta di prova? Sparisce da ogni pagina e non accetta più offerte. L’operazione non si annulla.": "Delete this test auction? It disappears from every page and accepts no more bids. This cannot be undone.",
+  "Asta di prova eliminata.": "Test auction deleted.",
+  "Si possono eliminare solo le aste di prova.": "Only test auctions can be deleted.",
 };
 const ES:Record<string,string> = {
   "Posta": "Correo",
@@ -1985,6 +1993,14 @@ const ES:Record<string,string> = {
   "Il pagamento è già stato registrato.": "El pago ya está registrado.",
   "L’asta non ha un vincitore.": "La subasta no tiene ganador.",
   "Questa asta non ha un termine di pagamento.": "Esta subasta no tiene plazo de pago.",
+  "Asta di prova": "Subasta de prueba",
+  "Questa è un’asta di prova": "Esta es una subasta de prueba",
+  "Non compare in home, nell’elenco delle aste né nella tua pagina: si apre solo con il suo link, segnata come prova. Offerte ed email funzionano davvero. Non conta nel limite mensile e puoi eliminarla quando vuoi.": "No aparece en la portada, en la lista de subastas ni en tu página: solo se abre con su enlace, marcada como prueba. Las pujas y los correos funcionan de verdad. No cuenta en el límite mensual y puedes eliminarla cuando quieras.",
+  "Elimina l’asta di prova": "Eliminar la subasta de prueba",
+  "Asta di prova: non compare nel sito né negli elenchi, la apri solo con questo link:": "Subasta de prueba: no aparece en el sitio ni en las listas, solo la abres con este enlace:",
+  "Eliminare questa asta di prova? Sparisce da ogni pagina e non accetta più offerte. L’operazione non si annulla.": "¿Eliminar esta subasta de prueba? Desaparece de todas las páginas y no acepta más pujas. No se puede deshacer.",
+  "Asta di prova eliminata.": "Subasta de prueba eliminada.",
+  "Si possono eliminare solo le aste di prova.": "Solo se pueden eliminar las subastas de prueba.",
 };
 const FR:Record<string,string> = {
   "Posta": "Courrier",
@@ -2833,6 +2849,14 @@ const FR:Record<string,string> = {
   "Il pagamento è già stato registrato.": "Le paiement est déjà enregistré.",
   "L’asta non ha un vincitore.": "L’enchère n’a pas de gagnant.",
   "Questa asta non ha un termine di pagamento.": "Cette enchère n’a pas de délai de paiement.",
+  "Asta di prova": "Enchère de test",
+  "Questa è un’asta di prova": "Ceci est une enchère de test",
+  "Non compare in home, nell’elenco delle aste né nella tua pagina: si apre solo con il suo link, segnata come prova. Offerte ed email funzionano davvero. Non conta nel limite mensile e puoi eliminarla quando vuoi.": "Elle n’apparaît ni sur l’accueil, ni dans la liste des enchères, ni sur votre page : elle ne s’ouvre qu’avec son lien, marquée comme test. Les offres et les e-mails fonctionnent réellement. Elle ne compte pas dans la limite mensuelle et vous pouvez la supprimer quand vous voulez.",
+  "Elimina l’asta di prova": "Supprimer l’enchère de test",
+  "Asta di prova: non compare nel sito né negli elenchi, la apri solo con questo link:": "Enchère de test : elle n’apparaît ni sur le site ni dans les listes, vous l’ouvrez seulement avec ce lien :",
+  "Eliminare questa asta di prova? Sparisce da ogni pagina e non accetta più offerte. L’operazione non si annulla.": "Supprimer cette enchère de test ? Elle disparaît de toutes les pages et n’accepte plus d’offres. Cette action est irréversible.",
+  "Asta di prova eliminata.": "Enchère de test supprimée.",
+  "Si possono eliminare solo le aste di prova.": "Seules les enchères de test peuvent être supprimées.",
 };
 const DE:Record<string,string> = {
   "Posta": "E-Mail",
@@ -3681,6 +3705,14 @@ const DE:Record<string,string> = {
   "Il pagamento è già stato registrato.": "Die Zahlung ist bereits erfasst.",
   "L’asta non ha un vincitore.": "Die Auktion hat keinen Gewinner.",
   "Questa asta non ha un termine di pagamento.": "Diese Auktion hat keine Zahlungsfrist.",
+  "Asta di prova": "Testauktion",
+  "Questa è un’asta di prova": "Dies ist eine Testauktion",
+  "Non compare in home, nell’elenco delle aste né nella tua pagina: si apre solo con il suo link, segnata come prova. Offerte ed email funzionano davvero. Non conta nel limite mensile e puoi eliminarla quando vuoi.": "Sie erscheint weder auf der Startseite noch in der Auktionsliste noch auf Ihrer Seite: Sie öffnet sich nur über ihren Link, als Test gekennzeichnet. Gebote und E-Mails funktionieren wirklich. Sie zählt nicht zum Monatslimit und Sie können sie jederzeit löschen.",
+  "Elimina l’asta di prova": "Testauktion löschen",
+  "Asta di prova: non compare nel sito né negli elenchi, la apri solo con questo link:": "Testauktion: Sie erscheint weder auf der Website noch in Listen, Sie öffnen sie nur mit diesem Link:",
+  "Eliminare questa asta di prova? Sparisce da ogni pagina e non accetta più offerte. L’operazione non si annulla.": "Diese Testauktion löschen? Sie verschwindet von allen Seiten und nimmt keine Gebote mehr an. Das lässt sich nicht rückgängig machen.",
+  "Asta di prova eliminata.": "Testauktion gelöscht.",
+  "Si possono eliminare solo le aste di prova.": "Nur Testauktionen können gelöscht werden.",
 };
 const translations:Record<AppLanguage,Record<string,string>>={en:EN,it:{},es:ES,fr:FR,de:DE};
 export function chooseLanguage(input:string|null|undefined):AppLanguage {

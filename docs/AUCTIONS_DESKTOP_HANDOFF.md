@@ -156,3 +156,13 @@ Decisione del proprietario: per ogni asta l'artista sceglie entro quanto il vinc
 - **Email.** Il segnaposto `{deadline}` nell'email di vittoria diventa la data del termine; il modello offerto lo contiene ("Pagamento entro: {deadline}").
 - **Contratto.** Repertica-auctions `docs/ARTIST_API_V1.md`, sezione "Termine di pagamento": `POST /api/artist/auctions/:id/payment` con `Idempotency-Key` e `{"outcome":"paid"|"unpaid"}`; nel lato nativo è una sola voce in più della lista `allowed_request`. Aste pubblicate prima non hanno termine e restano come erano. Il server va distribuito prima di questo Desktop.
 - **Prova.** Unità 312, Rust `auction_online` 14, build Angular; schermate (modulo e gestione con dati di esempio) viste nella finestra Tauri isolata. Il clic su "Non ha pagato" e la conferma nativa non sono stati provati nella finestra (coperti dalle prove del gestore), né il flusso contro il server distribuito.
+
+## Aste di prova (28 novembre 2026)
+
+Decisione del proprietario: l'artista può fare aste di prova per provare tutto il percorso senza che compaiano sul sito.
+
+- **Bozza.** Nel modulo, sezione "Asta di prova", la casella "Questa è un'asta di prova": va in `terms.test = true` solo se spuntata. La revisione mostra la riga "Asta di prova".
+- **Cosa fa il server.** Non la mostra in home, nell'elenco né nella pagina dell'artista; si apre solo con il suo indirizzo, con la scritta "Asta di prova"; offerte, email e pagamento funzionano come in una vera; non conta nel limite mensile (al massimo 10 aperte per profilo).
+- **Gestione.** Il riepilogo ha `test`: nella lista l'asta ha l'etichetta "Asta di prova"; nella schermata compaiono il link per aprirla (con "Copia indirizzo") e "Elimina l'asta di prova", dopo conferma. L'eliminazione la toglie da ogni pagina; non è annullabile. Il server rifiuta di eliminare un'asta normale (`not_a_test_auction`).
+- **Contratto.** Repertica-auctions `docs/ARTIST_API_V1.md`, "Aste di test": `POST /api/artist/auctions/:id/removal` con `Idempotency-Key` e corpo `{}`; nel lato nativo una voce in più della lista `allowed_request`. Il server va distribuito prima di questo Desktop (già fatto il 28 novembre).
+- **Prova.** Unità 316, Rust `auction_online` 14, build Angular. La schermata non è stata ancora vista nella finestra Tauri.
