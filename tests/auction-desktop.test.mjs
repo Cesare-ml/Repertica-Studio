@@ -144,7 +144,7 @@ test('review lists only the public fields and reports validation codes', () => {
     startingAmount: 12000, minimumIncrementAmount: 1000, artistEmail: 'studio@example.test' };
   const rows = reviewRows(d, now);
   assert.deepEqual(rows.map(r => r.field), ['title', 'description', 'startsAt', 'endsAt',
-    'startingAmount', 'minimumIncrementAmount', 'currency', 'artistEmail', 'winnerMode', 'mainImage']);
+    'startingAmount', 'minimumIncrementAmount', 'currency', 'artistEmail', 'winnerMode', 'paymentDays', 'ifUnpaid', 'mainImage']);
   const custom = reviewRows({ ...d, winnerMode: 'custom_email', winnerSubject: 'Hai vinto', winnerBody: 'Ciao {name},\nbonifico a IT60…' }, now);
   assert.deepEqual(custom.filter(r => r.field.startsWith('winner')).map(r => [r.field, r.value]),
     [['winnerMode', 'custom_email'], ['winnerSubject', 'Hai vinto'], ['winnerBody', 'Ciao {name},\nbonifico a IT60…']]);
@@ -166,9 +166,11 @@ test('form conversions are strict', () => {
 
 test('winner choices are kept on this computer; the template uses saved bank details and the interface language', () => {
   const store = memory();
-  assert.deepEqual(loadWinnerDefaults(store), { artistEmail: '', winnerMode: 'contact_privately', winnerSubject: '', winnerBody: '' });
+  assert.deepEqual(loadWinnerDefaults(store), { artistEmail: '', winnerMode: 'contact_privately', winnerSubject: '', winnerBody: '', paymentDays: 7, ifUnpaid: 'second_bidder' });
   saveWinnerDefaults(store, { artistEmail: 'studio@example.test', winnerMode: 'custom_email', winnerSubject: 'Hai vinto', winnerBody: 'Testo' });
-  assert.deepEqual(loadWinnerDefaults(store), { artistEmail: 'studio@example.test', winnerMode: 'custom_email', winnerSubject: 'Hai vinto', winnerBody: 'Testo' });
+  assert.deepEqual(loadWinnerDefaults(store), { artistEmail: 'studio@example.test', winnerMode: 'custom_email', winnerSubject: 'Hai vinto', winnerBody: 'Testo', paymentDays: 7, ifUnpaid: 'second_bidder' });
+  saveWinnerDefaults(store, { artistEmail: 'studio@example.test', winnerMode: 'custom_email', winnerSubject: 'Hai vinto', winnerBody: 'Testo', paymentDays: 10, ifUnpaid: 'cancel_sale' });
+  assert.deepEqual([loadWinnerDefaults(store).paymentDays, loadWinnerDefaults(store).ifUnpaid], [10, 'cancel_sale'], 'the last payment choices are kept for the next draft');
   assert.equal(loadSavedBankDetails(store), null);
   store.setItem('repertica-auction-payment-v1', JSON.stringify({ bankBeneficiary: 'Artista di prova', bankIban: 'it60 x054 2811 1010 0000 0123 456',
     bankBicSwift: 'bpmo it2s', bankNameAndAddress: 'Banca di prova, Milano', italyShippingCost: 2500 }));

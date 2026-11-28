@@ -15,6 +15,7 @@ export const WINNER_PLACEHOLDERS: readonly { readonly token: string; readonly la
   { token: '{amount}', label: 'offerta vincente' },
   { token: '{link}', label: 'pagina dell’asta' },
   { token: '{artist}', label: 'il tuo nome pubblico' },
+  { token: '{deadline}', label: 'termine di pagamento' },
 ];
 
 export const WINNER_SUBJECT_MAX = 160;
@@ -36,7 +37,7 @@ const TEMPLATES: Record<AppLanguage, { subject: string; lines: (bank: SavedBankD
       'Per completare l’acquisto puoi pagare con bonifico bancario:',
       `Beneficiario: ${bank?.beneficiary || '…'}`, `IBAN: ${bank?.iban || '…'}`,
       ...(bank?.bicSwift ? [`BIC/SWIFT: ${bank.bicSwift}`] : []), ...(bank?.bankNameAndAddress ? [`Banca: ${bank.bankNameAndAddress}`] : []),
-      'Causale: {title}', '', 'Spedizione: …', '',
+      'Causale: {title}', 'Pagamento entro: {deadline}', '', 'Spedizione: …', '',
       'Rispondi a questa email per qualsiasi domanda o per concordare la consegna.', '', 'Un saluto,', '{artist}'],
   },
   en: {
@@ -45,7 +46,7 @@ const TEMPLATES: Record<AppLanguage, { subject: string; lines: (bank: SavedBankD
       'To complete the purchase you can pay by bank transfer:',
       `Beneficiary: ${bank?.beneficiary || '…'}`, `IBAN: ${bank?.iban || '…'}`,
       ...(bank?.bicSwift ? [`BIC/SWIFT: ${bank.bicSwift}`] : []), ...(bank?.bankNameAndAddress ? [`Bank: ${bank.bankNameAndAddress}`] : []),
-      'Reference: {title}', '', 'Shipping: …', '',
+      'Reference: {title}', 'Please pay by: {deadline}', '', 'Shipping: …', '',
       'Reply to this e-mail with any question or to arrange delivery.', '', 'Best regards,', '{artist}'],
   },
   es: {
@@ -54,7 +55,7 @@ const TEMPLATES: Record<AppLanguage, { subject: string; lines: (bank: SavedBankD
       'Para completar la compra puedes pagar por transferencia bancaria:',
       `Beneficiario: ${bank?.beneficiary || '…'}`, `IBAN: ${bank?.iban || '…'}`,
       ...(bank?.bicSwift ? [`BIC/SWIFT: ${bank.bicSwift}`] : []), ...(bank?.bankNameAndAddress ? [`Banco: ${bank.bankNameAndAddress}`] : []),
-      'Concepto: {title}', '', 'Envío: …', '',
+      'Concepto: {title}', 'Pago antes del: {deadline}', '', 'Envío: …', '',
       'Responde a este correo para cualquier pregunta o para acordar la entrega.', '', 'Un saludo,', '{artist}'],
   },
   fr: {
@@ -63,7 +64,7 @@ const TEMPLATES: Record<AppLanguage, { subject: string; lines: (bank: SavedBankD
       'Pour finaliser l’achat, vous pouvez payer par virement bancaire :',
       `Bénéficiaire : ${bank?.beneficiary || '…'}`, `IBAN : ${bank?.iban || '…'}`,
       ...(bank?.bicSwift ? [`BIC/SWIFT : ${bank.bicSwift}`] : []), ...(bank?.bankNameAndAddress ? [`Banque : ${bank.bankNameAndAddress}`] : []),
-      'Référence : {title}', '', 'Livraison : …', '',
+      'Référence : {title}', 'Paiement avant le : {deadline}', '', 'Livraison : …', '',
       'Répondez à cet e-mail pour toute question ou pour convenir de la livraison.', '', 'Cordialement,', '{artist}'],
   },
   de: {
@@ -72,7 +73,7 @@ const TEMPLATES: Record<AppLanguage, { subject: string; lines: (bank: SavedBankD
       'Zum Abschluss des Kaufs können Sie per Banküberweisung bezahlen:',
       `Empfänger: ${bank?.beneficiary || '…'}`, `IBAN: ${bank?.iban || '…'}`,
       ...(bank?.bicSwift ? [`BIC/SWIFT: ${bank.bicSwift}`] : []), ...(bank?.bankNameAndAddress ? [`Bank: ${bank.bankNameAndAddress}`] : []),
-      'Verwendungszweck: {title}', '', 'Versand: …', '',
+      'Verwendungszweck: {title}', 'Zahlung bis: {deadline}', '', 'Versand: …', '',
       'Antworten Sie auf diese E-Mail bei Fragen oder um die Lieferung zu vereinbaren.', '', 'Viele Grüße', '{artist}'],
   },
 };
@@ -85,6 +86,6 @@ export function defaultWinnerEmail(language: AppLanguage, bank: SavedBankDetails
 }
 
 /** Same substitution as the server, for the preview in the review step. */
-export function fillWinnerTemplate(template: string, values: Partial<Record<'name' | 'title' | 'amount' | 'link' | 'artist', string>>): string {
-  return template.replace(/\{(name|title|amount|link|artist)\}/g, (match, key: 'name' | 'title' | 'amount' | 'link' | 'artist') => values[key] ?? match);
+export function fillWinnerTemplate(template: string, values: Partial<Record<'name' | 'title' | 'amount' | 'link' | 'artist' | 'deadline', string>>): string {
+  return template.replace(/\{(name|title|amount|link|artist|deadline)\}/g, (match, key: 'name' | 'title' | 'amount' | 'link' | 'artist' | 'deadline') => values[key] ?? match);
 }

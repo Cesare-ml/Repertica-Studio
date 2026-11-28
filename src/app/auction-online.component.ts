@@ -2,7 +2,7 @@ import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, Input, OnInit, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { CANCEL_REASONS, leadingConsistency, type AuctionBid, type AuctionParticipant, type AuctionState, type AuctionSummary,
-  type AuctionTermsView, type CancelReason, type EmailPolicy } from './auction-contract';
+  type AuctionTermsView, type CancelReason, type EmailPolicy, type PaymentView } from './auction-contract';
 import { winnerMailDraft, type WinnerMailDraft } from './auction-winner-mail';
 import { AuctionOnlineService } from './auction-online.service';
 import { confirmed } from './confirm-dialog';
@@ -41,6 +41,11 @@ const ERROR_LABELS: Record<string, string> = {
   invalid_email: 'Indirizzo email non valido.',
   not_found: 'Il blocco non esiste più: aggiorna l’elenco.',
   invalid_request: 'Richiesta non valida.',
+  payment_not_due: 'Il termine di pagamento non è ancora scaduto.',
+  payment_already_recorded: 'Il pagamento è già stato registrato.',
+  no_winner: 'L’asta non ha un vincitore.',
+  payment_unavailable: 'Questa asta non ha un termine di pagamento.',
+  invalid_payment: 'Richiesta non valida.',
 };
 /** Public address of the auction pages (the service the Desktop is connected to). */
 const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
@@ -121,6 +126,24 @@ const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
       </dl>
       <p class="online-note" *ngIf="a.state === 'awarded'">{{ tr('Aggiudicazione non significa pagamento: nessuna vendita viene registrata automaticamente nell’archivio.') }}</p>
       <p class="online-alert" *ngIf="consistency === 'mismatch'">{{ tr('Offerta guida e cronologia del server non coincidono: aggiorna dal server. Nulla viene corretto qui.') }}</p>
+
+      <section class="od-section" aria-labelledby="od-pay" *ngIf="a.payment && a.payment.status !== 'none'">
+        <p class="od-eyebrow">{{ tr('Pagamento') }}</p>
+        <h4 id="od-pay">{{ tr('Pagamento del vincitore') }}</h4>
+        <dl class="od-grid">
+          <div><dt>{{ tr('Stato del pagamento') }}</dt><dd [attr.data-payment]="a.payment.status">{{ paymentStatusLabel(a.payment) }}</dd></div>
+          <div *ngIf="a.payment.status !== 'paid'"><dt>{{ tr('Termine di pagamento') }}</dt><dd>{{ when(a.payment.dueAt, 'medium') }}</dd></div>
+          <div *ngIf="a.payment.status === 'paid'"><dt>{{ tr('Pagamento registrato il') }}</dt><dd>{{ when(a.payment.paidAt, 'medium') }}</dd></div>
+          <div *ngIf="a.payment.round > 1"><dt>{{ tr('Vincitore numero') }}</dt><dd>{{ a.payment.round }}</dd></div>
+          <div><dt>{{ tr('Se non paga') }}</dt><dd>{{ tr(a.payment.ifUnpaid === 'cancel_sale' ? 'La vendita viene annullata' : 'Passa al secondo miglior offerente') }}</dd></div>
+        </dl>
+        <p class="online-muted" *ngIf="a.payment.status === 'awaiting'">{{ tr('Sulla piattaforma non passano pagamenti: quando il vincitore paga, registralo qui. Se il termine scade senza pagamento potrai applicare la scelta fatta alla pubblicazione.') }}</p>
+        <p class="online-note" *ngIf="a.payment.status === 'overdue'">{{ tr('Il termine è scaduto. Se il vincitore non ha pagato puoi applicare la scelta fatta alla pubblicazione.') }}</p>
+        <div class="online-actions" *ngIf="a.payment.status !== 'paid'">
+          <button type="button" class="primary" (click)="recordPayment('paid')" [disabled]="busy">{{ tr('Il vincitore ha pagato') }}</button>
+          <button type="button" class="danger" *ngIf="a.payment.status === 'overdue'" (click)="recordPayment('unpaid')" [disabled]="busy">{{ tr(a.payment.ifUnpaid === 'cancel_sale' ? 'Non ha pagato: annulla la vendita' : 'Non ha pagato: passa al secondo miglior offerente') }}</button>
+        </div>
+      </section>
 
       <section class="od-section" aria-labelledby="od-comm">
         <div class="online-row">
@@ -217,6 +240,8 @@ const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
           <ng-container *ngIf="terms as t">
             <dl class="od-grid">
               <div><dt>{{ tr('La tua email') }}</dt><dd>{{ t.artistEmail }}</dd></div>
+              <div *ngIf="t.payment"><dt>{{ tr('Termine di pagamento') }}</dt><dd>{{ paymentWindow(t.payment.windowHours) }}</dd></div>
+              <div *ngIf="t.payment"><dt>{{ tr('Se non paga') }}</dt><dd>{{ tr(t.payment.ifUnpaid === 'cancel_sale' ? 'La vendita viene annullata' : 'Passa al secondo miglior offerente') }}</dd></div>
               <div><dt>{{ tr('Contatto con il vincitore') }}</dt><dd>{{ tr(t.winner.mode === 'custom_email' ? 'Il vincitore riceve una mia email di vittoria' : 'Ricevo i dati del vincitore e lo contatto io') }}</dd></div>
             </dl>
             <ng-container *ngIf="customWinner(t) as w">
@@ -451,6 +476,39 @@ export class AuctionOnlineComponent implements OnInit {
     if (!bid?.bidderEmail || !auction || auction.state !== 'awarded' || auction.winningAmount === null) return null;
     try { return winnerMailDraft({ email: bid.bidderEmail, name: bid.bidderName, title: auction.title, amountCents: auction.winningAmount }); }
     catch { return null; }
+  }
+
+  /** "3 giorni" / "36 ore": the window the artist chose, in the interface language. */
+  paymentWindow(hours: number): string {
+    if (hours % 24 === 0) { const days = hours / 24; return days + ' ' + this.tr(days === 1 ? 'giorno' : 'giorni'); }
+    return hours + ' ' + this.tr('ore');
+  }
+
+  paymentStatusLabel(payment: PaymentView): string {
+    if (payment.status === 'paid') return this.tr('Pagato');
+    if (payment.status === 'overdue') return this.tr('Termine scaduto, pagamento non registrato');
+    return this.tr('In attesa del pagamento');
+  }
+
+  /** The artist records what happened with the winner's payment; the server applies the choice made at publication. */
+  async recordPayment(outcome: 'paid' | 'unpaid'): Promise<void> {
+    const auction = this.selected;
+    if (!auction?.payment) return;
+    const question = outcome === 'paid' ? 'Confermi che il vincitore ha pagato?'
+      : auction.payment.ifUnpaid === 'cancel_sale' ? 'Confermi che il vincitore non ha pagato? La vendita viene annullata.'
+        : 'Confermi che il vincitore non ha pagato? Le sue offerte vengono annullate e vince il secondo miglior offerente, che riceve la tua email di vittoria.';
+    if (!(await confirmed(this.tr(question)))) return;
+    await this.run(async () => {
+      const record = await this.online.manager.recordPayment(auction.auctionId, outcome);
+      if (record.needsSignIn) { await this.online.refreshStatus(); throw new Error('sign_in_required'); }
+      if (!record.ok) throw new Error(record.code ?? 'unknown');
+      await this.loadAuctions();
+      const notices: Record<string, string> = { paid: 'Pagamento registrato.',
+        passed_to_next_bidder: 'Offerte del vincitore annullate: ora vince il secondo miglior offerente, che riceve la tua email di vittoria.',
+        no_next_bidder: 'Nessun altro offerente valido ha raggiunto il prezzo di riserva: l’asta resta senza vincitore.',
+        sale_cancelled: 'Vendita annullata.' };
+      this.notice = this.tr(notices[record.result ?? ''] ?? 'Fatto.');
+    });
   }
 
   writeToWinner(): void {

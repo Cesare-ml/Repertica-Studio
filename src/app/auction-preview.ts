@@ -1,5 +1,12 @@
 import { WINNER_BODY_MAX, WINNER_BODY_MIN, WINNER_MODES, WINNER_SUBJECT_MAX, type WinnerMode } from './auction-winner-email';
 
+/** What may happen when the winner does not pay by the deadline (owner decision, 28 November 2026). */
+export type IfUnpaid = 'second_bidder' | 'cancel_sale';
+export const IF_UNPAID: readonly IfUnpaid[] = ['second_bidder', 'cancel_sale'];
+export const PAYMENT_DAYS_MIN = 1;
+export const PAYMENT_DAYS_MAX = 30;
+export const PAYMENT_DAYS_DEFAULT = 7;
+
 /**
  * Offline-only boundary for one explicitly selected artwork. No transport or credentials.
  * The page address is not part of it: the site derives it from the public title.
@@ -20,6 +27,9 @@ export interface AuctionDraft {
   winnerMode?: WinnerMode;
   winnerSubject?: string;
   winnerBody?: string;
+  /** Days the winner has to pay after the close (1 to 30) and what happens if they do not. */
+  paymentDays?: number | null;
+  ifUnpaid?: IfUnpaid;
 }
 
 /** Public artwork details shown on the auction page (Gestionale Opere), taken from the archive. */
@@ -63,7 +73,8 @@ export function newAuctionDraft(artwork: { id: string; title: string; status: st
   if (!artwork.id || artwork.status !== 'available') throw new Error('artwork_not_available');
   return { artworkId: artwork.id, title: artwork.title, description: '',
     startsAt: '', endsAt: '', startingAmount: null, minimumIncrementAmount: null, reserveAmount: null,
-    artistEmail: '', winnerMode: 'contact_privately', winnerSubject: '', winnerBody: '' };
+    artistEmail: '', winnerMode: 'contact_privately', winnerSubject: '', winnerBody: '',
+    paymentDays: PAYMENT_DAYS_DEFAULT, ifUnpaid: 'second_bidder' };
 }
 
 function utc(value: string): number {
@@ -100,6 +111,15 @@ export function winnerTerms(draft: AuctionDraft) {
   return { artistEmail: email.toLowerCase(), winner: { mode, subject, body } };
 }
 
+/** Payment terms: whole days from 1 to 30 (sent as hours) and one of the two outcomes, validated as the server does. */
+export function paymentTerms(draft: AuctionDraft): { windowHours: number; ifUnpaid: IfUnpaid } {
+  const days = draft.paymentDays ?? PAYMENT_DAYS_DEFAULT;
+  if (typeof days !== 'number' || !Number.isSafeInteger(days) || days < PAYMENT_DAYS_MIN || days > PAYMENT_DAYS_MAX) throw new Error('invalid_payment_days');
+  const ifUnpaid = draft.ifUnpaid ?? 'second_bidder';
+  if (!IF_UNPAID.includes(ifUnpaid)) throw new Error('invalid_if_unpaid');
+  return { windowHours: days * 24, ifUnpaid };
+}
+
 /** Call only after the user reviews the public fields and chooses a tenant.
  * Persist the returned body + key before attempting a request; retries must reuse both.
  * A changed payload is a new attempt, not a retry. Never queue automatic publication.
@@ -117,7 +137,7 @@ export function preparePreview(draft: AuctionDraft, tenantId: string, idempotenc
   }
   const startingAmount = cents(draft.startingAmount);
   const reserve = draft.reserveAmount === null || draft.reserveAmount === undefined ? null : cents(draft.reserveAmount);
-  const terms = winnerTerms(draft);
+  const terms = { ...winnerTerms(draft), payment: paymentTerms(draft) };
   if (media && !/^[a-f0-9]{64}$/.test(media.mainImageId)) throw new Error('image_required');
   const artwork = media?.artwork ? Object.fromEntries(Object.entries(media.artwork).filter(([, v]) => v !== null)) : null;
   const auctionId = `auc-${idempotencyKey}`;
@@ -145,7 +165,7 @@ export interface ReviewRow { readonly field: string; readonly value: string }
 export function reviewRows(draft: AuctionDraft, now: number = Date.now(), artwork: PublicArtwork | null = null): ReviewRow[] {
   const prepared = preparePreview(draft, 'review-offline', 'review-offline-0123456789', now);
   const body = JSON.parse(prepared.body) as { auction: Record<string, number | string>; details: Record<string, string>;
-    terms: { artistEmail: string; winner: { mode: WinnerMode; subject?: string; body?: string } } };
+    terms: { artistEmail: string; winner: { mode: WinnerMode; subject?: string; body?: string }; payment: { windowHours: number; ifUnpaid: IfUnpaid } } };
   // Exactly the fields of the request; tenant and generated id are assigned at sign-in / send time.
   return [
     { field: 'title', value: body.details['title'] },
@@ -160,6 +180,8 @@ export function reviewRows(draft: AuctionDraft, now: number = Date.now(), artwor
     { field: 'winnerMode', value: body.terms.winner.mode },
     ...(body.terms.winner.mode === 'custom_email' ? [{ field: 'winnerSubject', value: body.terms.winner.subject ?? '' },
       { field: 'winnerBody', value: body.terms.winner.body ?? '' }] : []),
+    { field: 'paymentDays', value: String(body.terms.payment.windowHours / 24) },
+    { field: 'ifUnpaid', value: body.terms.payment.ifUnpaid },
     // Gestionale Opere: the main image is required; it is re-encoded on this computer when publishing.
     { field: 'mainImage', value: 'main' },
     ...(artwork?.year ? [{ field: 'year', value: String(artwork.year) }] : []),

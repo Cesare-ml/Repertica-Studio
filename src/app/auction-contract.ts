@@ -18,6 +18,21 @@ export const AUCTION_API_CONNECTED = true;
 export type AuctionState = 'upcoming' | 'live' | 'ended' | 'awarded' | 'not_awarded' | 'cancelled' | 'unknown';
 const STATES: readonly string[] = ['upcoming', 'live', 'ended', 'awarded', 'not_awarded', 'cancelled'];
 
+/** What may happen when the winner does not pay by the deadline. */
+export type IfUnpaidChoice = 'second_bidder' | 'cancel_sale';
+/** Payment terms chosen at publication (public choice). */
+export interface PaymentTerms { readonly windowHours: number; readonly ifUnpaid: IfUnpaidChoice }
+/**
+ * Where the winner's payment stands, as recorded by the artist: 'none' (no winner), 'awaiting', 'overdue' (the deadline
+ * passed: the artist decides) or 'paid'. `round` counts the winners in turn (1, 2, ...).
+ */
+export interface PaymentView extends PaymentTerms {
+  readonly status: 'none' | 'awaiting' | 'overdue' | 'paid';
+  readonly round: number;
+  readonly dueAt: string | null;
+  readonly paidAt: string | null;
+}
+
 export interface AuctionSummary {
   readonly auctionId: string;
   readonly tenantId: string;
@@ -42,6 +57,10 @@ export interface AuctionSummary {
   readonly winnerBidId: string | null;
   readonly winningAmount: number | null;
   readonly studioArtworkId: number | null;
+  /** True only after the artist recorded that the winner paid. */
+  readonly paymentRecorded: boolean;
+  /** Null for auctions published without payment terms (and for servers that do not send it). */
+  readonly payment: PaymentView | null;
   readonly version: number;
 }
 
@@ -101,8 +120,10 @@ export function parseAuction(input: unknown): AuctionSummary {
   const startsAt = utcInstant(o['startsAt']), endsAt = utcInstant(o['endsAt']), maxEndsAt = utcInstant(o['maxEndsAt']);
   if (Date.parse(endsAt) <= Date.parse(startsAt) || Date.parse(maxEndsAt) < Date.parse(endsAt)) fail();
   if (o['currency'] !== 'EUR') fail();
-  // An award is never a payment: the contract states it explicitly.
-  if (o['paymentRecorded'] !== false) fail();
+  // An award is never a payment: only the artist's own record makes it one, and the two fields must agree.
+  const paymentRecorded = bool(o['paymentRecorded']);
+  const payment = o['payment'] === undefined || o['payment'] === null ? null : parsePayment(o['payment']);
+  if (paymentRecorded !== (payment?.status === 'paid')) fail();
   const studioArtworkId = nullable(o['studioArtworkId'], v =>
     typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : fail());
   return Object.freeze({
@@ -114,8 +135,38 @@ export function parseAuction(input: unknown): AuctionSummary {
     minimumNextBidAmount: cents(o['minimumNextBidAmount']),
     bidCount: count(o['bidCount']), cancelledBidCount: count(o['cancelledBidCount']),
     winnerBidId: nullable(o['winnerBidId'], id), winningAmount: nullable(o['winningAmount'], cents),
-    studioArtworkId, version: count(o['version']),
+    studioArtworkId, paymentRecorded, payment, version: count(o['version']),
   });
+}
+
+const PAYMENT_STATUSES: readonly string[] = ['none', 'awaiting', 'overdue', 'paid'];
+export function parsePaymentTerms(input: unknown): PaymentTerms {
+  const p = record(input);
+  const windowHours = p['windowHours'], ifUnpaid = p['ifUnpaid'];
+  if (typeof windowHours !== 'number' || !Number.isSafeInteger(windowHours) || windowHours < 24 || windowHours > 720) fail();
+  if (ifUnpaid !== 'second_bidder' && ifUnpaid !== 'cancel_sale') fail();
+  return Object.freeze({ windowHours: windowHours as number, ifUnpaid: ifUnpaid as IfUnpaidChoice });
+}
+function parsePayment(input: unknown): PaymentView {
+  const p = record(input);
+  const status = p['status'];
+  if (typeof status !== 'string' || !PAYMENT_STATUSES.includes(status)) fail();
+  const round = count(p['round']);
+  if (round < 1) fail();
+  const dueAt = nullable(p['dueAt'], utcInstant), paidAt = nullable(p['paidAt'], utcInstant);
+  if ((status === 'none') !== (dueAt === null) || (status === 'paid') !== (paidAt !== null)) fail();
+  return Object.freeze({ ...parsePaymentTerms(p), status: status as PaymentView['status'], round, dueAt, paidAt });
+}
+
+/** What the server did with the artist's record of the winner's payment. */
+export type PaymentResult = 'paid' | 'passed_to_next_bidder' | 'no_next_bidder' | 'sale_cancelled';
+const PAYMENT_RESULTS: readonly string[] = ['paid', 'passed_to_next_bidder', 'no_next_bidder', 'sale_cancelled'];
+/** POST /api/artist/auctions/:id/payment (201 first time, 200 idempotent replay). */
+export function parsePaymentResult(input: unknown): { readonly outcome: PaymentResult; readonly auction: AuctionSummary } {
+  const o = record(input);
+  if (typeof o['outcome'] !== 'string' || !PAYMENT_RESULTS.includes(o['outcome'])) fail();
+  utcInstant(o['actedAt']);
+  return Object.freeze({ outcome: o['outcome'] as PaymentResult, auction: parseAuction(o['auction']) });
 }
 
 export function parseBid(input: unknown): AuctionBid {
@@ -220,6 +271,8 @@ export interface AuctionTermsView {
   readonly showClosedPublicly: boolean;
   readonly artistEmail: string;
   readonly winner: WinnerTerms;
+  /** Null for auctions published without payment terms. */
+  readonly payment: PaymentTerms | null;
 }
 
 /** GET /api/artist/auctions/:id/terms: null when the server has no terms for the auction. */
@@ -231,7 +284,8 @@ export function parseTerms(input: unknown): AuctionTermsView | null {
     ? { mode: 'custom_email', subject: text(w['subject'], 300, 3), body: text(w['body'], 6000) }
     : w['mode'] === 'contact_privately' ? { mode: 'contact_privately' } : fail();
   return Object.freeze({ rulesVersion: text(t['rulesVersion'], 40), showClosedPublicly: bool(t['showClosedPublicly']),
-    artistEmail: text(t['artistEmail'], 254, 3), winner: Object.freeze(winner) });
+    artistEmail: text(t['artistEmail'], 254, 3), winner: Object.freeze(winner),
+    payment: t['payment'] === undefined || t['payment'] === null ? null : parsePaymentTerms(t['payment']) });
 }
 
 /** An address the artist blocked: the server returns only a hint ("a***@example.com"), never the address. */

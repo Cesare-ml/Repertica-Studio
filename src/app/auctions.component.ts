@@ -9,7 +9,7 @@ import { confirmed } from './confirm-dialog';
 import type { PendingPublication } from './auction-publications';
 import { NOT_SENT, centsToEuro, euroToCents, loadDrafts, loadSavedBankDetails, loadWinnerDefaults, localInputToUtc, removeDraft,
   saveDraft, saveWinnerDefaults, utcToLocalInput, type KeyValueStore, type LocalAuctionDraft } from './auction-drafts';
-import { newAuctionDraft, publicArtworkFrom, reviewRows, type AuctionDraft, type ReviewRow } from './auction-preview';
+import { newAuctionDraft, PAYMENT_DAYS_DEFAULT, publicArtworkFrom, reviewRows, type AuctionDraft, type ReviewRow } from './auction-preview';
 import { WINNER_PLACEHOLDERS, defaultWinnerEmail, type WinnerMode } from './auction-winner-email';
 import type { AppLanguage } from './i18n';
 import { translate } from './i18n';
@@ -37,7 +37,9 @@ const ERRORS: Record<string, string> = {
   invalid_artist_email: 'Inserisci la tua email: riceverà i dati del vincitore',
   invalid_winner_subject: 'L’oggetto dell’email di vittoria deve avere da 3 a 160 caratteri, su una sola riga',
   invalid_winner_body: 'Il messaggio per il vincitore deve avere da 20 a 2500 caratteri',
-  invalid_terms: 'Controlla la tua email e il messaggio per il vincitore',
+  invalid_terms: 'Controlla la tua email, il messaggio per il vincitore e il termine di pagamento',
+  invalid_payment_days: 'Il termine di pagamento deve essere da 1 a 30 giorni',
+  invalid_if_unpaid: 'Scegli che cosa succede se il vincitore non paga',
 };
 /** Server refusals of a publication (artist-v1 error codes). */
 const REFUSALS: Record<string, string> = {
@@ -166,6 +168,21 @@ const REFUSALS: Record<string, string> = {
           <p class="auctions-muted">{{ tr('In fondo al messaggio Repertica aggiunge una riga che spiega che arriva da te.') }}</p>
           <div><button type="button" (click)="resetWinnerEmail()">{{ tr('Ripristina il modello') }}</button></div>
         </ng-container>
+      </fieldset>
+      <fieldset class="auctions-payment">
+        <legend>{{ tr('Pagamento del vincitore') }}</legend>
+        <label>{{ tr('Il vincitore deve pagare entro (giorni dalla chiusura)') }}
+          <input type="number" min="1" max="30" step="1" inputmode="numeric" [(ngModel)]="editing.paymentDays" (ngModelChange)="reviewed = false">
+          <small>{{ tr('Da 1 a 30 giorni. Lo leggono anche gli offerenti, nel regolamento dell’asta.') }}</small></label>
+        <label class="auctions-choice">
+          <input type="radio" name="auction-if-unpaid" value="second_bidder" [ngModel]="editing.ifUnpaid" (ngModelChange)="editing.ifUnpaid = $event; reviewed = false">
+          <span><strong>{{ tr('Se non paga, passa al secondo miglior offerente') }}</strong>
+            <small>{{ tr('Le offerte del vincitore vengono annullate: vince la miglior offerta valida successiva, con un nuovo termine, e riceve la tua email di vittoria.') }}</small></span></label>
+        <label class="auctions-choice">
+          <input type="radio" name="auction-if-unpaid" value="cancel_sale" [ngModel]="editing.ifUnpaid" (ngModelChange)="editing.ifUnpaid = $event; reviewed = false">
+          <span><strong>{{ tr('Se non paga, la vendita viene annullata') }}</strong>
+            <small>{{ tr('L’asta risulta annullata e l’opera non è venduta.') }}</small></span></label>
+        <p class="auctions-muted">{{ tr('Sulla piattaforma non passano pagamenti: scaduto il termine sei tu a dire se il vincitore ha pagato.') }}</p>
       </fieldset>
     </div>
     <div class="auctions-row">
@@ -308,6 +325,8 @@ export class AuctionsComponent implements OnInit, OnChanges {
     this.incrementText = centsToEuro(draft.minimumIncrementAmount);
     this.reserveText = centsToEuro(draft.reserveAmount ?? null);
     if (!this.editing.winnerMode) this.editing.winnerMode = 'contact_privately';
+    if (this.editing.paymentDays === undefined || this.editing.paymentDays === null) this.editing.paymentDays = PAYMENT_DAYS_DEFAULT;
+    if (!this.editing.ifUnpaid) this.editing.ifUnpaid = 'second_bidder';
     this.reviewed = false; this.error = ''; this.rows = [];
   }
   pickArtwork(id: string): void {
@@ -345,7 +364,7 @@ export class AuctionsComponent implements OnInit, OnChanges {
       startingAmount: euroToCents(this.startingText), minimumIncrementAmount: euroToCents(this.incrementText),
       reserveAmount: this.reserveText.trim() ? euroToCents(this.reserveText) ?? -1 : null,
       artistEmail: e.artistEmail ?? '', winnerMode: e.winnerMode ?? 'contact_privately', winnerSubject: e.winnerSubject ?? '',
-      winnerBody: e.winnerBody ?? '' };
+      winnerBody: e.winnerBody ?? '', paymentDays: e.paymentDays ?? null, ifUnpaid: e.ifUnpaid ?? 'second_bidder' };
   }
 
   save(): void {
@@ -438,7 +457,7 @@ export class AuctionsComponent implements OnInit, OnChanges {
       startsAt: 'Inizio (UTC)', endsAt: 'Fine (UTC)', startingAmount: 'Prezzo di partenza (centesimi)',
       minimumIncrementAmount: 'Rilancio minimo (centesimi)', currency: 'Valuta', reserveAmount: 'Prezzo di riserva (centesimi)',
       artistEmail: 'La tua email', winnerMode: 'Contatto con il vincitore', winnerSubject: 'Oggetto dell’email di vittoria',
-      winnerBody: 'Messaggio per il vincitore', mainImage: 'Fotografia principale', year: 'Anno', technique: 'Tecnica',
+      winnerBody: 'Messaggio per il vincitore', paymentDays: 'Termine di pagamento (giorni)', ifUnpaid: 'Se il vincitore non paga', mainImage: 'Fotografia principale', year: 'Anno', technique: 'Tecnica',
       support: 'Supporto', dimensions: 'Misure' };
     return this.tr(labels[field] ?? field);
   }
@@ -447,6 +466,9 @@ export class AuctionsComponent implements OnInit, OnChanges {
     if (row.field === 'mainImage') return this.tr('Dall’archivio, ridotta a 2400 px e senza metadati (EXIF, GPS)');
     if (row.field === 'winnerMode') {
       return this.tr(row.value === 'custom_email' ? 'Il vincitore riceve una mia email di vittoria' : 'Ricevo i dati del vincitore e lo contatto io');
+    }
+    if (row.field === 'ifUnpaid') {
+      return this.tr(row.value === 'cancel_sale' ? 'La vendita viene annullata' : 'Passa al secondo miglior offerente');
     }
     return row.value;
   }
