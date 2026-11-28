@@ -6,7 +6,7 @@
  * outcome is decided by re-reading the server state, and a failed re-read leaves the operation "pending
  * confirmation". Tests load it through tests/ts-resolve.mjs (extensionless imports, as the Angular build needs).
  */
-import { parseAuction, parseBidPage, parseEmailPolicy, parseParticipants, parsePaymentResult, parseRemoval, parseTerms, type PaymentResult, type AuctionBid, type AuctionParticipant,
+import { parseAuction, parseBidPage, parseEmailPolicy, parseParticipants, parsePaymentResult, parseProfile, parseRemoval, parseTerms, type ArtistProfile, type PaymentResult, type AuctionBid, type AuctionParticipant,
   type AuctionSummary, type AuctionTermsView, type CancelResult, CANCEL_REASONS, type CancelRequest, type EmailPolicy } from './auction-contract';
 import { newIdempotencyKey } from './auction-publications';
 import { afterTransport, beginOperation, confirmCancellation, confirmPublication, retry, type Operation } from './auction-operations';
@@ -25,6 +25,9 @@ export interface AuctionTransport {
   getEmailPolicy(): Promise<unknown>;
   blockEmail(email: string, reason: string | null, idempotencyKey: string): Promise<{ status: number; error?: string | null }>;
   unblockEmail(blockId: string, idempotencyKey: string): Promise<{ status: number; error?: string | null }>;
+  /** The artist's public page (artist-v1, "Pagina artista"). */
+  getProfile(): Promise<unknown>;
+  postProfile(fields: ProfileFields, idempotencyKey: string): Promise<{ status: number; error?: string | null; body?: unknown }>;
   /** Removes a test auction from every page (artist-v1, "Aste di test"). */
   postRemoval(auctionId: string, idempotencyKey: string): Promise<{ status: number; error?: string | null; body?: unknown }>;
   /** The artist records whether the winner paid (artist-v1, "Termine di pagamento"). */
@@ -37,6 +40,15 @@ export interface PolicyOutcome {
   readonly code: string | null;
   /** The session is missing or expired: sign in, then try again. */
   readonly needsSignIn: boolean;
+}
+
+/** What the artist can write on the public page; empty text clears a field. Photos are set from the site. */
+export interface ProfileFields {
+  readonly tagline: string | null;
+  readonly city: string | null;
+  readonly bioIt: string | null;
+  readonly bioEn: string | null;
+  readonly links: readonly { label: string; url: string }[];
 }
 
 /** The server's answer to a payment record: what it did and the auction as it is now. */
@@ -71,6 +83,9 @@ export interface AuctionManager {
   loadEmailPolicy(): Promise<EmailPolicy>;
   blockEmail(email: string, reason: string | null): Promise<PolicyOutcome>;
   unblockEmail(blockId: string): Promise<PolicyOutcome>;
+  loadProfile(): Promise<ArtistProfile>;
+  /** Saves the page; the answer is the profile as the server now has it. */
+  saveProfile(fields: ProfileFields): Promise<{ readonly ok: boolean; readonly code: string | null; readonly needsSignIn: boolean; readonly profile: ArtistProfile | null }>;
   /** Removes a test auction for good from every page; only test auctions (the server refuses any other). */
   removeTestAuction(auctionId: string): Promise<PolicyOutcome>;
   /** Records that the winner paid, or that they did not after the deadline (the server applies the choice made at publication). */
@@ -189,6 +204,39 @@ export function createAuctionManager(transport: AuctionTransport, isOnline: () =
     return policyOutcome(answer.status, answer.error);
   }
 
+  async function loadProfile(): Promise<ArtistProfile> {
+    requireOnline();
+    return parseProfile(await transport.getProfile());
+  }
+  // The same limits as the server, so that a refusal is explained before anything is sent.
+  function cleanProfile(fields: ProfileFields): ProfileFields {
+    const one = (value: string | null, min: number, max: number): string | null => {
+      const t = (value ?? '').replace(/\s+/g, ' ').trim();
+      if (!t) return null;
+      if (t.length < min || t.length > max || /[<>]/.test(t)) throw new Error('invalid_profile');
+      return t;
+    };
+    const many = (value: string | null): string | null => {
+      const t = (value ?? '').replace(/\r\n?/g, '\n').trim();
+      if (!t) return null;
+      if (t.length < 10 || t.length > 2000 || /[\u0000-\u0008\u000b-\u001f\u007f<>]/.test(t)) throw new Error('invalid_profile');
+      return t;
+    };
+    const links = (fields.links ?? []).map(l => ({ label: (l.label ?? '').trim(), url: (l.url ?? '').trim() })).filter(l => l.label || l.url);
+    if (links.length > 6 || new Set(links.map(l => l.url)).size !== links.length) throw new Error('invalid_profile');
+    for (const l of links) {
+      if (l.label.length < 2 || l.label.length > 40 || l.url.length > 300 || !/^https:\/\/[^\s@/]+\.[^\s@/]+/.test(l.url) || /[\s]/.test(l.url)) throw new Error('invalid_profile');
+    }
+    return { tagline: one(fields.tagline, 3, 120), city: one(fields.city, 2, 80), bioIt: many(fields.bioIt), bioEn: many(fields.bioEn), links };
+  }
+  async function saveProfile(fields: ProfileFields) {
+    requireOnline();
+    const clean = cleanProfile(fields);
+    const answer = await transport.postProfile(clean, newIdempotencyKey().replace(/^pub-/, 'profile-'));
+    const base = policyOutcome(answer.status, answer.error);
+    return Object.freeze({ ok: base.ok, code: base.code, needsSignIn: base.needsSignIn, profile: base.ok ? parseProfile(answer.body) : null });
+  }
+
   // Idempotent on the server; the caller reloads the list, where a removed auction no longer appears.
   async function removeTestAuction(auctionId: string): Promise<PolicyOutcome> {
     requireOnline();
@@ -209,5 +257,5 @@ export function createAuctionManager(transport: AuctionTransport, isOnline: () =
     return Object.freeze({ ...base, result: parsed.outcome, auction: parsed.auction });
   }
 
-  return { loadAuctions, loadBids, publish, cancelBid, loadParticipants, loadTerms, loadEmailPolicy, blockEmail, unblockEmail, recordPayment, removeTestAuction };
+  return { loadAuctions, loadBids, publish, cancelBid, loadParticipants, loadTerms, loadEmailPolicy, blockEmail, unblockEmail, recordPayment, removeTestAuction, loadProfile, saveProfile };
 }
