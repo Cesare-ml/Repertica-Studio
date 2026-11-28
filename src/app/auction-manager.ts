@@ -6,7 +6,7 @@
  * outcome is decided by re-reading the server state, and a failed re-read leaves the operation "pending
  * confirmation". Tests load it through tests/ts-resolve.mjs (extensionless imports, as the Angular build needs).
  */
-import { parseAuction, parseBidPage, parseEmailPolicy, parseParticipants, parseTerms, type AuctionBid, type AuctionParticipant,
+import { parseAuction, parseBidPage, parseEmailPolicy, parseParticipants, parsePaymentResult, parseTerms, type PaymentResult, type AuctionBid, type AuctionParticipant,
   type AuctionSummary, type AuctionTermsView, type CancelResult, CANCEL_REASONS, type CancelRequest, type EmailPolicy } from './auction-contract';
 import { newIdempotencyKey } from './auction-publications';
 import { afterTransport, beginOperation, confirmCancellation, confirmPublication, retry, type Operation } from './auction-operations';
@@ -25,6 +25,8 @@ export interface AuctionTransport {
   getEmailPolicy(): Promise<unknown>;
   blockEmail(email: string, reason: string | null, idempotencyKey: string): Promise<{ status: number; error?: string | null }>;
   unblockEmail(blockId: string, idempotencyKey: string): Promise<{ status: number; error?: string | null }>;
+  /** The artist records whether the winner paid (artist-v1, "Termine di pagamento"). */
+  postPayment(auctionId: string, outcome: 'paid' | 'unpaid', idempotencyKey: string): Promise<{ status: number; error?: string | null; body?: unknown }>;
 }
 
 /** What the server answered to a block or an unblock; the caller reloads the list to show the real state. */
@@ -33,6 +35,12 @@ export interface PolicyOutcome {
   readonly code: string | null;
   /** The session is missing or expired: sign in, then try again. */
   readonly needsSignIn: boolean;
+}
+
+/** The server's answer to a payment record: what it did and the auction as it is now. */
+export interface PaymentRecord extends PolicyOutcome {
+  readonly result: PaymentResult | null;
+  readonly auction: AuctionSummary | null;
 }
 
 const CANCEL_OUTCOMES: readonly string[] = ['cancelled', 'already_cancelled', 'not_allowed', 'contested'];
@@ -61,6 +69,8 @@ export interface AuctionManager {
   loadEmailPolicy(): Promise<EmailPolicy>;
   blockEmail(email: string, reason: string | null): Promise<PolicyOutcome>;
   unblockEmail(blockId: string): Promise<PolicyOutcome>;
+  /** Records that the winner paid, or that they did not after the deadline (the server applies the choice made at publication). */
+  recordPayment(auctionId: string, outcome: 'paid' | 'unpaid'): Promise<PaymentRecord>;
 }
 
 export function createAuctionManager(transport: AuctionTransport, isOnline: () => boolean): AuctionManager {
@@ -175,5 +185,16 @@ export function createAuctionManager(transport: AuctionTransport, isOnline: () =
     return policyOutcome(answer.status, answer.error);
   }
 
-  return { loadAuctions, loadBids, publish, cancelBid, loadParticipants, loadTerms, loadEmailPolicy, blockEmail, unblockEmail };
+  // Not queued or retried by the app: a lost answer is cleared by reloading the auction, whose state says what happened.
+  async function recordPayment(auctionId: string, outcome: 'paid' | 'unpaid'): Promise<PaymentRecord> {
+    requireOnline();
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(auctionId) || (outcome !== 'paid' && outcome !== 'unpaid')) throw new Error('invalid_payment');
+    const answer = await transport.postPayment(auctionId, outcome, newIdempotencyKey().replace(/^pub-/, 'pay-'));
+    const base = policyOutcome(answer.status, answer.error);
+    if (!base.ok) return Object.freeze({ ...base, result: null, auction: null });
+    const parsed = parsePaymentResult(answer.body);
+    return Object.freeze({ ...base, result: parsed.outcome, auction: parsed.auction });
+  }
+
+  return { loadAuctions, loadBids, publish, cancelBid, loadParticipants, loadTerms, loadEmailPolicy, blockEmail, unblockEmail, recordPayment };
 }

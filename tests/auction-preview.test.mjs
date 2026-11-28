@@ -16,7 +16,7 @@ const prepare = d => preparePreview(d, 'tenant-test', key, now);
 test('offline draft selects exactly one available work and excludes private defaults', () => {
   assert.deepEqual(newAuctionDraft(artwork), { artworkId: artwork.id, title: artwork.title,
     description: '', startsAt: '', endsAt: '', startingAmount: null, minimumIncrementAmount: null, reserveAmount: null,
-    artistEmail: '', winnerMode: 'contact_privately', winnerSubject: '', winnerBody: '' });
+    artistEmail: '', winnerMode: 'contact_privately', winnerSubject: '', winnerBody: '', paymentDays: 7, ifUnpaid: 'second_bidder' });
   for (const status of ['sold', 'reserved', 'archived']) {
     assert.throws(() => newAuctionDraft({ ...artwork, status }), /artwork_not_available/);
   }
@@ -30,7 +30,8 @@ test('request body is exactly the artist-v1 publication allowlist even with extr
     // No page address: the site derives it from the title.
     details: { title: 'Paesaggio', description: 'Olio su tela' },
     terms: { artistEmail: 'studio@example.test', winner: { mode: 'custom_email', subject: 'Hai vinto «{title}»',
-      body: 'Ciao {name},\nla tua offerta di {amount} ha vinto «{title}».\nIBAN IT60X0542811101000000123456' } } });
+      body: 'Ciao {name},\nla tua offerta di {amount} ha vinto «{title}».\nIBAN IT60X0542811101000000123456' },
+      payment: { windowHours: 168, ifUnpaid: 'second_bidder' } } });
   assert.equal(prepared.auctionId, 'auc-' + key, 'the server id is derived from the key: every retry names the same auction');
   assert.equal(prepared.artworkId, artwork.id);
   assert.doesNotMatch(prepared.body, /private|artworkId|accessToken/);
@@ -64,7 +65,17 @@ test('invalid tenant, key and incomplete public fields are rejected', () => {
 
 test('contacting the winner privately sends only the e-mail and the mode, never a kept template', () => {
   const body = JSON.parse(prepare({ ...draft(), winnerMode: 'contact_privately' }).body);
-  assert.deepEqual(body.terms, { artistEmail: 'studio@example.test', winner: { mode: 'contact_privately' } });
+  assert.deepEqual(body.terms, { artistEmail: 'studio@example.test', winner: { mode: 'contact_privately' }, payment: { windowHours: 168, ifUnpaid: 'second_bidder' } });
+});
+
+test('payment terms: whole days from 1 to 30 become hours, with one of the two outcomes; invalid ones never reach the network', () => {
+  const terms = overrides => JSON.parse(prepare({ ...draft(), ...overrides }).body).terms.payment;
+  assert.deepEqual(terms({ paymentDays: 1, ifUnpaid: 'cancel_sale' }), { windowHours: 24, ifUnpaid: 'cancel_sale' });
+  assert.deepEqual(terms({ paymentDays: 30, ifUnpaid: 'second_bidder' }), { windowHours: 720, ifUnpaid: 'second_bidder' });
+  assert.deepEqual(terms({ paymentDays: undefined, ifUnpaid: undefined }), { windowHours: 168, ifUnpaid: 'second_bidder' }, 'drafts saved before use the defaults');
+  for (const paymentDays of [0, 31, 2.5, -1, NaN, '7', null].filter(v => v !== null))
+    assert.throws(() => prepare({ ...draft(), paymentDays }), /invalid_payment_days/, String(paymentDays));
+  assert.throws(() => prepare({ ...draft(), ifUnpaid: 'refund' }), /invalid_if_unpaid/);
 });
 
 test('rejects ambiguous UTC timestamps, rollover dates, past starts and excessive duration', () => {
