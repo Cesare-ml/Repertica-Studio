@@ -2,7 +2,7 @@ import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, Input, OnInit, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { CANCEL_REASONS, leadingConsistency, type AuctionBid, type AuctionParticipant, type AuctionState, type AuctionSummary,
-  type AuctionTermsView, type CancelReason, type EmailPolicy, type PaymentView } from './auction-contract';
+  type AuctionTermsView, type CancelReason, type EmailPolicy, type PaymentView, type ArtistProfile } from './auction-contract';
 import { winnerMailDraft, type WinnerMailDraft } from './auction-winner-mail';
 import { AuctionOnlineService } from './auction-online.service';
 import { confirmed } from './confirm-dialog';
@@ -46,6 +46,7 @@ const ERROR_LABELS: Record<string, string> = {
   no_winner: 'L’asta non ha un vincitore.',
   payment_unavailable: 'Questa asta non ha un termine di pagamento.',
   not_a_test_auction: 'Si possono eliminare solo le aste di prova.',
+  invalid_profile: 'Controlla i campi della pagina: lunghezze, biografie da 10 caratteri e link https.',
   invalid_payment: 'Richiesta non valida.',
 };
 /** Public address of the auction pages (the service the Desktop is connected to). */
@@ -86,6 +87,29 @@ const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
 
   <ng-container *ngIf="online.status.signedIn">
     <p class="online-muted" *ngIf="online.tenants.length === 0">{{ tr('Il tuo account non gestisce ancora profili artista abilitati alle aste.') }}</p>
+    <details class="od-page" *ngIf="online.tenants.length" (toggle)="onPageToggle($event)">
+      <summary>{{ tr('La mia pagina artista') }}</summary>
+      <p class="online-muted" *ngIf="pageLoading">{{ tr('Caricamento dal server…') }}</p>
+      <p class="online-alert" role="alert" *ngIf="pageError">{{ pageError }}</p>
+      <form *ngIf="pageForm" (ngSubmit)="savePage()" class="od-page-form">
+        <p class="online-muted">{{ tr('Nome pubblico') }}: <strong>{{ pageName }}</strong> · {{ publicPageAddress }}</p>
+        <p class="online-note" *ngIf="!pagePublished">{{ tr('La pagina non è ancora pubblica: puoi prepararla, la abilita il gestore.') }}</p>
+        <label>{{ tr('Una riga su di te (3–120 caratteri)') }}<input type="text" name="pageTagline" maxlength="120" [(ngModel)]="pageForm.tagline"></label>
+        <label>{{ tr('Città') }}<input type="text" name="pageCity" maxlength="80" [(ngModel)]="pageForm.city"></label>
+        <label>{{ tr('Biografia in italiano (10–2000 caratteri)') }}<textarea name="pageBioIt" rows="6" maxlength="2000" [(ngModel)]="pageForm.bioIt"></textarea></label>
+        <label>{{ tr('Biografia in inglese (10–2000 caratteri)') }}<textarea name="pageBioEn" rows="6" maxlength="2000" [(ngModel)]="pageForm.bioEn"></textarea></label>
+        <fieldset class="od-links"><legend>{{ tr('Link (solo https, fino a 6)') }}</legend>
+          <div class="od-link-row" *ngFor="let link of pageForm.links; let i = index">
+            <input type="text" [name]="'pageLinkLabel' + i" maxlength="40" [placeholder]="tr('Nome (es. Sito)')" [(ngModel)]="link.label">
+            <input type="url" [name]="'pageLinkUrl' + i" maxlength="300" placeholder="https://…" [(ngModel)]="link.url">
+            <button type="button" class="link" (click)="removePageLink(i)">{{ tr('Togli') }}</button>
+          </div>
+          <button type="button" (click)="addPageLink()" [disabled]="pageForm.links.length >= 6">{{ tr('Aggiungi un link') }}</button>
+        </fieldset>
+        <p class="online-muted">{{ tr('Foto profilo e copertina si impostano dal sito, nell’area artista.') }}</p>
+        <div class="online-actions"><button type="submit" class="primary" [disabled]="busy">{{ tr('Salva la pagina') }}</button></div>
+      </form>
+    </details>
     <table class="online-table" *ngIf="auctions.length">
       <caption class="sr-only">{{ tr('Aste del profilo selezionato') }}</caption>
       <thead><tr><th>{{ tr('Opera') }}</th><th>{{ tr('Stato') }}</th><th>{{ tr('Offerta guida') }}</th><th>{{ tr('Offerte') }}</th><th>{{ tr('Chiusura') }}</th><th><span class="sr-only">{{ tr('Azione') }}</span></th></tr></thead>
@@ -318,6 +342,12 @@ const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
 .od-status{padding:4px 10px;border-radius:999px;background:#eef2ef;color:#33433b;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em}
 .od-status[data-state="live"]{background:#e6f2e9;color:#2f6b45}.od-status[data-state="cancelled"]{background:#fbeaea;color:#8a2b2b}
 .od-section{border-top:1px solid #edf0ee;padding-top:10px;display:grid;gap:8px}
+.od-page{border:1px solid #edf0ee;border-radius:10px;padding:8px 12px;margin-bottom:10px}
+.od-page summary{cursor:pointer;font-weight:600;font-size:14px}
+.od-page-form{display:grid;gap:10px;margin-top:10px}
+.od-page-form textarea,.od-page-form input[type=text],.od-page-form input[type=url]{width:100%;box-sizing:border-box}
+.od-links{border:0;padding:0;display:grid;gap:6px}
+.od-link-row{display:grid;grid-template-columns:180px 1fr auto;gap:6px}
 .od-test{display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;background:#f2e3d0;color:#7a5530;font-size:11px;text-transform:uppercase;letter-spacing:.08em}
 .od-eyebrow{margin:0;font-size:11px;text-transform:uppercase;letter-spacing:.12em;color:#657b6e}
 .od-filters{display:flex;gap:16px;flex-wrap:wrap}.od-filters label{display:flex;gap:6px;align-items:center;font-size:13px}
@@ -480,6 +510,41 @@ export class AuctionOnlineComponent implements OnInit {
     if (!bid?.bidderEmail || !auction || auction.state !== 'awarded' || auction.winningAmount === null) return null;
     try { return winnerMailDraft({ email: bid.bidderEmail, name: bid.bidderName, title: auction.title, amountCents: auction.winningAmount }); }
     catch { return null; }
+  }
+
+  // The artist's public page: loaded when the section is opened, saved as a whole.
+  pageForm: { tagline: string; city: string; bioIt: string; bioEn: string; links: { label: string; url: string }[] } | null = null;
+  pageName = ''; pagePublished = false; pageSlug = ''; pageLoading = false; pageError = '';
+  get publicPageAddress(): string { const path = `/${this.language === 'en' ? 'en/artists' : 'it/artisti'}/${this.pageSlug}`; return this.online.status.development ? path : PUBLIC_ORIGIN + path; }
+  onPageToggle(event: Event): void {
+    if ((event.target as HTMLDetailsElement).open && !this.pageForm && !this.pageLoading) void this.loadPage();
+  }
+  private applyProfile(profile: ArtistProfile): void {
+    this.pageName = profile.name; this.pagePublished = profile.published; this.pageSlug = profile.slug;
+    this.pageForm = { tagline: profile.tagline ?? '', city: profile.city ?? '', bioIt: profile.bioIt ?? '', bioEn: profile.bioEn ?? '',
+      links: profile.links.map(l => ({ label: l.label, url: l.url })) };
+  }
+  async loadPage(): Promise<void> {
+    this.pageLoading = true; this.pageError = '';
+    try { this.applyProfile(await this.online.manager.loadProfile()); }
+    catch (error) { this.pageError = this.message(error); }
+    finally { this.pageLoading = false; }
+  }
+  addPageLink(): void { if (this.pageForm && this.pageForm.links.length < 6) this.pageForm.links.push({ label: '', url: '' }); }
+  removePageLink(index: number): void { this.pageForm?.links.splice(index, 1); }
+  async savePage(): Promise<void> {
+    const form = this.pageForm;
+    if (!form) return;
+    await this.run(async () => {
+      let outcome;
+      try { outcome = await this.online.manager.saveProfile({ tagline: form.tagline, city: form.city, bioIt: form.bioIt, bioEn: form.bioEn, links: form.links }); }
+      catch (error) { this.pageError = this.message(error); return; }
+      if (outcome.needsSignIn) { await this.online.refreshStatus(); throw new Error('sign_in_required'); }
+      if (!outcome.ok || !outcome.profile) { this.pageError = this.message(new Error(outcome.code ?? 'unknown')); return; }
+      this.pageError = '';
+      this.applyProfile(outcome.profile);
+      this.notice = this.tr('Pagina salvata.');
+    });
   }
 
   /** Removes a test auction from every page, after confirmation; the server refuses anything that is not a test auction. */

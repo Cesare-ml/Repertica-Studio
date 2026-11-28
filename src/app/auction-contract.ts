@@ -160,6 +160,38 @@ function parsePayment(input: unknown): PaymentView {
   return Object.freeze({ ...parsePaymentTerms(p), status: status as PaymentView['status'], round, dueAt, paidAt });
 }
 
+/** A link on the artist's public page (https only). */
+export interface ProfileLink { readonly label: string; readonly url: string }
+/** The artist's public page as the server has it (docs/ARTIST_API_V1.md, "Pagina artista"). Photos are set from the site. */
+export interface ArtistProfile {
+  readonly name: string;
+  readonly slug: string;
+  readonly published: boolean;
+  readonly tagline: string | null;
+  readonly city: string | null;
+  readonly bioIt: string | null;
+  readonly bioEn: string | null;
+  readonly links: readonly ProfileLink[];
+  readonly hasAvatar: boolean;
+  readonly hasCover: boolean;
+}
+
+/** GET and POST /api/artist/profile. */
+export function parseProfile(input: unknown): ArtistProfile {
+  const o = record(input);
+  if (!Array.isArray(o['links']) || o['links'].length > 6) fail();
+  const links = (o['links'] as unknown[]).map(item => {
+    const l = record(item);
+    const url = text(l['url'], 300, 10);
+    if (!/^https:\/\/[^\s]+$/.test(url)) fail();
+    return Object.freeze({ label: text(l['label'], 40, 2), url });
+  });
+  return Object.freeze({ name: text(o['name'], 160), slug: text(o['slug'], 100), published: bool(o['published']),
+    tagline: nullable(o['tagline'], v => text(v, 120, 3)), city: nullable(o['city'], v => text(v, 80, 2)),
+    bioIt: nullable(o['bioIt'], v => text(v, 2000, 10)), bioEn: nullable(o['bioEn'], v => text(v, 2000, 10)), links: Object.freeze(links),
+    hasAvatar: o['avatar'] !== null && o['avatar'] !== undefined, hasCover: o['cover'] !== null && o['cover'] !== undefined });
+}
+
 /** POST /api/artist/auctions/:id/removal: a test auction removed from every page. */
 export function parseRemoval(input: unknown): { readonly auctionId: string; readonly removedAt: string } {
   const o = record(input);

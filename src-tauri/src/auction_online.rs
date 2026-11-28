@@ -474,6 +474,8 @@ pub(crate) fn allowed_request(method: &str, target: &str) -> bool {
         ("POST", ["publications"], None) => true,
         ("POST", ["auctions", id, "payment"], None) => identifier(id),
         ("POST", ["auctions", id, "removal"], None) => identifier(id),
+        ("GET", ["profile"], Some(q)) => q.strip_prefix("tenantId=").map(identifier).unwrap_or(false),
+        ("POST", ["profile"], None) => true,
         ("POST", ["auctions", id, "bids", bid, "cancellation"], None) => identifier(id) && identifier(bid),
         _ => false,
     }
@@ -717,6 +719,7 @@ mod tests {
             ("GET", "/api/artist/email-policy?tenantId=artist-a"), ("POST", "/api/artist/email-policy/blocks"),
             ("POST", "/api/artist/email-policy/blocks/0123456789abcdef01234567/removal"),
             ("POST", "/api/artist/auctions/lot-1/payment"), ("POST", "/api/artist/auctions/lot-1/removal"),
+            ("GET", "/api/artist/profile?tenantId=artist-a"), ("POST", "/api/artist/profile"),
             ("POST", "/api/artist/auctions/lot-1/bids/0a52304b-27e4-4744-9c16-46976bae9284/cancellation")] {
             assert!(allowed_request(ok.0, ok.1), "{ok:?}");
         }
@@ -734,7 +737,9 @@ mod tests {
             ("POST", "/api/artist/email-policy/blocks/short/removal"), ("GET", "/api/artist/email-policy/blocks"),
             ("GET", "/api/artist/auctions/a/payment"), ("POST", "/api/artist/auctions/a/payment?x=1"), ("POST", "/api/artist/auctions/a%2Fb/payment"),
             ("POST", "/api/artist/auctions/payment"), ("GET", "/api/artist/auctions/a/removal"), ("POST", "/api/artist/auctions/a/removal?x=1"),
-            ("POST", "/api/artist/auctions/a%2Fb/removal"), ("POST", "/api/artist/auctions/removal")] {
+            ("POST", "/api/artist/auctions/a%2Fb/removal"), ("POST", "/api/artist/auctions/removal"),
+            ("GET", "/api/artist/profile"), ("GET", "/api/artist/profile?tenantId=a&x=1"), ("POST", "/api/artist/profile?x=1"), ("DELETE", "/api/artist/profile"),
+            ("GET", "/api/artist/profile?tenantId=a/b")] {
             assert!(!allowed_request(bad.0, bad.1), "{bad:?}");
         }
     }

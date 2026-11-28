@@ -166,3 +166,7 @@ Decisione del proprietario: l'artista può fare aste di prova per provare tutto 
 - **Gestione.** Il riepilogo ha `test`: nella lista l'asta ha l'etichetta "Asta di prova"; nella schermata compaiono il link per aprirla (con "Copia indirizzo") e "Elimina l'asta di prova", dopo conferma. L'eliminazione la toglie da ogni pagina; non è annullabile. Il server rifiuta di eliminare un'asta normale (`not_a_test_auction`).
 - **Contratto.** Repertica-auctions `docs/ARTIST_API_V1.md`, "Aste di test": `POST /api/artist/auctions/:id/removal` con `Idempotency-Key` e corpo `{}`; nel lato nativo una voce in più della lista `allowed_request`. Il server va distribuito prima di questo Desktop (già fatto il 28 novembre).
 - **Prova.** Unità 316, Rust `auction_online` 14, build Angular. La schermata non è stata ancora vista nella finestra Tauri.
+
+## Pagina artista dal Desktop (28 novembre 2026)
+
+Nella schermata Aste, "La mia pagina artista" (sezione richiudibile, si carica quando la apri) mostra e salva presentazione di una riga, città, biografie in italiano e inglese e fino a 6 link https, con gli stessi limiti del server (controllati prima dell'invio). Foto profilo e copertina si impostano dal sito (area artista, `/manage/`), dove l'immagine viene ridimensionata nel browser e caricata. Contratto: Repertica-auctions `docs/ARTIST_API_V1.md`, "Pagina artista" (`GET`/`POST /api/artist/profile`); nel lato nativo due voci in più della lista `allowed_request`. Prova: unità 318, Rust `auction_online` 14, build Angular; non vista nella finestra Tauri.
