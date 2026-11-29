@@ -212,3 +212,73 @@ fn export_rejects_symlink_to_archive_and_existing_symlink_target() {
     assert_eq!(fs::read(existing).unwrap().as_slice(), b"keep");
     assert!(fs::symlink_metadata(target).unwrap().file_type().is_symlink());
 }
+
+fn manifest_entry(doc: &storage::PurchaseDocument) -> (&str, u64, &str) {
+    (&doc.media_path, doc.size_bytes, &doc.sha256)
+}
+
+#[test]
+fn backup_verifies_multiple_documents_and_preserves_unreferenced_media() {
+    let root = fixture();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let first = storage::stage(root.path(), &source).unwrap();
+    let second = storage::stage(root.path(), &source).unwrap();
+    let unreferenced = storage::stage(root.path(), &source).unwrap();
+    fs::remove_file(&source).unwrap();
+    let manifest = [manifest_entry(&first), manifest_entry(&second), manifest_entry(&unreferenced)];
+    storage::verify_backup_documents(root.path(), [&first, &second], manifest).unwrap();
+    assert_eq!(fs::read_dir(root.path().join("media")).unwrap().count(), 3);
+    assert_eq!(storage::verified_bytes(root.path(), &unreferenced).unwrap(), PDF);
+}
+
+#[test]
+fn backup_rejects_missing_duplicate_and_inconsistent_manifest_records() {
+    let root = fixture();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let doc = storage::stage(root.path(), &source).unwrap();
+    let entry = manifest_entry(&doc);
+    assert!(storage::verify_backup_documents(root.path(), [&doc], []).is_err());
+    assert!(storage::verify_backup_documents(root.path(), [&doc], [entry, entry]).is_err());
+    assert!(storage::verify_backup_documents(root.path(), [&doc],
+        [(entry.0, entry.1 + 1, entry.2)]).is_err());
+    let wrong = "0".repeat(64);
+    assert!(storage::verify_backup_documents(root.path(), [&doc],
+        [(entry.0, entry.1, wrong.as_str())]).is_err());
+    assert_eq!(storage::verified_bytes(root.path(), &doc).unwrap(), PDF);
+}
+
+#[test]
+fn backup_rejects_changed_bytes_even_if_manifest_is_rehashed() {
+    use sha2::{Digest, Sha256};
+    let root = fixture();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let doc = storage::stage(root.path(), &source).unwrap();
+    let target = root.path().join(&doc.media_path);
+    let mut changed = PDF.to_vec();
+    changed[10] ^= 1;
+    fs::write(&target, &changed).unwrap();
+    let rehashed = format!("{:x}", Sha256::digest(&changed));
+    assert!(storage::verify_backup_documents(root.path(), [&doc],
+        [manifest_entry(&doc)]).is_err());
+    assert!(storage::verify_backup_documents(root.path(), [&doc],
+        [(&doc.media_path[..], doc.size_bytes, rehashed.as_str())]).is_err());
+    assert_eq!(fs::read(&target).unwrap(), changed);
+}
+
+#[test]
+fn backup_rejects_missing_file_and_invalid_snapshot_metadata() {
+    let root = fixture();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let doc = storage::stage(root.path(), &source).unwrap();
+    let mut malformed = doc.clone();
+    malformed.mime_type = "image/png".into();
+    assert!(storage::verify_backup_documents(root.path(), [&malformed],
+        [manifest_entry(&doc)]).is_err());
+    fs::remove_file(root.path().join(&doc.media_path)).unwrap();
+    assert!(storage::verify_backup_documents(root.path(), [&doc],
+        [manifest_entry(&doc)]).is_err());
+}
