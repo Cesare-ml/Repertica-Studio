@@ -277,9 +277,11 @@ export interface PartTotal {
   part_id:string; name:string; active:boolean; pays_expenses:boolean;
   share_cents:number; expense_cents:number; balance_cents:number;
 }
+export interface ExpenseCategoryTotal { category:string; monthly_cents:number[]; total_cents:number; }
 export interface FinanceOverview {
   year:number; months:MonthlyFinance[]; gross_cents:number; net_cents:number;
   expense_cents:number; margin_cents:number; allocation_enabled:boolean; parts:PartTotal[];
+  expense_categories:ExpenseCategoryTotal[];
 }
 export interface AllocationPart {
   id:string; name:string; share_bp:number; pays_expenses:boolean; position:number; active:boolean;

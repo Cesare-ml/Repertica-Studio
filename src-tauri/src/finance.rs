@@ -256,11 +256,19 @@ pub struct PartTotal {
     pub part_id:String,pub name:String,pub active:bool,pub pays_expenses:bool,
     pub share_cents:i64,pub expense_cents:i64,pub balance_cents:i64,
 }
+/// Registered expenses grouped by the stored category code, not bank payments.
+#[derive(Debug,Clone,Serialize)]
+pub struct ExpenseCategoryTotal {
+    pub category:String,
+    pub monthly_cents:[i64;12],
+    pub total_cents:i64,
+}
 #[derive(Serialize)]
 pub struct FinanceOverview {
     pub year:i32,pub months:Vec<MonthlyFinance>,pub gross_cents:i64,pub net_cents:i64,
     pub expense_cents:i64,pub margin_cents:i64,
     pub allocation_enabled:bool,pub parts:Vec<PartTotal>,
+    pub expense_categories:Vec<ExpenseCategoryTotal>,
 }
 // Imported SQLite data may bypass database CHECK constraints. Report calculations
 // must return a recoverable error instead of panicking or silently wrapping cents.
@@ -343,10 +351,11 @@ fn finance_overview_core(c:&rusqlite::Connection,year:i32)->Result<FinanceOvervi
             }
         }
     }
-    let mut q=c.prepare("SELECT expense_date,amount_cents,fund FROM expenses WHERE substr(expense_date,1,4)=?1").map_err(error)?;
-    let rows=q.query_map(params![year.to_string()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,Option<String>>(2)?)))
+    let mut category_totals=std::collections::BTreeMap::<String,ExpenseCategoryTotal>::new();
+    let mut q=c.prepare("SELECT expense_date,amount_cents,fund,category FROM expenses WHERE substr(expense_date,1,4)=?1").map_err(error)?;
+    let rows=q.query_map(params![year.to_string()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,String>(3)?)))
         .map_err(error)?.collect::<Result<Vec<_>,_>>().map_err(error)?;
-    for (date,amount,fund) in rows {
+    for (date,amount,fund,category) in rows {
         if settings.treasury_start_date.as_ref().is_some_and(|start|date.as_str()<start.as_str()){continue;}
         if !date_ok(&date) {return Err(format!("Invalid expense date in archive: {date}"));}
         // A restored/imported DB can bypass the same monetary ceiling as save_expense_core.
@@ -357,6 +366,15 @@ fn finance_overview_core(c:&rusqlite::Connection,year:i32)->Result<FinanceOvervi
         let index=date[5..7].parse::<usize>().map_err(error)?-1;
         let month=&mut months[index];
         add_cents(&mut month.expense_cents,amount,"monthly expenses")?;
+        // Keep legacy/custom category codes distinct. The UI translates only known codes.
+        if category.trim().is_empty() || category.chars().count()>120 {
+            return Err(format!("Invalid expense category in archive: {date}"));
+        }
+        let entry=category_totals.entry(category.clone()).or_insert_with(||ExpenseCategoryTotal{
+            category, monthly_cents:[0;12], total_cents:0,
+        });
+        add_cents(&mut entry.monthly_cents[index],amount,"monthly category expenses")?;
+        add_cents(&mut entry.total_cents,amount,"annual category expenses")?;
         if let Some(fund)=fund.as_deref() {
             let slot=position.get(fund).ok_or_else(||format!(
                 "Unknown expense fund in archived record ({date}): {fund}"
@@ -365,7 +383,8 @@ fn finance_overview_core(c:&rusqlite::Connection,year:i32)->Result<FinanceOvervi
         }
     }
     let mut summary=FinanceOverview{year,months,gross_cents:0,net_cents:0,expense_cents:0,margin_cents:0,
-        allocation_enabled:crate::allocations::enabled(c)?,parts:vec![]};
+        allocation_enabled:crate::allocations::enabled(c)?,parts:vec![],
+        expense_categories:category_totals.into_values().collect()};
     let mut totals:Vec<PartTotal>=parts.iter().map(|p|PartTotal{part_id:p.id.clone(),name:p.name.clone(),active:p.active,
         pays_expenses:p.pays_expenses,share_cents:0,expense_cents:0,balance_cents:0}).collect();
     for m in &mut summary.months {
@@ -814,6 +833,41 @@ mod tests{
             VALUES('s',1200,300,3334,3333,3333)",[]).unwrap();
         assert_eq!(finance_overview_core(&c,2026).unwrap().net_cents,8_500);
     }
+    #[test]
+    fn expense_category_summary_reconciles_months_year_and_treasury_start() {
+        let dir=tempfile::tempdir().unwrap();
+        let db=crate::db::open(dir.path().to_owned()).unwrap();
+        let c=db.conn.lock().unwrap();
+        c.execute("UPDATE studio_settings SET treasury_start_date='2026-02-10' WHERE singleton=1",[]).unwrap();
+        for (id,date,category,amount) in [
+            ("before","2026-02-09","painting-materials",999),
+            ("a","2026-02-10","painting-materials",1200),
+            ("b","2026-02-28","painting-materials",300),
+            ("c","2026-12-31","painting-materials",700),
+            ("d","2026-02-12","legacy-category",125),
+            ("next","2027-02-12","legacy-category",888),
+        ] {
+            c.execute("INSERT INTO expenses(id,expense_date,category,description,amount_cents,created_at,updated_at)
+                VALUES(?1,?2,?3,'Synthetic',?4,'t','t')",params![id,date,category,amount]).unwrap();
+        }
+        let report=finance_overview_core(&c,2026).unwrap();
+        assert_eq!(report.expense_categories.len(),2);
+        let materials=report.expense_categories.iter().find(|v|v.category=="painting-materials").unwrap();
+        assert_eq!(materials.monthly_cents,[0,1500,0,0,0,0,0,0,0,0,0,700]);
+        assert_eq!(materials.total_cents,2200);
+        let legacy=report.expense_categories.iter().find(|v|v.category=="legacy-category").unwrap();
+        assert_eq!(legacy.total_cents,125);
+        assert_eq!(legacy.monthly_cents[1],125);
+        assert_eq!(report.expense_cents,2325);
+        assert_eq!(report.expense_categories.iter().map(|v|v.total_cents).sum::<i64>(),report.expense_cents);
+        for (i,month) in report.months.iter().enumerate() {
+            assert_eq!(report.expense_categories.iter().map(|v|v.monthly_cents[i]).sum::<i64>(),month.expense_cents);
+        }
+        assert!(finance_overview_core(&c,2028).unwrap().expense_categories.is_empty());
+        c.execute("UPDATE expenses SET category='   ' WHERE id='a'",[]).unwrap();
+        assert!(finance_overview_core(&c,2026).is_err());
+    }
+
     #[test]
     fn financial_report_rejects_invalid_imported_expense_dates(){
         let dir=tempfile::tempdir().unwrap();
