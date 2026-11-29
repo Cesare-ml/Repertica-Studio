@@ -136,3 +136,79 @@ fn accepts_exact_size_limit_and_refuses_over_limit_without_new_file() {
     assert!(storage::stage(root.path(), &source).is_err());
     assert_eq!(fs::read_dir(root.path().join("media")).unwrap().count(), 1);
 }
+
+#[test]
+fn export_verified_copy_preserves_original_and_existing_destination() {
+    let root = fixture();
+    let outside = tempfile::tempdir().unwrap();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let doc = storage::stage(root.path(), &source).unwrap();
+    fs::remove_file(&source).unwrap();
+    let output = outside.path().join("document.PDF");
+    let written = storage::export_copy(root.path(), &doc, &output).unwrap();
+    assert_eq!(fs::read(written).unwrap().as_slice(), PDF);
+    fs::write(&output, b"existing external file").unwrap();
+    assert_eq!(storage::export_copy(root.path(), &doc, &output).unwrap_err().kind(),
+        std::io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&output).unwrap().as_slice(), b"existing external file");
+    assert_eq!(storage::verified_bytes(root.path(), &doc).unwrap().as_slice(), PDF);
+}
+
+#[test]
+fn export_rejects_corruption_wrong_extension_and_archive_destinations() {
+    let root = fixture();
+    let outside = tempfile::tempdir().unwrap();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let doc = storage::stage(root.path(), &source).unwrap();
+    for output in [root.path().join("copy.pdf"), root.path().join("media/copy.pdf"),
+        outside.path().join("wrong.jpg"), outside.path().join("missing/copy.pdf"),
+        std::path::PathBuf::from("relative.pdf")] {
+        assert!(storage::export_copy(root.path(), &doc, &output).is_err(), "{output:?}");
+    }
+    let output = outside.path().join("corrupt.pdf");
+    let mut changed = PDF.to_vec();
+    changed[10] ^= 1;
+    fs::write(root.path().join(&doc.media_path), &changed).unwrap();
+    assert!(storage::export_copy(root.path(), &doc, &output).is_err());
+    assert!(!output.exists());
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(root.path().join("media")).unwrap().count(), 1);
+    assert_eq!(fs::read(root.path().join(&doc.media_path)).unwrap(), changed);
+}
+
+#[test]
+fn export_accepts_jpeg_extension_alias() {
+    let root = fixture();
+    let outside = tempfile::tempdir().unwrap();
+    let source = root.path().join("bill.jpg");
+    let bytes = [255, 216, 255, 1];
+    fs::write(&source, bytes).unwrap();
+    let doc = storage::stage(root.path(), &source).unwrap();
+    let output = outside.path().join("bill.JPEG");
+    storage::export_copy(root.path(), &doc, &output).unwrap();
+    assert_eq!(fs::read(output).unwrap().as_slice(), bytes.as_slice());
+}
+
+#[cfg(unix)]
+#[test]
+fn export_rejects_symlink_to_archive_and_existing_symlink_target() {
+    use std::os::unix::fs::symlink;
+    let root = fixture();
+    let outside = tempfile::tempdir().unwrap();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let doc = storage::stage(root.path(), &source).unwrap();
+    let alias = outside.path().join("archive");
+    symlink(root.path(), &alias).unwrap();
+    assert!(storage::export_copy(root.path(), &doc, &alias.join("copy.pdf")).is_err());
+    assert!(!root.path().join("copy.pdf").exists());
+    let existing = outside.path().join("existing.pdf");
+    fs::write(&existing, b"keep").unwrap();
+    let target = outside.path().join("alias.pdf");
+    symlink(&existing, &target).unwrap();
+    assert!(storage::export_copy(root.path(), &doc, &target).is_err());
+    assert_eq!(fs::read(existing).unwrap().as_slice(), b"keep");
+    assert!(fs::symlink_metadata(target).unwrap().file_type().is_symlink());
+}
