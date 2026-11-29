@@ -20,6 +20,10 @@ export function translateLabel(key: string, language: AppLanguage,
   return own(dictionaries[selected]) ?? own(dictionaries.en) ?? key;
 }
 const EN: Record<string,string> = {
+  "Spese dal giorno":"Expenses from date",
+  "Spese fino al giorno":"Expenses through date",
+  "Azzera filtri spese":"Clear expense filters",
+  "La data iniziale delle spese supera quella finale":"The expense start date is after the end date",
   'Riutilizza spesa':'Reuse expense',
   'Cerca acquisti e spese':'Search purchases and expenses',
   'Tutte le categorie di spesa':'All expense categories',
@@ -1249,6 +1253,10 @@ const EN: Record<string,string> = {
   "Caricamento dal server…": "Loading from the server…",
 };
 const ES:Record<string,string> = {
+  "Spese dal giorno":"Gastos desde el día",
+  "Spese fino al giorno":"Gastos hasta el día",
+  "Azzera filtri spese":"Restablecer filtros de gastos",
+  "La data iniziale delle spese supera quella finale":"La fecha inicial de los gastos es posterior a la final",
   'Riutilizza spesa':'Reutilizar gasto',
   'Cerca acquisti e spese':'Buscar compras y gastos',
   'Tutte le categorie di spesa':'Todas las categorías de gastos',
@@ -2185,6 +2193,10 @@ const ES:Record<string,string> = {
   "Caricamento dal server…": "Cargando desde el servidor…",
 };
 const FR:Record<string,string> = {
+  "Spese dal giorno":"Dépenses à partir du",
+  "Spese fino al giorno":"Dépenses jusqu’au",
+  "Azzera filtri spese":"Réinitialiser les filtres de dépenses",
+  "La data iniziale delle spese supera quella finale":"La date de début des dépenses dépasse la date de fin",
   'Riutilizza spesa':'Réutiliser la dépense',
   'Cerca acquisti e spese':'Rechercher des achats et dépenses',
   'Tutte le categorie di spesa':'Toutes les catégories de dépenses',
@@ -3124,6 +3136,10 @@ const FR:Record<string,string> = {
   "Caricamento dal server…": "Chargement depuis le serveur…",
 };
 const DE:Record<string,string> = {
+  "Spese dal giorno":"Ausgaben ab Datum",
+  "Spese fino al giorno":"Ausgaben bis Datum",
+  "Azzera filtri spese":"Ausgabenfilter zurücksetzen",
+  "La data iniziale delle spese supera quella finale":"Das Startdatum der Ausgaben liegt nach dem Enddatum",
   'Riutilizza spesa':'Ausgabe wiederverwenden',
   'Cerca acquisti e spese':'Einkäufe und Ausgaben suchen',
   'Tutte le categorie di spesa':'Alle Ausgabenkategorien',

@@ -18,11 +18,14 @@ export function repeatExpenseDraft(expense: Expense, date: string, parts: readon
 
 /** Search registered purchases locally, preserving backend order and original records. */
 export function filterExpenses(expenses: readonly Expense[], query: string, category: string | null,
-  categoryLabel: (code: string) => string): Expense[] {
+  categoryLabel: (code: string) => string, from = '', to = ''): Expense[] {
+  if (from && to && from > to) return [];
   const fold = (value: string) => value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
   const terms = fold(query).trim().split(/\s+/u).filter(Boolean);
   return expenses.filter(expense => {
     if (category !== null && expense.category !== category) return false;
+    // Canonical YYYY-MM-DD dates compare in calendar order, without timezone conversion.
+    if ((from && expense.expense_date < from) || (to && expense.expense_date > to)) return false;
     if (!terms.length) return true;
     const fields = [expense.description, expense.supplier, expense.purchase_url, expense.notes,
       expense.category, categoryLabel(expense.category)].map(value => fold(value ?? ''));
