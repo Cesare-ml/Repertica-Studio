@@ -31,7 +31,7 @@ fn validate_export_dates(conn: &Connection, kind: &str) -> Result<(), String> {
     let (table, date_column, label) = match kind {
         "artworks" | "sales" | "balances" | "allocations" => ("sales", "sold_at", "vendita"),
         "receipts" => ("sale_receipts", "received_at", "incasso"),
-        "expenses" => ("expenses", "expense_date", "spesa"),
+        "expenses" | "expense_monthly_categories" => ("expenses", "expense_date", "spesa"),
         "installments" => ("sale_installments", "due_date", "scadenza rata"),
         "certificates" => ("certificates", "issued_at", "emissione certificato"),
         _ => return Ok(()),
@@ -79,7 +79,7 @@ fn validate_export_financial_values(conn: &Connection, kind: &str) -> Result<(),
             "SELECT sale_id FROM sale_receipts
              WHERE typeof(amount_cents) != 'integer' OR amount_cents NOT BETWEEN 1 AND 100000000000
              ORDER BY sale_id,id LIMIT 1", "incassi incoerenti"),
-        (kind == "expenses",
+        (matches!(kind, "expenses" | "expense_monthly_categories"),
             "SELECT id FROM expenses
              WHERE typeof(amount_cents) != 'integer' OR amount_cents NOT BETWEEN 1 AND 100000000000
              ORDER BY id LIMIT 1", "importo di spesa non valido"),
@@ -132,6 +132,16 @@ fn validate_export_relations(conn: &Connection, kind: &str) -> Result<(), String
     }
     validate_export_dates(conn, kind)?;
     validate_export_financial_values(conn, kind)?;
+    if kind == "expense_monthly_categories" {
+        let mut stmt = conn.prepare("SELECT id,category FROM expenses ORDER BY id").map_err(error)?;
+        let rows = stmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))).map_err(error)?;
+        for row in rows {
+            let (id, category) = row.map_err(error)?;
+            if category.trim().is_empty() || category.chars().count() > 120 {
+                return Err(format!("Esportazione annullata: categoria spesa non valida ({id})."));
+            }
+        }
+    }
     // Reuse the existing domain validators, including inactive historical funds.
     // A disabled plan may legitimately be empty or have unfinished active shares.
     if kind == "allocation_parts" {
@@ -310,6 +320,14 @@ fn render_csv(conn: &Connection, kind: &str) -> Result<String, String> {
             "SELECT e.id,e.expense_date,e.category,e.description,e.amount_cents,e.fund,e.supplier,e.purchase_url,e.notes,
                     e.created_at,e.updated_at,p.name
              FROM expenses e LEFT JOIN allocation_parts p ON p.id=e.fund ORDER BY e.expense_date,e.id"
+        ),
+        // Registered expenses, not confirmed bank movements. Group by the
+        // original category code and canonical date, including all archive years.
+        "expense_monthly_categories" => (
+            "month;category;expense_count;registered_expense_cents",
+            "SELECT substr(expense_date,1,7),category,COUNT(*),SUM(amount_cents)
+             FROM expenses GROUP BY substr(expense_date,1,7),category COLLATE BINARY
+             ORDER BY substr(expense_date,1,7),category COLLATE BINARY"
         ),
         "installments" => (
             "installment_id;sale_id;position;due_date;amount_cents;notes;artwork_code;artwork_title;collector_name",
@@ -1248,6 +1266,56 @@ seconda riga','t','t')", []).unwrap();
         assert!(collections.contains("\"c1\";\"Collection\";\"t\";\"\"\r\n"));
         assert_eq!(collections.lines().count(), 3);
         assert_eq!(render_csv(&conn, "media_tags").unwrap(), tags);
+    }
+
+    #[test]
+    fn monthly_expense_csv_preserves_categories_years_and_exact_cents() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::open(dir.path().join("archive")).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let header = "\u{feff}month;category;expense_count;registered_expense_cents\r\n";
+        assert_eq!(render_csv(&conn, "expense_monthly_categories").unwrap(), header);
+        conn.execute_batch("INSERT INTO expenses(id,expense_date,category,description,amount_cents,created_at,updated_at) VALUES
+            ('a','2026-12-31','materiali','A',101,'t','t'),
+            ('b','2026-12-01','materiali','B',202,'t','t'),
+            ('c','2027-01-01','materiali','C',303,'t','t'),
+            ('d','2026-12-15','Materiali','D',404,'t','t'),
+            ('e','2027-01-02','=Legacy','E',505,'t','t')").unwrap();
+        let csv = render_csv(&conn, "expense_monthly_categories").unwrap();
+        assert_eq!(csv, format!("{header}\"2026-12\";\"Materiali\";1;404\r\n\"2026-12\";\"materiali\";2;303\r\n\"2027-01\";\"'=Legacy\";1;505\r\n\"2027-01\";\"materiali\";1;303\r\n"));
+        assert_eq!(conn.query_row("SELECT SUM(amount_cents) FROM expenses", [], |r| r.get::<_, i64>(0)).unwrap(), 1515);
+        assert_eq!(render_csv(&conn, "expense_monthly_categories").unwrap(), csv);
+    }
+
+    #[test]
+    fn monthly_expense_csv_rejects_invalid_input_before_file_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::open(dir.path().join("archive")).unwrap();
+        let target = dir.path().join("monthly.csv");
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("INSERT INTO expenses(id,expense_date,category,description,amount_cents,created_at,updated_at) VALUES('e','2026-02-30','materiali','E',100,'t','t')", []).unwrap();
+        }
+        assert!(export_file(&db, "expense_monthly_categories", &target).is_err());
+        assert!(!target.exists());
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("UPDATE expenses SET expense_date='2026-02-28',category='  ' WHERE id='e'", []).unwrap();
+        }
+        assert!(export_file(&db, "expense_monthly_categories", &target).is_err());
+        assert!(!target.exists());
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("UPDATE expenses SET category='materiali',amount_cents=100.5 WHERE id='e'", []).unwrap();
+        }
+        assert!(export_file(&db, "expense_monthly_categories", &target).is_err());
+        assert!(!target.exists());
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("UPDATE expenses SET amount_cents=100 WHERE id='e'", []).unwrap();
+        }
+        assert!(export_file(&db, "expense_monthly_categories", &target).is_ok());
+        assert!(target.exists());
     }
 
     #[test]

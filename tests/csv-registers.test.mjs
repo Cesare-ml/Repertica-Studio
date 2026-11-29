@@ -5,9 +5,9 @@ import { csvRegisterOptions } from '../src/app/csv-registers.ts';
 import { translate } from '../src/app/i18n.ts';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
-const kinds = ['artworks', 'gallery', 'collectors', 'collector_photos', 'raw_files', 'certificates', 'sales', 'balances', 'receipts', 'expenses', 'allocations', 'allocation_parts', 'installments', 'media_items', 'media_revisions', 'media_tags', 'media_collections'];
+const kinds = ['artworks', 'gallery', 'collectors', 'collector_photos', 'raw_files', 'certificates', 'sales', 'balances', 'receipts', 'expenses', 'expense_monthly_categories', 'allocations', 'allocation_parts', 'installments', 'media_items', 'media_revisions', 'media_tags', 'media_collections'];
 
-test('all seventeen backend CSV register kinds have unique local export labels and filenames', () => {
+test('all eighteen backend CSV register kinds have unique local export labels and filenames', () => {
   assert.deepEqual(Object.keys(csvRegisterOptions).sort(), [...kinds].sort());
   const backend = read('src-tauri/src/export.rs');
   const filenames = new Set();
@@ -142,6 +142,18 @@ test('current allocation settings export is separate from historic sale shares a
   assert.match(backend, /crate::allocations::all_parts\(conn\)\?/);
   assert.match(backend, /crate::allocations::shares_for_new_sale\(conn\)\?/);
   const option = csvRegisterOptions.allocation_parts;
+  for (const locale of ['en', 'es', 'fr', 'de']) {
+    assert.notEqual(translate(option.title, locale), option.title);
+    assert.notEqual(translate(option.success, locale), option.success);
+  }
+});
+
+test('monthly registered expenses export groups exact category codes and all archive months', () => {
+  const backend = read('src-tauri/src/export.rs');
+  assert.match(backend, /"month;category;expense_count;registered_expense_cents"/);
+  assert.match(backend, /FROM expenses GROUP BY substr\(expense_date,1,7\),category COLLATE BINARY/);
+  assert.match(backend, /"expenses" \| "expense_monthly_categories" => \("expenses", "expense_date", "spesa"\)/);
+  const option = csvRegisterOptions.expense_monthly_categories;
   for (const locale of ['en', 'es', 'fr', 'de']) {
     assert.notEqual(translate(option.title, locale), option.title);
     assert.notEqual(translate(option.success, locale), option.success);

@@ -1,6 +1,6 @@
 # Esportazioni CSV locali — registri dell'archivio
 
-L'esportatore Rust `export_ledger_csv` supporta diciassette valori di `kind`:
+L'esportatore Rust `export_ledger_csv` supporta diciotto valori di `kind`:
 
 | Tipo | Righe esportate | Contenuti |
 | --- | --- | --- |
@@ -16,6 +16,7 @@ L'esportatore Rust `export_ledger_csv` supporta diciassette valori di `kind`:
 | `allocation_parts` | Configurazione corrente, incluse parti inattive e piani vuoti disattivati | Stato globale di ripartizione, UUID parte, nome corrente, quota configurata in punti base, copertura spese, posizione e stato attivo |
 | `balances` | Tutti i saldi delle vendite | UUID vendita/opera/collezionista, data, valuta, lordo, incassato dichiarato e residuo in centesimi (anche vendite senza incassi) |
 | `expenses` | Tutte le spese | UUID, date, causali, fornitori, importi in centesimi, fondo (UUID e, in coda, nome della parte) |
+| `expense_monthly_categories` | Una riga per mese e categoria presenti nell'archivio | Mese ISO (AAAA-MM), codice categoria originale, numero di spese e totale registrato in centesimi |
 | `receipts` | Tutti gli incassi registrati manualmente | UUID incasso/vendita/opera/collezionista, data, importo in centesimi, valuta, metodo, riferimento, note e data di registrazione; **se presente**, percorso relativo, nome originale, MIME, dimensione, SHA-256 e data dell'allegato locale dell'incasso |
 | `media_items` | Tutte le immagini, incluse quelle cestinate | UUID immagine, titolo, descrizione, testo alternativo, crediti, copyright, nome originale, stato, versione corrente, hash percettivo e date |
 | `media_revisions` | Tutte le versioni, anche storiche | UUID versione e immagine, progressivo, tipo, percorso, dimensioni, byte, SHA-256 registrato, JSON operazioni e data |
@@ -33,6 +34,8 @@ Tutti i registri sono esportati integralmente, senza dipendere dai filtri dell'i
 Il campo `current_artwork_title` nei certificati mostra il **titolo attuale** collegato all'opera; il contenuto storico autentico dell'emissione rimane in `snapshot_json`. Gli UUID permettono di riconciliare i registri tra loro. Le nuove colonne finali `artworks.image_media_id` e `gallery.media_id` contengono l'UUID del media collegato, quando presente: consentono l'incrocio con `media_items.media_id` e `media_revisions.media_id` senza dedurre identità da nomi o percorsi. Le fotografie legacy non collegate restano esportate con cella vuota; nessuna relazione viene inventata. Le colonne precedenti mantengono il proprio ordine. Il registro `gallery` conserva l'ordine (`sort_order`) e le didascalie delle immagini aggiuntive, ma non include le immagini binarie; la copertina è nel registro `artworks`, le immagini storiche negli snapshot dei `certificates`. Per trasferire realmente le fotografie serve un backup completo. Nessuna esportazione altera opere, certificati o vendite.
 
 **Configurazione ripartizioni (`allocation_parts`):** il registro in Impostazioni → Esportazioni conserva tutte le parti correnti e storiche ancora registrate, anche se inattive, con il flag globale di attivazione (0/1). Se il piano è disattivato e non ha parti, una riga conserva il flag 0 e lascia vuoti i campi della parte. Le quote configurate non sono quote congelate delle vendite: queste restano nel registro `allocations`. Un piano attivo incoerente o dati di configurazione non validi bloccano l'esportazione; nessuna modifica all'archivio.
+
+**Spese mensili per categoria (`expense_monthly_categories`):** riepilogo di tutte le spese registrate, su tutti gli anni, indipendente dai filtri e dalla data limite dell'interfaccia Economia. Non inventa mesi a zero, non unisce categorie storiche diverse per maiuscole/minuscole e non dimostra pagamenti bancari. Si riconcilia con il registro dettagliato `expenses`. Date, importi e categorie non validi bloccano l'esportazione; SQLite rifiuta anche una somma che eccede gli interi a 64 bit. Disponibile in Impostazioni → Esportazioni → Spese.
 
 ## Sicurezza e ambito
 
