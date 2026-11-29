@@ -155,8 +155,19 @@ export class AppComponent implements OnInit {
   expenses: Expense[] = [];
   expenseSearch = '';
   expenseCategoryFilter: string | null = null;
+  expenseFrom = '';
+  expenseTo = '';
+  get expenseDateRangeInvalid(): boolean {
+    return !!(this.expenseFrom && this.expenseTo && this.expenseFrom > this.expenseTo);
+  }
+  clearExpenseFilters(): void {
+    this.expenseSearch = '';
+    this.expenseCategoryFilter = null;
+    this.expenseFrom = '';
+    this.expenseTo = '';
+  }
   get visibleExpenses(): Expense[] {
-    return filterExpenses(this.expenses, this.expenseSearch, this.expenseCategoryFilter, code => this.categoryLabel(code));
+    return filterExpenses(this.expenses, this.expenseSearch, this.expenseCategoryFilter, code => this.categoryLabel(code), this.expenseFrom, this.expenseTo);
   }
   get expenseFilterCategories(): string[] {
     const categories = new Set(this.expenses.map(e => e.category));
