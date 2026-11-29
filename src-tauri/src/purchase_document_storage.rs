@@ -171,3 +171,32 @@ pub fn export_copy(root: &Path, document: &PurchaseDocument, destination: &Path)
     write_new(&target, &bytes)?;
     Ok(target)
 }
+
+/// Verify purchase documents in an already structurally checked backup.
+/// The caller supplies document rows from the read-only SQLite snapshot and
+/// manifest records (path, size, SHA-256). This checks their agreement AND the
+/// actual bytes, including format. A re-hashed manifest alone cannot hide
+/// damage to a document whose original digest remains in SQLite.
+/// Neither files nor metadata are changed. Unreferenced files are not removed.
+/// Hold the archive lock for live snapshots; use an isolated root for restore.
+pub fn verify_backup_documents<'a>(
+    root: &Path,
+    documents: impl IntoIterator<Item = &'a PurchaseDocument>,
+    manifest: impl IntoIterator<Item = (&'a str, u64, &'a str)>,
+) -> io::Result<()> {
+    let mut by_path = std::collections::HashMap::new();
+    for (path, size, digest) in manifest {
+        if by_path.insert(path, (size, digest)).is_some() {
+            return Err(invalid("Duplicate backup manifest path"));
+        }
+    }
+    for document in documents {
+        let expected = (document.size_bytes, document.sha256.as_str());
+        if by_path.get(document.media_path.as_str()).copied() != Some(expected) {
+            return Err(invalid("Purchase document missing from backup or manifest metadata differs"));
+        }
+        // Verify one file at a time, never accumulate all document bytes.
+        verified_bytes(root, document)?;
+    }
+    Ok(())
+}
