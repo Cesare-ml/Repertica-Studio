@@ -96,17 +96,7 @@ pub fn stage(root: &Path, source: &Path) -> io::Result<PurchaseDocument> {
     media_directory(root)?;
     let media_path = format!("media/purchase-{}.{}", Uuid::new_v4(), ext);
     let target = root.join(&media_path);
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&target)?;
-    let result = file.write_all(&bytes).and_then(|_| file.sync_all());
-    drop(file);
-    if let Err(error) = result {
-        return match fs::remove_file(&target) {
-            Ok(()) => Err(error),
-            Err(cleanup) => Err(io::Error::other(format!(
-                "Purchase document write failed ({error}); partial file cleanup failed ({cleanup})"
-            ))),
-        };
-    }
+    write_new(&target, &bytes)?;
     Ok(PurchaseDocument {
         media_path, original_name: original_name.into(), mime_type: mime_type.into(),
         size_bytes: bytes.len() as u64, sha256: format!("{:x}", Sha256::digest(&bytes)),
@@ -133,4 +123,51 @@ pub fn verified_bytes(root: &Path, document: &PurchaseDocument) -> io::Result<Ve
         return Err(invalid("Purchase document integrity check failed"));
     }
     Ok(bytes)
+}
+
+/// Write a new file only. Never delete an existing target when create_new fails.
+/// Assumes the selected parent is not being concurrently replaced by an
+/// external process; the caller holds the archive mutation lock.
+fn write_new(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut output = OpenOptions::new().write(true).create_new(true).open(target)?;
+    let written = output.write_all(bytes).and_then(|_| output.sync_all());
+    drop(output);
+    if let Err(error) = written {
+        return match fs::remove_file(target) {
+            Ok(()) => Err(error),
+            Err(cleanup) => Err(io::Error::other(format!(
+                "Purchase document write failed ({error}); partial file cleanup failed ({cleanup})"
+            ))),
+        };
+    }
+    Ok(())
+}
+
+/// Export a verified copy to an explicitly selected external destination.
+/// A future IPC caller must obtain the document from the local expense record,
+/// hold the archive lock, and use a native save dialog. No DB changes occur.
+/// The output extension must match the verified content; existing files and
+/// destinations within the active archive are refused.
+pub fn export_copy(root: &Path, document: &PurchaseDocument, destination: &Path)
+    -> io::Result<std::path::PathBuf>
+{
+    let bytes = verified_bytes(root, document)?;
+    let ext = extension(&document.media_path).ok_or_else(|| invalid("Unsafe purchase document path"))?;
+    if !destination.is_absolute()
+        || !destination.extension().and_then(|v| v.to_str())
+            .is_some_and(|v| v.eq_ignore_ascii_case(ext) || (ext == "jpg" && v.eq_ignore_ascii_case("jpeg")))
+    {
+        return Err(invalid("Select an absolute destination with the matching document extension"));
+    }
+    let name = destination.file_name().and_then(|v| v.to_str())
+        .filter(|v| valid_name(v) && !v.contains(':'))
+        .ok_or_else(|| invalid("Invalid export filename"))?;
+    let parent = destination.parent().ok_or_else(|| invalid("Invalid export directory"))?.canonicalize()?;
+    let archive = root.canonicalize()?;
+    if !parent.is_dir() || parent.starts_with(&archive) {
+        return Err(invalid("Export outside the active archive into an existing directory"));
+    }
+    let target = parent.join(name);
+    write_new(&target, &bytes)?;
+    Ok(target)
 }
