@@ -8,7 +8,7 @@ import { locale as osLocale } from '@tauri-apps/plugin-os';
 import { AppLanguage, chooseLanguage, translate } from './i18n';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
-import { filterExpenses, repeatExpenseDraft } from './expense-repeat';
+import { expenseTotalLabel, filterExpenses, repeatExpenseDraft } from './expense-repeat';
 import { readImportFile, importErrorParts, type ArtworkMetadataPreview } from './artwork-metadata-import';
 import { BatchImportSession, type BatchProgress } from './archive-batch-progress';
 import { csvRegisterOptions, type CsvRegisterKind } from './csv-registers';
@@ -171,6 +171,9 @@ export class AppComponent implements OnInit {
   }
   get visibleExpenses(): Expense[] {
     return filterExpenses(this.expenses, this.expenseSearch, this.expenseCategoryFilter, code => this.categoryLabel(code), this.expenseFrom, this.expenseTo);
+  }
+  get visibleExpenseTotalLabel(): string | null {
+    return this.expenseDateRangeInvalid ? null : expenseTotalLabel(this.visibleExpenses, this.language);
   }
   get expenseFilterCategories(): string[] {
     const categories = new Set(this.expenses.map(e => e.category));

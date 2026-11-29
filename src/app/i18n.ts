@@ -20,6 +20,8 @@ export function translateLabel(key: string, language: AppLanguage,
   return own(dictionaries[selected]) ?? own(dictionaries.en) ?? key;
 }
 const EN: Record<string,string> = {
+  "Totale delle spese visualizzate":"Total displayed expenses",
+  "Totale non disponibile: importo non valido":"Total unavailable: invalid amount",
   "Spese dal giorno":"Expenses from date",
   "Spese fino al giorno":"Expenses through date",
   "Azzera filtri spese":"Clear expense filters",
@@ -1253,6 +1255,8 @@ const EN: Record<string,string> = {
   "Caricamento dal server…": "Loading from the server…",
 };
 const ES:Record<string,string> = {
+  "Totale delle spese visualizzate":"Total de gastos mostrados",
+  "Totale non disponibile: importo non valido":"Total no disponible: importe no válido",
   "Spese dal giorno":"Gastos desde el día",
   "Spese fino al giorno":"Gastos hasta el día",
   "Azzera filtri spese":"Restablecer filtros de gastos",
@@ -2193,6 +2197,8 @@ const ES:Record<string,string> = {
   "Caricamento dal server…": "Cargando desde el servidor…",
 };
 const FR:Record<string,string> = {
+  "Totale delle spese visualizzate":"Total des dépenses affichées",
+  "Totale non disponibile: importo non valido":"Total indisponible : montant non valide",
   "Spese dal giorno":"Dépenses à partir du",
   "Spese fino al giorno":"Dépenses jusqu’au",
   "Azzera filtri spese":"Réinitialiser les filtres de dépenses",
@@ -3136,6 +3142,8 @@ const FR:Record<string,string> = {
   "Caricamento dal server…": "Chargement depuis le serveur…",
 };
 const DE:Record<string,string> = {
+  "Totale delle spese visualizzate":"Summe der angezeigten Ausgaben",
+  "Totale non disponibile: importo non valido":"Summe nicht verfügbar: ungültiger Betrag",
   "Spese dal giorno":"Ausgaben ab Datum",
   "Spese fino al giorno":"Ausgaben bis Datum",
   "Azzera filtri spese":"Ausgabenfilter zurücksetzen",
