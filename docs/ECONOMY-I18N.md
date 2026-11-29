@@ -60,3 +60,7 @@ Use **Sales → Export sales CSV** or **Economy → Export expenses CSV** to cho
 - This is a **one-way tabular export**, not a full portable backup or an import format. For lossless recovery, use the verified **SQLite + media backup** in Settings. CSV files may contain customer personal data and must be stored securely.
 - Existing export filenames are deliberately **not overwritten**. If the selected file exists, choose a new filename. Saving inside the app's internal data directory is rejected.
 - Desktop acceptance pending: native Save dialog, exported Unicode and non-ASCII paths, files on removable disks, large registers and imports into common spreadsheet applications.
+
+## Repeat a purchase locally
+
+Use **Reuse expense** on an existing registered expense to open a new unsaved purchase draft with today's local date, the previous description, category, amount, supplier and purchase link. Historical categories remain selectable. The old identity, timestamps and notes are not copied; a fund is reused only if it is still active and accepts expenses. Review the amount and fund and explicitly save to create a separate expense. Cancelling changes nothing. This is not a scheduled payment or an automatic recurring charge.
