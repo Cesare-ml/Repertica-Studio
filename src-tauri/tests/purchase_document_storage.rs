@@ -21,16 +21,16 @@ fn supported_headers_are_copied_and_verified_without_original() {
         (&[137,80,78,71,13,10,26,10,1], "png", "image/png"),
         (b"RIFF0000WEBPfixture", "webp", "image/webp"),
     ];
-    for (bytes, ext, mime) in cases {
+    for &(bytes, ext, mime) in cases {
         let source = root.path().join("purchase.bin");
         fs::write(&source, bytes).unwrap();
         let doc = storage::stage(root.path(), &source).unwrap();
-        assert!(doc.media_path.ends_with(&format!(".{ext}")));
+        assert!(doc.media_path.ends_with(format!(".{ext}").as_str()));
         assert_eq!(doc.original_name, "purchase.bin");
-        assert_eq!(&doc.mime_type, mime);
+        assert_eq!(doc.mime_type.as_str(), mime);
         assert_eq!(doc.size_bytes, bytes.len() as u64);
         fs::remove_file(source).unwrap();
-        assert_eq!(storage::verified_bytes(root.path(), &doc).unwrap().as_slice(), *bytes);
+        assert_eq!(storage::verified_bytes(root.path(), &doc).unwrap().as_slice(), bytes);
     }
     assert_eq!(fs::read_dir(root.path().join("media")).unwrap().count(), 4);
 }
@@ -39,6 +39,7 @@ fn supported_headers_are_copied_and_verified_without_original() {
 fn rejects_unsupported_empty_oversized_and_relative_sources_without_writes() {
     let root = fixture();
     let source = root.path().join("input.pdf");
+    assert!(storage::stage(root.path(), &source).is_err());
     for bytes in [b"not a PDF".as_slice(), b"".as_slice()] {
         fs::write(&source, bytes).unwrap();
         assert!(storage::stage(root.path(), &source).is_err());
@@ -119,4 +120,19 @@ fn rejects_symlink_source_stored_file_and_media_directory() {
     assert!(storage::stage(root.path(), &source).is_err());
     assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
     assert_eq!(fs::read(source).unwrap().as_slice(), PDF);
+}
+
+#[test]
+fn accepts_exact_size_limit_and_refuses_over_limit_without_new_file() {
+    let root = fixture();
+    let source = root.path().join("large.pdf");
+    let mut bytes = vec![0; 12 * 1024 * 1024];
+    bytes[..PDF.len()].copy_from_slice(PDF);
+    fs::write(&source, &bytes).unwrap();
+    let document = storage::stage(root.path(), &source).unwrap();
+    assert_eq!(storage::verified_bytes(root.path(), &document).unwrap(), bytes);
+    fs::OpenOptions::new().write(true).open(&source).unwrap()
+        .set_len(12 * 1024 * 1024 + 1).unwrap();
+    assert!(storage::stage(root.path(), &source).is_err());
+    assert_eq!(fs::read_dir(root.path().join("media")).unwrap().count(), 1);
 }
