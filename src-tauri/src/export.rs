@@ -336,6 +336,19 @@ fn render_csv(conn: &Connection, kind: &str) -> Result<String, String> {
                     sha256,operations_json,created_at
              FROM media_revisions ORDER BY media_id,number,id"
         ),
+        // Keep empty tags/collections and every membership (including trashed media).
+        "media_tags" => (
+            "tag_id;tag_name;media_id",
+            "SELECT t.id,t.name,l.media_id
+             FROM media_tags t LEFT JOIN media_item_tags l ON l.tag_id=t.id
+             ORDER BY t.name COLLATE NOCASE,t.id,l.media_id"
+        ),
+        "media_collections" => (
+            "collection_id;collection_name;created_at;media_id",
+            "SELECT c.id,c.name,c.created_at,l.media_id
+             FROM media_collections c LEFT JOIN media_collection_items l ON l.collection_id=c.id
+             ORDER BY c.name COLLATE NOCASE,c.id,l.media_id"
+        ),
         _ => return Err("Tipo di registro CSV non riconosciuto".into()),
     };
     validate_export_relations(conn, kind)?;
@@ -1194,6 +1207,34 @@ seconda riga','t','t')", []).unwrap();
         conn.execute("UPDATE media_items SET current_revision_id='r2' WHERE id='m1'", []).unwrap();
         assert_eq!(render_csv(&conn, "media_items").unwrap(), items);
         assert_eq!(render_csv(&conn, "media_revisions").unwrap(), revisions);
+    }
+
+    #[test]
+    fn media_organization_csv_preserves_empty_groups_and_all_memberships() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::open(dir.path().join("archive")).unwrap();
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch(r#"
+            INSERT INTO media_items(id,original_name,state,current_revision_id,created_at,updated_at)
+                VALUES('m1','one.jpg','ACTIVE','r1','t','t'),
+                      ('m2','two.jpg','TRASHED','r2','t','t');
+            INSERT INTO media_revisions(id,media_id,number,kind,image_path,width,height,size_bytes,sha256,created_at)
+                VALUES('r1','m1',1,'ORIGINAL','media/one.jpg',10,10,100,printf('%064d',0),'t'),
+                      ('r2','m2',1,'ORIGINAL','media/two.jpg',10,10,100,printf('%064d',1),'t');
+            INSERT INTO media_tags(id,name) VALUES('t1','=Tag'),('t2','Empty');
+            INSERT INTO media_item_tags(media_id,tag_id) VALUES('m1','t1'),('m2','t1');
+            INSERT INTO media_collections(id,name,created_at) VALUES('c1','Collection','t'),('c2','Empty','t');
+            INSERT INTO media_collection_items(collection_id,media_id) VALUES('c1','m1'),('c1','m2');
+        "#).unwrap();
+        let tags = render_csv(&conn, "media_tags").unwrap();
+        assert_eq!(tags, "\u{feff}tag_id;tag_name;media_id\r\n\"t1\";\"'=Tag\";\"m1\"\r\n\"t1\";\"'=Tag\";\"m2\"\r\n\"t2\";\"Empty\";\"\"\r\n");
+        let collections = render_csv(&conn, "media_collections").unwrap();
+        assert_eq!(collections, "\u{feff}collection_id;collection_name;created_at;media_id\r\n\"c1\";\"Collection\";\"t\";\"m1\"\r\n\"c1\";\"Collection\";\"t\";\"m2\"\r\n\"c2\";\"Empty\";\"t\";\"\"\r\n");
+        conn.execute("DELETE FROM media_collection_items WHERE collection_id='c1'", []).unwrap();
+        let collections = render_csv(&conn, "media_collections").unwrap();
+        assert!(collections.contains("\"c1\";\"Collection\";\"t\";\"\"\r\n"));
+        assert_eq!(collections.lines().count(), 3);
+        assert_eq!(render_csv(&conn, "media_tags").unwrap(), tags);
     }
 
     #[test]
