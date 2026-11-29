@@ -508,3 +508,128 @@ fn transaction_invalid_source_never_attempts_link_or_creates_copy() {
     assert_eq!(document_count(&db), 0);
     assert_eq!(fs::read_dir(root.path().join("media")).unwrap().count(), 0);
 }
+
+
+fn read_unlink_fixture(tx: &rusqlite::Transaction<'_>, path: &str)
+    -> std::io::Result<Option<storage::PurchaseDocument>>
+{
+    use rusqlite::OptionalExtension;
+    tx.query_row("SELECT path,name,mime,size,digest FROM documents WHERE owner=1 AND path=?1",
+        [path], |row| Ok(storage::PurchaseDocument {
+            media_path: row.get(0)?, original_name: row.get(1)?, mime_type: row.get(2)?,
+            size_bytes: row.get(3)?, sha256: row.get(4)?,
+        })).optional().map_err(std::io::Error::other)
+}
+
+fn delete_unlink_fixture(tx: &rusqlite::Transaction<'_>, path: &str) -> std::io::Result<usize> {
+    tx.execute("DELETE FROM documents WHERE owner=1 AND path=?1", [path])
+        .map_err(std::io::Error::other)
+}
+
+fn setup_unlink_fixture() -> (TempDir, rusqlite::Connection, storage::PurchaseDocument) {
+    let root = fixture();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let mut db = link_db();
+    let doc = storage::stage_and_link(&mut db, root.path(), &source,
+        |tx, doc| insert_link(tx, doc, 1), linked).unwrap();
+    (root, db, doc)
+}
+
+#[test]
+fn unlink_commits_relationship_removal_before_file_cleanup() {
+    let (root, mut db, doc) = setup_unlink_fixture();
+    let outcome = storage::unlink_document(&mut db, root.path(), &doc,
+        |tx| read_unlink_fixture(tx, &doc.media_path),
+        |tx| delete_unlink_fixture(tx, &doc.media_path),
+        |db, path| {
+            assert!(db.is_autocommit());
+            assert_eq!(document_count(db), 0);
+            linked(db, path)
+        }).unwrap();
+    assert_eq!(outcome.cleanup.unwrap(), storage::CleanupOutcome::Removed);
+    assert!(!root.path().join(&doc.media_path).exists());
+    assert_eq!(fs::read(root.path().join("bill.pdf")).unwrap().as_slice(), PDF);
+}
+
+#[test]
+fn unlink_preserves_shared_file_and_reports_committed_cleanup_failure() {
+    let (root, mut db, doc) = setup_unlink_fixture();
+    db.execute_batch("CREATE TABLE other_media(path TEXT NOT NULL)").unwrap();
+    db.execute("INSERT INTO other_media VALUES(?1)", [&doc.media_path]).unwrap();
+    let outcome = storage::unlink_document(&mut db, root.path(), &doc,
+        |tx| read_unlink_fixture(tx, &doc.media_path),
+        |tx| delete_unlink_fixture(tx, &doc.media_path),
+        |db, path| db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM other_media WHERE path=?1)", [path], |r| r.get(0))
+            .map_err(std::io::Error::other)).unwrap();
+    assert_eq!(outcome.cleanup.unwrap(), storage::CleanupOutcome::StillReferenced);
+    assert_eq!(document_count(&db), 0);
+    assert_eq!(storage::verified_bytes(root.path(), &doc).unwrap().as_slice(), PDF);
+
+    let (root, mut db, doc) = setup_unlink_fixture();
+    let outcome = storage::unlink_document(&mut db, root.path(), &doc,
+        |tx| read_unlink_fixture(tx, &doc.media_path),
+        |tx| delete_unlink_fixture(tx, &doc.media_path),
+        |_, _| Err(std::io::Error::other("reference lookup failed"))).unwrap();
+    assert!(outcome.cleanup.is_err());
+    assert_eq!(document_count(&db), 0);
+    assert_eq!(storage::verified_bytes(root.path(), &doc).unwrap().as_slice(), PDF);
+}
+
+#[test]
+fn unlink_ignored_reinserted_or_stale_relationship_never_deletes_file() {
+    let (root, mut db, doc) = setup_unlink_fixture();
+    for trigger in [
+        "CREATE TRIGGER reject BEFORE DELETE ON documents BEGIN SELECT RAISE(IGNORE); END",
+        "CREATE TRIGGER reject AFTER DELETE ON documents BEGIN INSERT INTO documents VALUES(OLD.owner,OLD.path,OLD.name,OLD.mime,OLD.size,OLD.digest); END",
+    ] {
+        db.execute_batch(trigger).unwrap();
+        let error = storage::unlink_document(&mut db, root.path(), &doc,
+            |tx| read_unlink_fixture(tx, &doc.media_path),
+            |tx| delete_unlink_fixture(tx, &doc.media_path),
+            |_, _| panic!("failed unlink must never clean up")).unwrap_err();
+        assert!(matches!(error, storage::UnlinkError::RolledBack(_)));
+        assert!(db.is_autocommit());
+        assert_eq!(document_count(&db), 1);
+        assert_eq!(storage::verified_bytes(root.path(), &doc).unwrap().as_slice(), PDF);
+        db.execute_batch("DROP TRIGGER reject").unwrap();
+    }
+    let mut stale = doc.clone();
+    stale.original_name = "previous.pdf".into();
+    let error = storage::unlink_document(&mut db, root.path(), &stale,
+        |tx| read_unlink_fixture(tx, &doc.media_path),
+        |_| panic!("stale relationship must not delete"),
+        |_, _| panic!("stale relationship must not clean up")).unwrap_err();
+    assert!(matches!(error, storage::UnlinkError::RolledBack(_)));
+    assert_eq!(document_count(&db), 1);
+    assert_eq!(storage::verified_bytes(root.path(), &doc).unwrap().as_slice(), PDF);
+}
+
+#[test]
+fn unlink_deferred_fk_commit_failure_preserves_file() {
+    let (root, mut db, doc) = setup_unlink_fixture();
+    db.execute_batch("CREATE TABLE dependent(path TEXT REFERENCES documents(path) DEFERRABLE INITIALLY DEFERRED)").unwrap();
+    db.execute("INSERT INTO dependent VALUES(?1)", [&doc.media_path]).unwrap();
+    let error = storage::unlink_document(&mut db, root.path(), &doc,
+        |tx| read_unlink_fixture(tx, &doc.media_path),
+        |tx| delete_unlink_fixture(tx, &doc.media_path),
+        |_, _| panic!("uncertain commit must never clean up")).unwrap_err();
+    assert!(matches!(error, storage::UnlinkError::Uncertain { rollback_error: None, .. }));
+    assert_eq!(storage::verified_bytes(root.path(), &doc).unwrap().as_slice(), PDF);
+}
+
+#[test]
+fn unlink_committed_corrupt_document_retains_changed_bytes() {
+    let (root, mut db, doc) = setup_unlink_fixture();
+    let target = root.path().join(&doc.media_path);
+    let mut changed = PDF.to_vec();
+    changed[10] ^= 1;
+    fs::write(&target, &changed).unwrap();
+    let outcome = storage::unlink_document(&mut db, root.path(), &doc,
+        |tx| read_unlink_fixture(tx, &doc.media_path),
+        |tx| delete_unlink_fixture(tx, &doc.media_path), linked).unwrap();
+    assert!(outcome.cleanup.is_err());
+    assert_eq!(document_count(&db), 0);
+    assert_eq!(fs::read(target).unwrap(), changed);
+}
