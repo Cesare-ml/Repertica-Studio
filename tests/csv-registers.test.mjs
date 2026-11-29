@@ -5,9 +5,9 @@ import { csvRegisterOptions } from '../src/app/csv-registers.ts';
 import { translate } from '../src/app/i18n.ts';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
-const kinds = ['artworks', 'gallery', 'collectors', 'collector_photos', 'raw_files', 'certificates', 'sales', 'balances', 'receipts', 'expenses', 'allocations', 'installments', 'media_items', 'media_revisions'];
+const kinds = ['artworks', 'gallery', 'collectors', 'collector_photos', 'raw_files', 'certificates', 'sales', 'balances', 'receipts', 'expenses', 'allocations', 'installments', 'media_items', 'media_revisions', 'media_tags', 'media_collections'];
 
-test('all fourteen backend CSV register kinds have unique local export labels and filenames', () => {
+test('all sixteen backend CSV register kinds have unique local export labels and filenames', () => {
   assert.deepEqual(Object.keys(csvRegisterOptions).sort(), [...kinds].sort());
   const backend = read('src-tauri/src/export.rs');
   const filenames = new Set();
@@ -115,7 +115,7 @@ test('collector photos and RAW metadata CSV exports are accessible and translate
 test('media metadata exports include full catalog and revision history with translated labels', () => {
   const backend = read('src-tauri/src/export.rs');
   const html = read('src/app/app.component.html');
-  for (const kind of ['media_items', 'media_revisions']) {
+  for (const kind of ['media_items', 'media_revisions', 'media_tags', 'media_collections']) {
     assert.ok(html.includes("exportLedger('" + kind + "')"));
     for (const locale of ['en', 'es', 'fr', 'de']) {
       assert.notEqual(translate(csvRegisterOptions[kind].title, locale), csvRegisterOptions[kind].title);
@@ -125,4 +125,12 @@ test('media metadata exports include full catalog and revision history with tran
   assert.match(backend, /FROM media_items ORDER BY created_at,id/);
   assert.match(backend, /FROM media_revisions ORDER BY media_id,number,id/);
   assert.match(backend, /r\.id=m\.current_revision_id AND r\.media_id=m\.id/);
+});
+
+test('media organization exports preserve empty groups and stable membership IDs', () => {
+  const backend = read('src-tauri/src/export.rs');
+  assert.match(backend, /"tag_id;tag_name;media_id"/);
+  assert.match(backend, /FROM media_tags t LEFT JOIN media_item_tags l ON l.tag_id=t.id/);
+  assert.match(backend, /"collection_id;collection_name;created_at;media_id"/);
+  assert.match(backend, /FROM media_collections c LEFT JOIN media_collection_items l ON l.collection_id=c.id/);
 });
