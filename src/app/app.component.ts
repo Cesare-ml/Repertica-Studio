@@ -8,7 +8,7 @@ import { locale as osLocale } from '@tauri-apps/plugin-os';
 import { AppLanguage, chooseLanguage, translate } from './i18n';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
-import { expenseTotalLabel, filterExpenses, repeatExpenseDraft } from './expense-repeat';
+import { expenseFundCodes, expenseTotalLabel, filterExpenses, repeatExpenseDraft } from './expense-repeat';
 import { expenseSelectionCsv } from './expense-selection-csv';
 import { readImportFile, importErrorParts, type ArtworkMetadataPreview } from './artwork-metadata-import';
 import { BatchImportSession, type BatchProgress } from './archive-batch-progress';
@@ -159,6 +159,7 @@ export class AppComponent implements OnInit {
   expenses: Expense[] = [];
   expenseSearch = '';
   expenseCategoryFilter: string | null = null;
+  expenseFundFilter: string | null | undefined = undefined;
   expenseFrom = '';
   expenseTo = '';
   get expenseDateRangeInvalid(): boolean {
@@ -167,11 +168,12 @@ export class AppComponent implements OnInit {
   clearExpenseFilters(): void {
     this.expenseSearch = '';
     this.expenseCategoryFilter = null;
+    this.expenseFundFilter = undefined;
     this.expenseFrom = '';
     this.expenseTo = '';
   }
   get visibleExpenses(): Expense[] {
-    return filterExpenses(this.expenses, this.expenseSearch, this.expenseCategoryFilter, code => this.categoryLabel(code), this.expenseFrom, this.expenseTo);
+    return filterExpenses(this.expenses, this.expenseSearch, this.expenseCategoryFilter, code => this.categoryLabel(code), this.expenseFrom, this.expenseTo, this.expenseFundFilter);
   }
   get visibleExpenseTotalLabel(): string | null {
     return this.expenseDateRangeInvalid ? null : expenseTotalLabel(this.visibleExpenses, this.language);
@@ -193,6 +195,10 @@ export class AppComponent implements OnInit {
       this.busy = false;
       this.change.detectChanges();
     }
+  }
+  get expenseFilterFunds(): string[] {
+    return expenseFundCodes(this.expenses, this.expenseFundFilter)
+      .sort((a, b) => this.fundLabel(a).localeCompare(this.fundLabel(b), this.language) || a.localeCompare(b));
   }
   get expenseFilterCategories(): string[] {
     const categories = new Set(this.expenses.map(e => e.category));

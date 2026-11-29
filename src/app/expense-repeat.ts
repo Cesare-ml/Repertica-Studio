@@ -18,12 +18,13 @@ export function repeatExpenseDraft(expense: Expense, date: string, parts: readon
 
 /** Search registered purchases locally, preserving backend order and original records. */
 export function filterExpenses(expenses: readonly Expense[], query: string, category: string | null,
-  categoryLabel: (code: string) => string, from = '', to = ''): Expense[] {
+  categoryLabel: (code: string) => string, from = '', to = '', fund: string | null | undefined = undefined): Expense[] {
   if (from && to && from > to) return [];
   const fold = (value: string) => value.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
   const terms = fold(query).trim().split(/\s+/u).filter(Boolean);
   return expenses.filter(expense => {
     if (category !== null && expense.category !== category) return false;
+    if (fund !== undefined && expense.fund !== fund) return false;
     // Canonical YYYY-MM-DD dates compare in calendar order, without timezone conversion.
     if ((from && expense.expense_date < from) || (to && expense.expense_date > to)) return false;
     if (!terms.length) return true;
@@ -31,6 +32,14 @@ export function filterExpenses(expenses: readonly Expense[], query: string, cate
       expense.category, categoryLabel(expense.category)].map(value => fold(value ?? ''));
     return terms.every(term => fields.some(field => field.includes(term)));
   });
+}
+
+/** Include historical fund IDs and keep the current selection even after its last expense disappears. */
+export function expenseFundCodes(expenses: readonly Pick<Expense, 'fund'>[], selected: string | null | undefined): string[] {
+  const codes = new Set<string>();
+  for (const { fund } of expenses) if (fund !== null) codes.add(fund);
+  if (typeof selected === 'string') codes.add(selected);
+  return [...codes];
 }
 
 /** Sum the visible registered expenses in cents, rejecting invalid imported amounts. */

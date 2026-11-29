@@ -324,6 +324,11 @@
           <option [ngValue]="null">{{ tr('Tutte le categorie di spesa') }}</option>
           <option *ngFor="let code of expenseFilterCategories" [ngValue]="code">{{ categoryLabel(code) }}</option>
         </select></label>
+        <label class="filter-control"><span>{{ tr('Fondo delle spese') }}</span><select [(ngModel)]="expenseFundFilter">
+          <option [ngValue]="undefined">{{ tr('Tutti i fondi di spesa') }}</option>
+          <option [ngValue]="null">{{ tr('Spese senza fondo') }}</option>
+          <option *ngFor="let code of expenseFilterFunds" [ngValue]="code">{{ fundLabel(code) }}</option>
+        </select></label>
         <label class="filter-control"><span>{{ tr('Spese dal giorno') }}</span><input type="date" [(ngModel)]="expenseFrom" [attr.aria-invalid]="expenseDateRangeInvalid"></label>
         <label class="filter-control"><span>{{ tr('Spese fino al giorno') }}</span><input type="date" [(ngModel)]="expenseTo" [attr.aria-invalid]="expenseDateRangeInvalid"></label>
         <button type="button" class="small" (click)="clearExpenseFilters()">{{ tr('Azzera filtri spese') }}</button>
