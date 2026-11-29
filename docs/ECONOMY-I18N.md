@@ -16,6 +16,10 @@ Based on the **local** domains of `Gestionale-Opere` (treasury, `uscite_finanzia
 - Monthly statistics group sales by their recorded sale date and expenses by their expense date; they do **not** claim money has been collected or paid. Future versions can separate receivables and actual cash movements.
 - `treasury_start_date` optionally filters summary calculations; it does not delete past data.
 
+## Monthly expense categories
+
+The Economy dashboard includes the 12 monthly totals and annual total for each stored expense category, derived from the same validated expense rows as the existing finance overview. The selected year and optional treasury start date apply identically. Unknown legacy category codes are preserved and shown without translation; empty or overlong categories in imported data are rejected. Months without expenses show zero. These figures represent recorded expenses, not confirmed bank payments. The existing `expenses` CSV retains the underlying individual rows and stable IDs. No schema migration or online dependency is required.
+
 ## SQLite migration
 
 Schema 1 → 2 is additive and creates `studio_settings`, `sale_finances`, `expenses`.
