@@ -1,0 +1,136 @@
+//! Offline purchase-document storage, intentionally independent of SQLite.
+//! Reuses the format/size policy of receipt_attachments.rs. Callers must hold
+//! the archive mutation lock when publishing a staged file and its DB link.
+//! No IPC or migration is registered here. Header checks are not a PDF/image
+//! parser or malware scan; never embed a PDF in the WebView.
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    path::Path,
+};
+use uuid::Uuid;
+
+const MAX_BYTES: usize = 12 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PurchaseDocument {
+    pub media_path: String,
+    pub original_name: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn format(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.starts_with(b"%PDF-") { Some(("pdf", "application/pdf")) }
+    else if bytes.starts_with(&[0xff, 0xd8, 0xff]) { Some(("jpg", "image/jpeg")) }
+    else if bytes.starts_with(&[137, 80, 78, 71, 13, 10, 26, 10]) { Some(("png", "image/png")) }
+    else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some(("webp", "image/webp"))
+    } else { None }
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".."
+        && name.chars().count() <= 240
+        && !name.chars().any(|c| c.is_control() || c == '/' || c == '\\')
+}
+
+// A dedicated namespace prevents confusing expense documents with receipt
+// evidence. Require an exact canonical UUID basename, no platform-dependent
+// separators, traversal, alternate streams or arbitrary paths.
+fn extension(path: &str) -> Option<&str> {
+    let name = path.strip_prefix("media/purchase-")?;
+    let (id, ext) = name.split_once('.')?;
+    let uuid = Uuid::parse_str(id).ok()?;
+    if uuid.to_string() != id || uuid.get_version_num() != 4 { return None; }
+    match ext { "pdf" | "jpg" | "png" | "webp" => Some(ext), _ => None }
+}
+
+fn media_directory(root: &Path) -> io::Result<()> {
+    for path in [root.to_path_buf(), root.join("media")] {
+        let meta = fs::symlink_metadata(path)?;
+        if !meta.is_dir() || meta.file_type().is_symlink() {
+            return Err(invalid("Purchase document directory is not a regular directory"));
+        }
+    }
+    Ok(())
+}
+
+fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(invalid("Purchase document is not a regular file"));
+    }
+    if metadata.len() == 0 || metadata.len() > MAX_BYTES as u64 {
+        return Err(invalid("Purchase document is empty or exceeds 12 MiB"));
+    }
+    let file = File::open(path)?;
+    let opened = file.metadata()?;
+    if !opened.is_file() || opened.len() != metadata.len() {
+        return Err(invalid("Purchase document changed while opening"));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != opened.len() || bytes.len() > MAX_BYTES {
+        return Err(invalid("Purchase document changed size while reading"));
+    }
+    Ok(bytes)
+}
+
+/// Copy validated bytes into the local media directory without overwriting.
+/// The returned metadata describes the copied bytes, not the external path.
+/// A future DB caller must commit the link atomically and clean up a rejected
+/// staged copy only after checking ownership and integrity.
+pub fn stage(root: &Path, source: &Path) -> io::Result<PurchaseDocument> {
+    if !source.is_absolute() { return Err(invalid("Select an absolute purchase document path")); }
+    let original_name = source.file_name().and_then(|v| v.to_str())
+        .filter(|v| valid_name(v)).ok_or_else(|| invalid("Invalid purchase document name"))?;
+    let bytes = read_bounded(source)?;
+    let (ext, mime_type) = format(&bytes).ok_or_else(|| invalid("Unsupported purchase document format"))?;
+    media_directory(root)?;
+    let media_path = format!("media/purchase-{}.{}", Uuid::new_v4(), ext);
+    let target = root.join(&media_path);
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&target)?;
+    let result = file.write_all(&bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = result {
+        return match fs::remove_file(&target) {
+            Ok(()) => Err(error),
+            Err(cleanup) => Err(io::Error::other(format!(
+                "Purchase document write failed ({error}); partial file cleanup failed ({cleanup})"
+            ))),
+        };
+    }
+    Ok(PurchaseDocument {
+        media_path, original_name: original_name.into(), mime_type: mime_type.into(),
+        size_bytes: bytes.len() as u64, sha256: format!("{:x}", Sha256::digest(&bytes)),
+    })
+}
+
+/// Verify metadata, path, size, MIME, extension and SHA-256 before viewing,
+/// exporting or authorizing deletion. No repair, overwrite or unlink occurs.
+pub fn verified_bytes(root: &Path, document: &PurchaseDocument) -> io::Result<Vec<u8>> {
+    let ext = extension(&document.media_path).ok_or_else(|| invalid("Unsafe purchase document path"))?;
+    if !valid_name(&document.original_name)
+        || document.size_bytes == 0 || document.size_bytes > MAX_BYTES as u64
+        || document.sha256.len() != 64
+        || !document.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(invalid("Invalid purchase document metadata"));
+    }
+    media_directory(root)?;
+    let bytes = read_bounded(&root.join(&document.media_path))?;
+    if bytes.len() as u64 != document.size_bytes
+        || format(&bytes) != Some((ext, document.mime_type.as_str()))
+        || format!("{:x}", Sha256::digest(&bytes)) != document.sha256
+    {
+        return Err(invalid("Purchase document integrity check failed"));
+    }
+    Ok(bytes)
+}

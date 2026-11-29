@@ -1,0 +1,122 @@
+// Compile the independent storage module without mounting IPC or changing
+// lib.rs, schema, backup semantics or any other agent's integration branch.
+#[path = "../src/purchase_document_storage.rs"]
+mod storage;
+use std::fs;
+use tempfile::TempDir;
+
+fn fixture() -> TempDir {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("media")).unwrap();
+    root
+}
+const PDF: &[u8] = b"%PDF-1.7\nsynthetic fixture\n%%EOF";
+
+#[test]
+fn supported_headers_are_copied_and_verified_without_original() {
+    let root = fixture();
+    let cases: &[(&[u8], &str, &str)] = &[
+        (PDF, "pdf", "application/pdf"),
+        (&[255,216,255,1], "jpg", "image/jpeg"),
+        (&[137,80,78,71,13,10,26,10,1], "png", "image/png"),
+        (b"RIFF0000WEBPfixture", "webp", "image/webp"),
+    ];
+    for (bytes, ext, mime) in cases {
+        let source = root.path().join("purchase.bin");
+        fs::write(&source, bytes).unwrap();
+        let doc = storage::stage(root.path(), &source).unwrap();
+        assert!(doc.media_path.ends_with(&format!(".{ext}")));
+        assert_eq!(doc.original_name, "purchase.bin");
+        assert_eq!(&doc.mime_type, mime);
+        assert_eq!(doc.size_bytes, bytes.len() as u64);
+        fs::remove_file(source).unwrap();
+        assert_eq!(storage::verified_bytes(root.path(), &doc).unwrap().as_slice(), *bytes);
+    }
+    assert_eq!(fs::read_dir(root.path().join("media")).unwrap().count(), 4);
+}
+
+#[test]
+fn rejects_unsupported_empty_oversized_and_relative_sources_without_writes() {
+    let root = fixture();
+    let source = root.path().join("input.pdf");
+    for bytes in [b"not a PDF".as_slice(), b"".as_slice()] {
+        fs::write(&source, bytes).unwrap();
+        assert!(storage::stage(root.path(), &source).is_err());
+    }
+    fs::File::create(&source).unwrap().set_len(12 * 1024 * 1024 + 1).unwrap();
+    assert!(storage::stage(root.path(), &source).is_err());
+    assert!(storage::stage(root.path(), std::path::Path::new("input.pdf")).is_err());
+    assert_eq!(fs::read_dir(root.path().join("media")).unwrap().count(), 0);
+}
+
+#[test]
+fn same_source_twice_keeps_both_copies_and_tampering_does_not_delete() {
+    let root = fixture();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let first = storage::stage(root.path(), &source).unwrap();
+    let second = storage::stage(root.path(), &source).unwrap();
+    assert_ne!(first.media_path, second.media_path);
+    let path = root.path().join(&first.media_path);
+    let mut changed = PDF.to_vec();
+    changed[10] ^= 1;
+    fs::write(&path, &changed).unwrap();
+    assert!(storage::verified_bytes(root.path(), &first).is_err());
+    assert_eq!(fs::read(path).unwrap(), changed);
+    assert_eq!(storage::verified_bytes(root.path(), &second).unwrap().as_slice(), PDF);
+}
+
+#[test]
+fn metadata_and_namespace_are_checked_before_reading() {
+    let root = fixture();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let doc = storage::stage(root.path(), &source).unwrap();
+    for path in ["../bill.pdf", "media/../bill.pdf", "media\\purchase.pdf",
+        "media/receipt-123.pdf", "media/purchase-123.pdf", "/tmp/bill.pdf"] {
+        let mut invalid = doc.clone();
+        invalid.media_path = path.into();
+        assert!(storage::verified_bytes(root.path(), &invalid).is_err(), "{path}");
+    }
+    let mut invalid = doc.clone();
+    invalid.media_path = doc.media_path.replace(".pdf", ".png");
+    fs::copy(root.path().join(&doc.media_path), root.path().join(&invalid.media_path)).unwrap();
+    assert!(storage::verified_bytes(root.path(), &invalid).is_err());
+    let mut invalid = doc.clone();
+    invalid.size_bytes += 1;
+    assert!(storage::verified_bytes(root.path(), &invalid).is_err());
+    let mut invalid = doc.clone();
+    invalid.mime_type = "image/png".into();
+    assert!(storage::verified_bytes(root.path(), &invalid).is_err());
+    let mut invalid = doc.clone();
+    invalid.sha256 = "0".repeat(64);
+    assert!(storage::verified_bytes(root.path(), &invalid).is_err());
+    let mut invalid = doc.clone();
+    invalid.original_name = "../bill.pdf".into();
+    assert!(storage::verified_bytes(root.path(), &invalid).is_err());
+    fs::remove_file(root.path().join(&doc.media_path)).unwrap();
+    assert!(storage::verified_bytes(root.path(), &doc).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_symlink_source_stored_file_and_media_directory() {
+    use std::os::unix::fs::symlink;
+    let root = fixture();
+    let outside = tempfile::tempdir().unwrap();
+    let source = outside.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let alias = root.path().join("alias.pdf");
+    symlink(&source, &alias).unwrap();
+    assert!(storage::stage(root.path(), &alias).is_err());
+    let doc = storage::stage(root.path(), &source).unwrap();
+    let path = root.path().join(&doc.media_path);
+    fs::remove_file(&path).unwrap();
+    symlink(&source, &path).unwrap();
+    assert!(storage::verified_bytes(root.path(), &doc).is_err());
+    fs::rename(root.path().join("media"), root.path().join("old-media")).unwrap();
+    symlink(outside.path(), root.path().join("media")).unwrap();
+    assert!(storage::stage(root.path(), &source).is_err());
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
+    assert_eq!(fs::read(source).unwrap().as_slice(), PDF);
+}
