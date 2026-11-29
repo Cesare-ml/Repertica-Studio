@@ -306,7 +306,7 @@
           <td><strong>{{ e.description }}</strong></td><td>{{ e.supplier || '—' }}</td>
           <td>{{ fundLabel(e.fund) }}</td>
           <td class="money">{{ euros(e.amount_cents) }}</td>
-          <td class="actions"><button type="button" class="small action-glyph action-glyph--edit" (click)="editExpense(e)">{{ tr('Modifica') }}</button><button type="button" class="small danger-text action-glyph action-glyph--delete" (click)="deleteExpense(e)">{{ tr('Elimina') }}</button></td></tr></tbody>
+          <td class="actions"><button type="button" class="small action-glyph action-glyph--edit" (click)="editExpense(e)">{{ tr('Modifica') }}</button><button type="button" class="small" (click)="repeatExpense(e)" [disabled]="busy">{{ tr('Riutilizza spesa') }}</button><button type="button" class="small danger-text action-glyph action-glyph--delete" (click)="deleteExpense(e)">{{ tr('Elimina') }}</button></td></tr></tbody>
       </table><div class="empty-state" *ngIf="!expenses.length">{{ tr('Nessuna spesa registrata') }}</div></div>
     </section>
 
@@ -1017,7 +1017,7 @@
       <label><span>{{ tr('Data spesa') }}</span><input type="date" [(ngModel)]="expenseDraft.expense_date"></label>
       <label><span>{{ tr('Importo spesa (€)') }}</span><input type="number" min="0.01" step="0.01" [(ngModel)]="expenseDraft.amount_eur"></label>
       <label class="full"><span>{{ tr('Categoria') }}</span><select [(ngModel)]="expenseDraft.category">
-        <option *ngFor="let cat of expenseCategories" [value]="cat.code">{{ tr(cat.label) }}</option></select></label>
+        <option *ngFor="let cat of expenseCategoryOptions" [value]="cat.code">{{ categoryLabel(cat.code) }}</option></select></label>
       <label class="full"><span>{{ tr('Descrizione') }}</span><input maxlength="1500" [(ngModel)]="expenseDraft.description" [placeholder]="tr('Materiali o servizio acquistato')"></label>
       <label class="full"><span>{{ tr('Fondo') }}</span><select [(ngModel)]="expenseDraft.fund">
         <option [ngValue]="null">{{ tr('Nessun fondo') }}</option>

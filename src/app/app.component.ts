@@ -7,6 +7,7 @@ import { locale as osLocale } from '@tauri-apps/plugin-os';
 import { AppLanguage, chooseLanguage, translate } from './i18n';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
+import { repeatExpenseDraft } from './expense-repeat';
 import { csvRegisterOptions, type CsvRegisterKind } from './csv-registers';
 import { PaymentPlanComponent } from './payment-plan.component';
 import { MediaCenterComponent } from './media-center.component';
@@ -870,6 +871,15 @@ export class AppComponent implements OnInit {
     this.expenseDraft={id:undefined,expense_date:today(),category:'painting-materials',description:'',amount_eur:null,
       fund:this.allocationPlan.parts.find(p=>p.pays_expenses)?.id ?? null,supplier:null,purchase_url:null,notes:null};
     this.expenseDialog=true;
+  }
+  get expenseCategoryOptions(): {code:string;label:string}[] {
+    const code = this.expenseDraft.category;
+    return this.expenseCategories.some(c => c.code === code)
+      ? this.expenseCategories : [...this.expenseCategories, { code, label: code }];
+  }
+  repeatExpense(e: Expense): void {
+    this.expenseDraft = repeatExpenseDraft(e, today(), this.allocationPlan.parts);
+    this.expenseDialog = true;
   }
   editExpense(e: Expense): void {
     this.expenseDraft={id:e.id,expense_date:e.expense_date,category:e.category,description:e.description,
