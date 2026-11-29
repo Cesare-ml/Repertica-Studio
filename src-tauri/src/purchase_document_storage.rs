@@ -200,3 +200,47 @@ pub fn verify_backup_documents<'a>(
     }
     Ok(())
 }
+
+/// Outcome of post-transaction cleanup. A retained file is not a failed
+/// database mutation: another record still owns it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CleanupOutcome {
+    Removed,
+    AlreadyMissing,
+    StillReferenced,
+}
+
+/// Remove a staged copy after a confirmed rollback, or an attachment after a
+/// confirmed unlink commit. Never call before the transaction outcome is known.
+/// The caller must hold the archive mutation lock across the DB outcome,
+/// reference lookup and cleanup; its lookup must include every media owner
+/// (including historical certificates), and return Err if uncertain.
+/// This helper does not guess ownership from the filename. Changed bytes,
+/// unsafe directories and query errors leave the file intact. An I/O error
+/// after a successful unlink must be reported as a retained orphan, not as
+/// a rolled-back database transaction.
+pub fn cleanup_unreferenced(
+    root: &Path,
+    document: &PurchaseDocument,
+    is_referenced: impl FnOnce(&str) -> io::Result<bool>,
+) -> io::Result<CleanupOutcome> {
+    extension(&document.media_path).ok_or_else(|| invalid("Unsafe purchase document path"))?;
+    media_directory(root)?;
+    if is_referenced(&document.media_path)? {
+        return Ok(CleanupOutcome::StillReferenced);
+    }
+    let target = root.join(&document.media_path);
+    match fs::symlink_metadata(&target) {
+        Ok(_) => {},
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(CleanupOutcome::AlreadyMissing);
+        }
+        Err(error) => return Err(error),
+    }
+    // Do not unlink a replaced file or a symlink even if its pathname belongs
+    // to the purchase namespace. As with staging, the lock cannot protect
+    // against a hostile external process racing a filesystem operation.
+    verified_bytes(root, document)?;
+    fs::remove_file(target)?;
+    Ok(CleanupOutcome::Removed)
+}

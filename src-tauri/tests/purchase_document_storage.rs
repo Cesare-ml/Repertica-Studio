@@ -282,3 +282,83 @@ fn backup_rejects_missing_file_and_invalid_snapshot_metadata() {
     assert!(storage::verify_backup_documents(root.path(), [&doc],
         [manifest_entry(&doc)]).is_err());
 }
+
+
+#[test]
+fn cleanup_removes_only_verified_unreferenced_copy_and_is_idempotent() {
+    let root = fixture();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let document = storage::stage(root.path(), &source).unwrap();
+    let other = storage::stage(root.path(), &source).unwrap();
+    assert_eq!(storage::cleanup_unreferenced(root.path(), &document, |path| {
+        assert_eq!(path, document.media_path.as_str());
+        Ok(false)
+    }).unwrap(), storage::CleanupOutcome::Removed);
+    assert_eq!(storage::cleanup_unreferenced(root.path(), &document, |_| Ok(false)).unwrap(),
+        storage::CleanupOutcome::AlreadyMissing);
+    assert_eq!(storage::verified_bytes(root.path(), &other).unwrap().as_slice(), PDF);
+    assert_eq!(fs::read(&source).unwrap().as_slice(), PDF);
+    assert_eq!(fs::read_dir(root.path().join("media")).unwrap().count(), 1);
+}
+
+#[test]
+fn cleanup_preserves_shared_file_and_fails_closed_on_reference_query_error() {
+    let root = fixture();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let doc = storage::stage(root.path(), &source).unwrap();
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE media_owners(path TEXT NOT NULL)").unwrap();
+    db.execute("INSERT INTO media_owners VALUES (?1)", [&doc.media_path]).unwrap();
+    let lookup = |path: &str| -> std::io::Result<bool> {
+        db.query_row("SELECT EXISTS(SELECT 1 FROM media_owners WHERE path=?1)", [path], |row| row.get(0))
+            .map_err(std::io::Error::other)
+    };
+    assert_eq!(storage::cleanup_unreferenced(root.path(), &doc, lookup).unwrap(),
+        storage::CleanupOutcome::StillReferenced);
+    assert_eq!(storage::verified_bytes(root.path(), &doc).unwrap().as_slice(), PDF);
+    db.execute_batch("DROP TABLE media_owners").unwrap();
+    assert!(storage::cleanup_unreferenced(root.path(), &doc, lookup).is_err());
+    assert_eq!(storage::verified_bytes(root.path(), &doc).unwrap().as_slice(), PDF);
+}
+
+#[test]
+fn cleanup_never_unlinks_corrupt_bytes_or_an_unsafe_path() {
+    let root = fixture();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let doc = storage::stage(root.path(), &source).unwrap();
+    let target = root.path().join(&doc.media_path);
+    let mut changed = PDF.to_vec();
+    changed[10] ^= 1;
+    fs::write(&target, &changed).unwrap();
+    assert!(storage::cleanup_unreferenced(root.path(), &doc, |_| Ok(false)).is_err());
+    assert_eq!(fs::read(target).unwrap(), changed);
+    let mut unsafe_doc = doc.clone();
+    unsafe_doc.media_path = "../bill.pdf".into();
+    assert!(storage::cleanup_unreferenced(root.path(), &unsafe_doc, |_| {
+        panic!("unsafe path must be rejected before lookup")
+    }).is_err());
+    assert_eq!(fs::read(source).unwrap().as_slice(), PDF);
+}
+
+#[cfg(unix)]
+#[test]
+fn cleanup_refuses_dangling_symlink_and_replaced_media_directory() {
+    use std::os::unix::fs::symlink;
+    let root = fixture();
+    let outside = tempfile::tempdir().unwrap();
+    let source = outside.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let doc = storage::stage(root.path(), &source).unwrap();
+    let target = root.path().join(&doc.media_path);
+    fs::remove_file(&target).unwrap();
+    symlink(outside.path().join("missing.pdf"), &target).unwrap();
+    assert!(storage::cleanup_unreferenced(root.path(), &doc, |_| Ok(false)).is_err());
+    assert!(fs::symlink_metadata(&target).unwrap().file_type().is_symlink());
+    fs::rename(root.path().join("media"), root.path().join("old-media")).unwrap();
+    symlink(outside.path(), root.path().join("media")).unwrap();
+    assert!(storage::cleanup_unreferenced(root.path(), &doc, |_| Ok(false)).is_err());
+    assert_eq!(fs::read(source).unwrap().as_slice(), PDF);
+}
