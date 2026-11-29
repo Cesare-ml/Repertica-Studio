@@ -5,6 +5,11 @@
  */
 export type AppLanguage = 'it' | 'en' | 'es' | 'fr' | 'de';
 const EN: Record<string,string> = {
+  "Copia spese visualizzate (CSV)": "Copy displayed expenses (CSV)",
+  "Copia solo le colonne visualizzate, con importi in centesimi": "Copy only displayed columns, with amounts in cents",
+  "CSV non disponibile: data o importo non valido": "CSV unavailable: invalid date or amount",
+  "CSV delle spese visualizzate copiato negli appunti": "CSV of displayed expenses copied to clipboard",
+  "Impossibile copiare il CSV delle spese": "Could not copy expense CSV",
   "Totale delle spese visualizzate":"Total displayed expenses",
   "Totale non disponibile: importo non valido":"Total unavailable: invalid amount",
   "Spese dal giorno":"Expenses from date",
@@ -1176,6 +1181,11 @@ const EN: Record<string,string> = {
   "Caricamento dal server…": "Loading from the server…",
 };
 const ES:Record<string,string> = {
+  "Copia spese visualizzate (CSV)": "Copiar gastos mostrados (CSV)",
+  "Copia solo le colonne visualizzate, con importi in centesimi": "Copiar solo las columnas mostradas, con importes en céntimos",
+  "CSV non disponibile: data o importo non valido": "CSV no disponible: fecha o importe no válido",
+  "CSV delle spese visualizzate copiato negli appunti": "CSV de los gastos mostrados copiado al portapapeles",
+  "Impossibile copiare il CSV delle spese": "No se pudo copiar el CSV de gastos",
   "Totale delle spese visualizzate":"Total de gastos mostrados",
   "Totale non disponibile: importo non valido":"Total no disponible: importe no válido",
   "Spese dal giorno":"Gastos desde el día",
@@ -2055,6 +2065,11 @@ const ES:Record<string,string> = {
   "Caricamento dal server…": "Cargando desde el servidor…",
 };
 const FR:Record<string,string> = {
+  "Copia spese visualizzate (CSV)": "Copier les dépenses affichées (CSV)",
+  "Copia solo le colonne visualizzate, con importi in centesimi": "Copier uniquement les colonnes affichées, avec les montants en centimes",
+  "CSV non disponibile: data o importo non valido": "CSV indisponible : date ou montant non valide",
+  "CSV delle spese visualizzate copiato negli appunti": "CSV des dépenses affichées copié dans le presse-papiers",
+  "Impossibile copiare il CSV delle spese": "Impossible de copier le CSV des dépenses",
   "Totale delle spese visualizzate":"Total des dépenses affichées",
   "Totale non disponibile: importo non valido":"Total indisponible : montant non valide",
   "Spese dal giorno":"Dépenses à partir du",
@@ -2937,6 +2952,11 @@ const FR:Record<string,string> = {
   "Caricamento dal server…": "Chargement depuis le serveur…",
 };
 const DE:Record<string,string> = {
+  "Copia spese visualizzate (CSV)": "Angezeigte Ausgaben kopieren (CSV)",
+  "Copia solo le colonne visualizzate, con importi in centesimi": "Nur angezeigte Spalten kopieren, mit Beträgen in Cent",
+  "CSV non disponibile: data o importo non valido": "CSV nicht verfügbar: ungültiges Datum oder ungültiger Betrag",
+  "CSV delle spese visualizzate copiato negli appunti": "CSV der angezeigten Ausgaben in die Zwischenablage kopiert",
+  "Impossibile copiare il CSV delle spese": "Ausgaben-CSV konnte nicht kopiert werden",
   "Totale delle spese visualizzate":"Summe der angezeigten Ausgaben",
   "Totale non disponibile: importo non valido":"Summe nicht verfügbar: ungültiger Betrag",
   "Spese dal giorno":"Ausgaben ab Datum",

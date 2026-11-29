@@ -8,6 +8,7 @@ import { AppLanguage, chooseLanguage, translate } from './i18n';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
 import { expenseTotalLabel, filterExpenses, repeatExpenseDraft } from './expense-repeat';
+import { expenseSelectionCsv } from './expense-selection-csv';
 import { csvRegisterOptions, type CsvRegisterKind } from './csv-registers';
 import { PaymentPlanComponent } from './payment-plan.component';
 import { MediaCenterComponent } from './media-center.component';
@@ -171,6 +172,24 @@ export class AppComponent implements OnInit {
   }
   get visibleExpenseTotalLabel(): string | null {
     return this.expenseDateRangeInvalid ? null : expenseTotalLabel(this.visibleExpenses, this.language);
+  }
+  async copyVisibleExpensesCsv(): Promise<void> {
+    if (this.busy || this.loading || !this.initialized || this.expenseDateRangeInvalid || !this.visibleExpenses.length) return;
+    this.busy = true; this.errorMessage = ''; this.notice = '';
+    try {
+      const csv = expenseSelectionCsv(this.visibleExpenses, code => this.categoryLabel(code), code => this.fundLabel(code));
+      if (csv === null) {
+        this.errorMessage = this.tr('CSV non disponibile: data o importo non valido');
+        return;
+      }
+      await navigator.clipboard.writeText(csv);
+      this.notice = this.tr('CSV delle spese visualizzate copiato negli appunti');
+    } catch {
+      this.errorMessage = this.tr('Impossibile copiare il CSV delle spese');
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   get expenseFilterCategories(): string[] {
     const categories = new Set(this.expenses.map(e => e.category));
