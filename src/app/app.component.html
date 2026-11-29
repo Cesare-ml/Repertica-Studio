@@ -327,6 +327,7 @@
         <label class="filter-control"><span>{{ tr('Spese dal giorno') }}</span><input type="date" [(ngModel)]="expenseFrom" [attr.aria-invalid]="expenseDateRangeInvalid"></label>
         <label class="filter-control"><span>{{ tr('Spese fino al giorno') }}</span><input type="date" [(ngModel)]="expenseTo" [attr.aria-invalid]="expenseDateRangeInvalid"></label>
         <button type="button" class="small" (click)="clearExpenseFilters()">{{ tr('Azzera filtri spese') }}</button>
+        <button type="button" class="small" (click)="copyVisibleExpensesCsv()" [disabled]="busy || loading || !initialized || expenseDateRangeInvalid || !visibleExpenses.length || visibleExpenseTotalLabel === null" [title]="tr('Copia solo le colonne visualizzate, con importi in centesimi')">{{ tr('Copia spese visualizzate (CSV)') }}</button>
         <span class="filter-count" aria-live="polite">{{ visibleExpenses.length }} / {{ expenses.length }}</span>
       </div>
       <p *ngIf="expenseDateRangeInvalid" role="alert">{{ tr('La data iniziale delle spese supera quella finale') }}</p>
