@@ -215,19 +215,19 @@ fn render_csv(conn: &Connection, kind: &str) -> Result<String, String> {
     // carries its date; no historic record is silently omitted.
     let (header, query) = match kind {
         "artworks" => (
-            "artwork_id;code;title;year;technique;support;width_cm;height_cm;depth_cm;description;location;status;image_path;created_at;updated_at;signed;final_varnish;framed;artist_coefficient_override;fixed_price_cents;sale_id;collector_id;collector_name;sold_at",
+            "artwork_id;code;title;year;technique;support;width_cm;height_cm;depth_cm;description;location;status;image_path;created_at;updated_at;signed;final_varnish;framed;artist_coefficient_override;fixed_price_cents;sale_id;collector_id;collector_name;sold_at;image_media_id",
             "SELECT a.id,a.code,a.title,a.year,a.technique,a.support,a.width_cm,a.height_cm,a.depth_cm,
                     a.description,a.location,a.status,a.image_path,a.created_at,a.updated_at,
                     a.signed,a.final_varnish,a.framed,a.artist_coefficient_override,a.fixed_price_cents,
-                    s.id,s.collector_id,c.name,s.sold_at
+                    s.id,s.collector_id,c.name,s.sold_at,a.image_media_id
              FROM artworks a
              LEFT JOIN sales s ON s.artwork_id=a.id
              LEFT JOIN collectors c ON c.id=s.collector_id
              ORDER BY a.code COLLATE NOCASE,a.id"
         ),
         "gallery" => (
-            "image_id;artwork_id;artwork_code;artwork_title;image_path;caption;sort_order;created_at;kind",
-            "SELECT i.id,i.artwork_id,a.code,a.title,i.image_path,i.caption,i.sort_order,i.created_at,i.kind
+            "image_id;artwork_id;artwork_code;artwork_title;image_path;caption;sort_order;created_at;kind;media_id",
+            "SELECT i.id,i.artwork_id,a.code,a.title,i.image_path,i.caption,i.sort_order,i.created_at,i.kind,i.media_id
              FROM artwork_images i JOIN artworks a ON a.id=i.artwork_id
              ORDER BY a.code COLLATE NOCASE,a.id,i.sort_order,i.created_at,i.id"
         ),
@@ -523,7 +523,7 @@ mod tests {
         export_file(&db, "artworks", &target).unwrap();
         let csv = fs::read_to_string(target).unwrap();
         assert!(csv.contains("artist_coefficient_override;fixed_price_cents;"));
-        assert!(csv.lines().any(|line| line.starts_with("\"a\";") && line.ends_with(";\"\";0;\"\";\"\";\"\";\"\"")), "{csv}");
+        assert!(csv.lines().any(|line| line.starts_with("\"a\";") && line.ends_with(";\"\";0;\"\";\"\";\"\";\"\";\"\"")), "{csv}");
     }
 
     #[test]
@@ -543,17 +543,17 @@ mod tests {
 
         let csv = render_csv(&conn, "artworks").unwrap();
         assert!(csv.starts_with("\u{feff}artwork_id;code;title;"));
-        assert!(csv.contains(";fixed_price_cents;sale_id;collector_id;collector_name;sold_at\r\n"));
+        assert!(csv.contains(";fixed_price_cents;sale_id;collector_id;collector_name;sold_at;image_media_id\r\n"));
         let sold = csv.lines().find(|row| row.starts_with("\"a1\";")).unwrap();
-        assert!(sold.ends_with(";\"sale-1\";\"buyer\";\"'=Test Buyer\";\"2026-11-21\""), "{sold}");
+        assert!(sold.ends_with(";\"sale-1\";\"buyer\";\"'=Test Buyer\";\"2026-11-21\";\"\""), "{sold}");
         let available = csv.lines().find(|row| row.starts_with("\"a2\";")).unwrap();
-        assert!(available.ends_with(";\"\";\"\";\"\";\"\""), "{available}");
+        assert!(available.ends_with(";\"\";\"\";\"\";\"\";\"\""), "{available}");
         assert_eq!(csv.matches("\r\n").count(), 3, "header plus one row per artwork");
 
         // Buyer identity comes from the current collector record, not a sale snapshot.
         conn.execute("UPDATE collectors SET name='Updated Buyer' WHERE id='buyer'", []).unwrap();
         let updated = render_csv(&conn, "artworks").unwrap();
-        assert!(updated.contains(";\"sale-1\";\"buyer\";\"Updated Buyer\";\"2026-11-21\"\r\n"));
+        assert!(updated.contains(";\"sale-1\";\"buyer\";\"Updated Buyer\";\"2026-11-21\";\"\"\r\n"));
     }
 
     #[test]
@@ -987,10 +987,10 @@ seconda riga','t','t')", []).unwrap();
         "#).unwrap();
         let csv = render_csv(&conn, "gallery").unwrap();
         assert!(csv.starts_with(
-            "\u{feff}image_id;artwork_id;artwork_code;artwork_title;image_path;caption;sort_order;created_at;kind\r\n"
+            "\u{feff}image_id;artwork_id;artwork_code;artwork_title;image_path;caption;sort_order;created_at;kind;media_id\r\n"
         ));
-        let first = "\"first\";\"a\";\"A-1\";\"Opera\";\"media/first.png\";\"'=SUM(1;2)\";1;\"t\";\"OTHER\"";
-        let second = "\"second\";\"a\";\"A-1\";\"Opera\";\"media/second.jpg\";\"Seconda\";2;\"t\";\"OTHER\"";
+        let first = "\"first\";\"a\";\"A-1\";\"Opera\";\"media/first.png\";\"'=SUM(1;2)\";1;\"t\";\"OTHER\";\"\"";
+        let second = "\"second\";\"a\";\"A-1\";\"Opera\";\"media/second.jpg\";\"Seconda\";2;\"t\";\"OTHER\";\"\"";
         assert!(csv.contains(first), "{csv}");
         assert!(csv.contains(second), "{csv}");
         assert!(csv.find(first) < csv.find(second));
@@ -998,6 +998,44 @@ seconda riga','t','t')", []).unwrap();
         assert_eq!(conn.query_row(
             "SELECT COUNT(*) FROM artwork_images", [], |r| r.get::<_, i64>(0)
         ).unwrap(), 2);
+    }
+
+    #[test]
+    fn artwork_and_gallery_csv_preserve_optional_media_center_uuid_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::open(dir.path().join("archive")).unwrap();
+        let conn = db.conn.lock().unwrap();
+        conn.execute_batch(r#"
+            INSERT INTO media_items(id,original_name,current_revision_id,created_at,updated_at)
+                VALUES('m-cover','cover.jpg','r-cover','t','t'),
+                      ('m-detail','detail.jpg','r-detail','t','t');
+            INSERT INTO media_revisions(id,media_id,number,kind,image_path,width,height,size_bytes,sha256,created_at)
+                VALUES('r-cover','m-cover',1,'ORIGINAL','media/cover.jpg',10,10,100,printf('%064d',0),'t'),
+                      ('r-detail','m-detail',1,'ORIGINAL','media/detail.jpg',10,10,100,printf('%064d',1),'t');
+            INSERT INTO artworks(id,code,title,image_path,image_media_id,created_at,updated_at)
+                VALUES('a','ART-1','With cover','media/cover.jpg','m-cover','t','t'),
+                      ('b','ART-2','Legacy cover','media/legacy.jpg',NULL,'t','t');
+            INSERT INTO artwork_images(id,artwork_id,image_path,media_id,created_at,sort_order)
+                VALUES('g1','a','media/detail.jpg','m-detail','t',1),
+                      ('g2','a','media/legacy-detail.jpg',NULL,'t',2);
+        "#).unwrap();
+        let artworks = render_csv(&conn, "artworks").unwrap();
+        let gallery = render_csv(&conn, "gallery").unwrap();
+        assert!(artworks.lines().next().unwrap().ends_with(";image_media_id"));
+        assert!(gallery.lines().next().unwrap().ends_with(";media_id"));
+        for (csv, id, media) in [
+            (&artworks, "a", "m-cover"), (&artworks, "b", ""),
+            (&gallery, "g1", "m-detail"), (&gallery, "g2", ""),
+        ] {
+            let row = csv.lines().find(|row| row.starts_with(&format!("\"{id}\";"))).unwrap();
+            assert!(row.ends_with(&format!(";\"{media}\"")), "{row}");
+            assert_eq!(csv.lines().count(), 3);
+        }
+        // A deleted media item has SET NULL semantics: keep the old photo row.
+        conn.execute("DELETE FROM media_items WHERE id='m-detail'", []).unwrap();
+        let gallery = render_csv(&conn, "gallery").unwrap();
+        assert!(gallery.lines().find(|row| row.starts_with("\"g1\";")).unwrap().ends_with(";\"\""));
+        assert_eq!(gallery.lines().count(), 3);
     }
 
     #[test]
@@ -1092,7 +1130,7 @@ seconda riga','t','t')", []).unwrap();
         assert!(certificates.contains("\"'+ARTIST\""));
         assert!(certificates.lines().next().unwrap().ends_with(";language;issued_place;declarant_name"));
         let artworks = render_csv(&conn, "artworks").unwrap();
-        assert!(artworks.lines().next().unwrap().ends_with(";artist_coefficient_override;fixed_price_cents;sale_id;collector_id;collector_name;sold_at"), "{artworks}");
+        assert!(artworks.lines().next().unwrap().ends_with(";artist_coefficient_override;fixed_price_cents;sale_id;collector_id;collector_name;sold_at;image_media_id"), "{artworks}");
         assert!(certificates.contains("\"{\"\"title\"\":\"\"Titolo originario\"\"}\""));
     }
 

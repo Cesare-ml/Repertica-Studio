@@ -71,9 +71,9 @@ test('sale balances export includes exact cents and does not infer receipt recor
 
 test('artwork register appends purchaser UUIDs and keeps the unsold works via LEFT JOIN', () => {
   const backend = read('src-tauri/src/export.rs');
-  assert.match(backend, /fixed_price_cents;sale_id;collector_id;collector_name;sold_at"/);
+  assert.match(backend, /fixed_price_cents;sale_id;collector_id;collector_name;sold_at;image_media_id"/);
   assert.match(backend, /FROM artworks a\s+LEFT JOIN sales s ON s\.artwork_id=a\.id\s+LEFT JOIN collectors c ON c\.id=s\.collector_id/);
-  assert.match(backend, /s\.id,s\.collector_id,c\.name,s\.sold_at/);
+  assert.match(backend, /s\.id,s\.collector_id,c\.name,s\.sold_at,a\.image_media_id/);
   assert.equal(csvRegisterOptions.artworks.title, 'Esporta opere CSV (con acquirenti)');
   for (const locale of ['en', 'es', 'fr', 'de']) {
     assert.notEqual(translate(csvRegisterOptions.artworks.title, locale), csvRegisterOptions.artworks.title);
@@ -83,7 +83,8 @@ test('artwork register appends purchaser UUIDs and keeps the unsold works via LE
 test('gallery metadata export preserves image UUIDs, artwork relation, captions and order', () => {
   const backend = read('src-tauri/src/export.rs');
   const html = read('src/app/app.component.html');
-  assert.match(backend, /"image_id;artwork_id;artwork_code;artwork_title;image_path;caption;sort_order;created_at;kind"/);
+  assert.match(backend, /"image_id;artwork_id;artwork_code;artwork_title;image_path;caption;sort_order;created_at;kind;media_id"/);
+  assert.match(backend, /i\.caption,i\.sort_order,i\.created_at,i\.kind,i\.media_id/);
   assert.match(backend, /FROM artwork_images i JOIN artworks a ON a.id=i.artwork_id/);
   assert.match(backend, /ORDER BY a.code COLLATE NOCASE,a.id,i.sort_order,i.created_at,i.id/);
   assert.match(html, /exportLedger\('gallery'\)/);
