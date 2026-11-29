@@ -32,3 +32,17 @@ export function filterExpenses(expenses: readonly Expense[], query: string, cate
     return terms.every(term => fields.some(field => field.includes(term)));
   });
 }
+
+/** Sum the visible registered expenses in cents, rejecting invalid imported amounts. */
+export function expenseTotalLabel(expenses: readonly Pick<Expense, 'amount_cents'>[], language: string): string | null {
+  let cents = 0n;
+  for (const { amount_cents } of expenses) {
+    // Match the native save/report validation: positive integer, at most 100 billion cents.
+    if (!Number.isSafeInteger(amount_cents) || amount_cents < 1 || amount_cents > 100_000_000_000) return null;
+    cents += BigInt(amount_cents);
+  }
+  // Format the integer euros and the two remaining cents separately to avoid float rounding.
+  const currency = new Intl.NumberFormat(language, { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fraction = new Intl.NumberFormat(language, { useGrouping: false, minimumIntegerDigits: 2 }).format(cents % 100n);
+  return currency.formatToParts(cents / 100n).map(part => part.type === 'fraction' ? fraction : part.value).join('');
+}

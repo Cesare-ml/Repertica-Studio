@@ -64,3 +64,5 @@ Use **Reuse expense** on an existing registered expense to open a new unsaved pu
 Find earlier purchases using the local search (description, supplier, purchase URL, notes and category) and exact category filter, including historical categories. Search ignores case and accents; all words must match. Filters affect the purchase list only, not the selected-year financial summary or full CSV export.
 
 The purchase list also accepts inclusive start/end dates, independently optional and combined with text and category. An inverted range is reported explicitly and shows no matching expenses. Clear expense filters resets all four controls without altering the archive, year summary or CSV export.
+
+The displayed-expenses total is calculated from exactly the matching rows, using integer cents and the selected UI language. No matches show zero; an inverted date range hides the total, and invalid imported amounts make it unavailable rather than silently understating it. It is not the annual financial summary, bank reconciliation or CSV scope.
