@@ -132,6 +132,12 @@ fn validate_export_relations(conn: &Connection, kind: &str) -> Result<(), String
     }
     validate_export_dates(conn, kind)?;
     validate_export_financial_values(conn, kind)?;
+    // Reuse the existing domain validators, including inactive historical funds.
+    // A disabled plan may legitimately be empty or have unfinished active shares.
+    if kind == "allocation_parts" {
+        crate::allocations::all_parts(conn)?;
+        crate::allocations::shares_for_new_sale(conn)?;
+    }
     // current_revision_id is not a foreign key: an external edit can leave
     // a missing or cross-item current revision even with foreign_key_check OK.
     if matches!(kind, "media_items" | "media_revisions") {
@@ -321,6 +327,13 @@ fn render_csv(conn: &Connection, kind: &str) -> Result<String, String> {
              JOIN sales s ON s.id=al.sale_id JOIN artworks a ON a.id=s.artwork_id
              LEFT JOIN sale_finances f ON f.sale_id=s.id
              ORDER BY s.sold_at,s.id,p.position,p.id"
+        ),
+        // The singleton remains visible even if a disabled plan has no parts.
+        "allocation_parts" => (
+            "allocation_enabled;part_id;part_name;configured_share_bp;pays_expenses;position;active",
+            "SELECT s.enabled,p.id,p.name,p.share_bp,p.pays_expenses,p.position,p.active
+             FROM allocation_settings s LEFT JOIN allocation_parts p ON 1=1
+             WHERE s.singleton=1 ORDER BY p.position,p.id"
         ),
         // Separate catalog and revision rows keep original UUID relationships,
         // including trashed media and earlier (non-current) image versions.
@@ -1235,6 +1248,60 @@ seconda riga','t','t')", []).unwrap();
         assert!(collections.contains("\"c1\";\"Collection\";\"t\";\"\"\r\n"));
         assert_eq!(collections.lines().count(), 3);
         assert_eq!(render_csv(&conn, "media_tags").unwrap(), tags);
+    }
+
+    #[test]
+    fn allocation_parts_csv_distinguishes_current_configuration_from_frozen_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::open(dir.path().join("archive")).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let default_csv = render_csv(&conn, "allocation_parts").unwrap();
+        assert!(default_csv.contains("allocation_enabled;part_id;part_name;configured_share_bp;pays_expenses;position;active"));
+        assert_eq!(default_csv.lines().count(), 4);
+        assert!(default_csv.contains("1;\"personal\";"));
+        conn.execute_batch("UPDATE allocation_settings SET enabled=0 WHERE singleton=1;
+            UPDATE allocation_parts SET name='=Legacy',active=0 WHERE id='savings';
+            UPDATE allocation_parts SET share_bp=2500 WHERE id='personal';").unwrap();
+        let disabled = render_csv(&conn, "allocation_parts").unwrap();
+        assert_eq!(disabled.lines().count(), 4);
+        assert!(disabled.contains("0;\"savings\";\"'=Legacy\";3333;1;3;0"));
+        assert!(disabled.contains("0;\"personal\";\"Personale\";2500;0;1;1"));
+        assert_eq!(render_csv(&conn, "allocation_parts").unwrap(), disabled);
+        conn.execute("DELETE FROM allocation_parts", []).unwrap();
+        let empty = render_csv(&conn, "allocation_parts").unwrap();
+        assert_eq!(empty.lines().count(), 2);
+        assert!(empty.contains("0;\"\";\"\";\"\";\"\";\"\";\"\"\r\n"));
+        conn.execute("UPDATE allocation_settings SET enabled=1 WHERE singleton=1", []).unwrap();
+        assert!(render_csv(&conn, "allocation_parts").is_err());
+    }
+
+    #[test]
+    fn allocation_parts_csv_rejects_corruption_before_creating_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::open(dir.path().join("archive")).unwrap();
+        let target = dir.path().join("plan.csv");
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("UPDATE allocation_parts SET share_bp=1000 WHERE id='personal'", []).unwrap();
+        }
+        assert!(export_file(&db, "allocation_parts", &target).is_err());
+        assert!(!target.exists());
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch("UPDATE allocation_settings SET enabled=0 WHERE singleton=1;
+                PRAGMA ignore_check_constraints=ON;
+                UPDATE allocation_parts SET active=2 WHERE id='personal';
+                PRAGMA ignore_check_constraints=OFF;").unwrap();
+        }
+        assert!(export_file(&db, "allocation_parts", &target).is_err());
+        assert!(!target.exists());
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("UPDATE allocation_parts SET active=1 WHERE id='personal'", []).unwrap();
+            conn.execute("DELETE FROM allocation_settings", []).unwrap();
+        }
+        assert!(export_file(&db, "allocation_parts", &target).is_err());
+        assert!(!target.exists());
     }
 
     #[test]
