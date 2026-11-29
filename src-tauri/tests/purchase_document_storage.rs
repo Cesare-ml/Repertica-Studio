@@ -362,3 +362,149 @@ fn cleanup_refuses_dangling_symlink_and_replaced_media_directory() {
     assert!(storage::cleanup_unreferenced(root.path(), &doc, |_| Ok(false)).is_err());
     assert_eq!(fs::read(source).unwrap().as_slice(), PDF);
 }
+
+fn link_db() -> rusqlite::Connection {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("
+        PRAGMA foreign_keys=ON;
+        CREATE TABLE owners(id INTEGER PRIMARY KEY);
+        INSERT INTO owners VALUES(1);
+        CREATE TABLE documents(
+            owner INTEGER NOT NULL REFERENCES owners(id) DEFERRABLE INITIALLY DEFERRED,
+            path TEXT PRIMARY KEY, name TEXT NOT NULL, mime TEXT NOT NULL,
+            size INTEGER NOT NULL, digest TEXT NOT NULL
+        );
+    ").unwrap();
+    db
+}
+
+fn insert_link(tx: &rusqlite::Transaction<'_>, doc: &storage::PurchaseDocument, owner: i64)
+    -> std::io::Result<storage::PurchaseDocument>
+{
+    tx.execute("INSERT INTO documents VALUES(?1,?2,?3,?4,?5,?6)",
+        rusqlite::params![owner, doc.media_path, doc.original_name, doc.mime_type,
+            doc.size_bytes as i64, doc.sha256]).map_err(std::io::Error::other)?;
+    tx.query_row("SELECT path,name,mime,size,digest FROM documents WHERE owner=?1 AND path=?2",
+        rusqlite::params![owner, doc.media_path], |row| Ok(storage::PurchaseDocument {
+            media_path: row.get(0)?, original_name: row.get(1)?, mime_type: row.get(2)?,
+            size_bytes: row.get(3)?, sha256: row.get(4)?,
+        })).map_err(std::io::Error::other)
+}
+
+fn linked(db: &rusqlite::Connection, path: &str) -> std::io::Result<bool> {
+    db.query_row("SELECT EXISTS(SELECT 1 FROM documents WHERE path=?1)", [path], |r| r.get(0))
+        .map_err(std::io::Error::other)
+}
+
+fn document_count(db: &rusqlite::Connection) -> i64 {
+    db.query_row("SELECT COUNT(*) FROM documents", [], |r| r.get(0)).unwrap()
+}
+
+#[test]
+fn transaction_links_verified_copy_and_commits_exact_metadata() {
+    let root = fixture();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let mut db = link_db();
+    let doc = storage::stage_and_link(&mut db, root.path(), &source,
+        |tx, doc| insert_link(tx, doc, 1), |_, _| panic!("success must not clean up")).unwrap();
+    assert!(db.is_autocommit());
+    assert!(linked(&db, &doc.media_path).unwrap());
+    assert_eq!(document_count(&db), 1);
+    fs::remove_file(source).unwrap();
+    assert_eq!(storage::verified_bytes(root.path(), &doc).unwrap().as_slice(), PDF);
+}
+
+#[test]
+fn transaction_ignored_or_tampered_insert_rolls_back_without_leaking_copies() {
+    let root = fixture();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let mut db = link_db();
+    for trigger in [
+        "CREATE TRIGGER reject BEFORE INSERT ON documents BEGIN SELECT RAISE(IGNORE); END",
+        "CREATE TRIGGER reject AFTER INSERT ON documents BEGIN UPDATE documents SET digest=lower(hex(zeroblob(32))) WHERE path=NEW.path; END",
+    ] {
+        db.execute_batch(trigger).unwrap();
+        let result = storage::stage_and_link(&mut db, root.path(), &source,
+            |tx, doc| insert_link(tx, doc, 1), linked);
+        match result.unwrap_err() {
+            storage::StageLinkError::RolledBack { cleanup, document, .. } => {
+                assert_eq!(cleanup.unwrap(), storage::CleanupOutcome::Removed);
+                assert!(!root.path().join(document.media_path).exists());
+            }
+            other => panic!("unexpected result: {other:?}"),
+        }
+        assert!(db.is_autocommit());
+        assert_eq!(document_count(&db), 0);
+        assert_eq!(fs::read_dir(root.path().join("media")).unwrap().count(), 0);
+        db.execute_batch("DROP TRIGGER reject").unwrap();
+    }
+    assert_eq!(fs::read(source).unwrap().as_slice(), PDF);
+}
+
+#[test]
+fn transaction_commit_failure_retains_file_and_never_claims_success() {
+    let root = fixture();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let mut db = link_db();
+    // A nonexistent owner passes the INSERT and readback, but fails COMMIT.
+    let error = storage::stage_and_link(&mut db, root.path(), &source,
+        |tx, doc| insert_link(tx, doc, 999),
+        |_, _| panic!("uncertain commit must not clean up")).unwrap_err();
+    match error {
+        storage::StageLinkError::Uncertain { document, rollback_error: None, .. } => {
+            assert_eq!(storage::verified_bytes(root.path(), &document).unwrap().as_slice(), PDF);
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+    assert_eq!(fs::read_dir(root.path().join("media")).unwrap().count(), 1);
+}
+
+#[test]
+fn transaction_rollback_error_and_reference_query_failure_preserve_files() {
+    let root = fixture();
+    let source = root.path().join("bill.pdf");
+    fs::write(&source, PDF).unwrap();
+    let mut db = link_db();
+    db.execute_batch("CREATE TRIGGER reject BEFORE INSERT ON documents BEGIN SELECT RAISE(ROLLBACK,'fixture'); END").unwrap();
+    let error = storage::stage_and_link(&mut db, root.path(), &source,
+        |tx, doc| insert_link(tx, doc, 1),
+        |_, _| panic!("uncertain rollback must not clean up")).unwrap_err();
+    match error {
+        storage::StageLinkError::Uncertain { document, rollback_error: Some(_), .. } => {
+            assert_eq!(storage::verified_bytes(root.path(), &document).unwrap().as_slice(), PDF);
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+    db.execute_batch("DROP TRIGGER reject").unwrap();
+    let error = storage::stage_and_link(&mut db, root.path(), &source,
+        |tx, doc| {
+            insert_link(tx, doc, 1)?;
+            Err(std::io::Error::other("fixture post-insert failure"))
+        }, |_, _| Err(std::io::Error::other("fixture reference query failure"))).unwrap_err();
+    match error {
+        storage::StageLinkError::RolledBack { document, cleanup, .. } => {
+            assert!(cleanup.is_err());
+            assert_eq!(storage::verified_bytes(root.path(), &document).unwrap().as_slice(), PDF);
+        }
+        other => panic!("unexpected result: {other:?}"),
+    }
+    assert_eq!(document_count(&db), 0);
+    assert_eq!(fs::read_dir(root.path().join("media")).unwrap().count(), 2);
+}
+
+#[test]
+fn transaction_invalid_source_never_attempts_link_or_creates_copy() {
+    let root = fixture();
+    let source = root.path().join("invalid.pdf");
+    fs::write(&source, b"not a PDF").unwrap();
+    let mut db = link_db();
+    let result = storage::stage_and_link(&mut db, root.path(), &source,
+        |_, _| panic!("invalid source must not link"), |_, _| panic!("no staged copy"));
+    assert!(matches!(result, Err(storage::StageLinkError::Stage(_))));
+    assert!(db.is_autocommit());
+    assert_eq!(document_count(&db), 0);
+    assert_eq!(fs::read_dir(root.path().join("media")).unwrap().count(), 0);
+}

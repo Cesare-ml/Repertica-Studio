@@ -244,3 +244,70 @@ pub fn cleanup_unreferenced(
     fs::remove_file(target)?;
     Ok(CleanupOutcome::Removed)
 }
+
+/// A failed link must distinguish a confirmed rollback from an uncertain
+/// database outcome. Never delete the staged file for an uncertain outcome.
+/// The caller can report a retained orphan without claiming a successful link.
+#[derive(Debug)]
+pub enum StageLinkError {
+    Begin(rusqlite::Error),
+    Stage(io::Error),
+    RolledBack {
+        cause: io::Error,
+        document: PurchaseDocument,
+        cleanup: io::Result<CleanupOutcome>,
+    },
+    Uncertain {
+        cause: io::Error,
+        document: PurchaseDocument,
+        rollback_error: Option<rusqlite::Error>,
+    },
+}
+
+/// Transactional staging adapter, independent of the future expense schema.
+/// The trusted DB adapter inserts the expense/document relationship and reads
+/// back that exact relationship and all stored document metadata in the same
+/// transaction. A missing or changed row is an error even when INSERT reports
+/// success. The adapter must not perform transaction control or external I/O.
+/// The reference lookup must cover every media owner; the archive mutation
+/// lock must span this entire call. No cleanup on commit/rollback uncertainty.
+pub fn stage_and_link(
+    db: &mut rusqlite::Connection,
+    root: &Path,
+    source: &Path,
+    insert_and_readback: impl FnOnce(
+        &rusqlite::Transaction<'_>, &PurchaseDocument,
+    ) -> io::Result<PurchaseDocument>,
+    is_referenced: impl FnOnce(&rusqlite::Connection, &str) -> io::Result<bool>,
+) -> Result<PurchaseDocument, StageLinkError> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(StageLinkError::Begin)?;
+    let document = stage(root, source).map_err(StageLinkError::Stage)?;
+    let link_result = insert_and_readback(&tx, &document).and_then(|stored| {
+        if stored != document {
+            return Err(invalid("Purchase document link metadata differs from staged copy"));
+        }
+        Ok(())
+    });
+    if let Err(cause) = link_result {
+        match tx.rollback() {
+            Ok(()) => {
+                let cleanup = cleanup_unreferenced(root, &document, |path| is_referenced(db, path));
+                return Err(StageLinkError::RolledBack { cause, document, cleanup });
+            }
+            Err(rollback_error) => {
+                return Err(StageLinkError::Uncertain {
+                    cause, document, rollback_error: Some(rollback_error),
+                });
+            }
+        }
+    }
+    if let Err(error) = tx.commit() {
+        // Even if rusqlite attempts rollback on drop, do not infer its outcome.
+        // Keep the verified copy so a potentially committed row is not broken.
+        return Err(StageLinkError::Uncertain {
+            cause: io::Error::other(error), document, rollback_error: None,
+        });
+    }
+    Ok(document)
+}
