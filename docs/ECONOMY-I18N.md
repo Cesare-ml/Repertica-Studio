@@ -64,3 +64,5 @@ Use **Sales → Export sales CSV** or **Economy → Export expenses CSV** to cho
 ## Repeat a purchase locally
 
 Use **Reuse expense** on an existing registered expense to open a new unsaved purchase draft with today's local date, the previous description, category, amount, supplier and purchase link. Historical categories remain selectable. The old identity, timestamps and notes are not copied; a fund is reused only if it is still active and accepts expenses. Review the amount and fund and explicitly save to create a separate expense. Cancelling changes nothing. This is not a scheduled payment or an automatic recurring charge.
+
+Find earlier purchases using the local search (description, supplier, purchase URL, notes and category) and exact category filter, including historical categories. Search ignores case and accents; all words must match. Filters affect the purchase list only, not the selected-year financial summary or full CSV export.
