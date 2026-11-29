@@ -6,6 +6,9 @@
 export type AppLanguage = 'it' | 'en' | 'es' | 'fr' | 'de';
 const EN: Record<string,string> = {
   'Riutilizza spesa':'Reuse expense',
+  'Cerca acquisti e spese':'Search purchases and expenses',
+  'Tutte le categorie di spesa':'All expense categories',
+  'Nessuna spesa corrisponde ai filtri':'No expenses match the filters',
   "Posta": "Mail",
   "+ Nuova brochure": "+ New brochure",
   "A tutta pagina": "Full bleed",
@@ -1168,6 +1171,9 @@ const EN: Record<string,string> = {
 };
 const ES:Record<string,string> = {
   'Riutilizza spesa':'Reutilizar gasto',
+  'Cerca acquisti e spese':'Buscar compras y gastos',
+  'Tutte le categorie di spesa':'Todas las categorías de gastos',
+  'Nessuna spesa corrisponde ai filtri':'Ningún gasto coincide con los filtros',
   "Posta": "Correo",
   "+ Nuova brochure": "+ Nuevo folleto",
   "A tutta pagina": "A página completa",
@@ -2038,6 +2044,9 @@ const ES:Record<string,string> = {
 };
 const FR:Record<string,string> = {
   'Riutilizza spesa':'Réutiliser la dépense',
+  'Cerca acquisti e spese':'Rechercher des achats et dépenses',
+  'Tutte le categorie di spesa':'Toutes les catégories de dépenses',
+  'Nessuna spesa corrisponde ai filtri':'Aucune dépense ne correspond aux filtres',
   "Posta": "Courrier",
   "+ Nuova brochure": "+ Nouvelle brochure",
   "A tutta pagina": "Pleine page",
@@ -2911,6 +2920,9 @@ const FR:Record<string,string> = {
 };
 const DE:Record<string,string> = {
   'Riutilizza spesa':'Ausgabe wiederverwenden',
+  'Cerca acquisti e spese':'Einkäufe und Ausgaben suchen',
+  'Tutte le categorie di spesa':'Alle Ausgabenkategorien',
+  'Nessuna spesa corrisponde ai filtri':'Keine Ausgaben entsprechen den Filtern',
   "Posta": "E-Mail",
   "+ Nuova brochure": "+ Neue Broschüre",
   "A tutta pagina": "Ganzseitig",

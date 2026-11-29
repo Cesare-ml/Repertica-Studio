@@ -300,14 +300,22 @@
         <div class="finance-top-actions">
           <button type="button" class="secondary action-glyph action-glyph--finance" (click)="newExpense()">{{ tr('+ Registra spesa') }}</button>
         </div></div>
+      <div class="filter-row archive-filters">
+        <input type="search" [(ngModel)]="expenseSearch" [placeholder]="tr('Cerca acquisti e spese')" [attr.aria-label]="tr('Cerca acquisti e spese')">
+        <label class="filter-control"><span>{{ tr('Categoria') }}</span><select [(ngModel)]="expenseCategoryFilter">
+          <option [ngValue]="null">{{ tr('Tutte le categorie di spesa') }}</option>
+          <option *ngFor="let code of expenseFilterCategories" [ngValue]="code">{{ categoryLabel(code) }}</option>
+        </select></label>
+        <span class="filter-count" aria-live="polite">{{ visibleExpenses.length }} / {{ expenses.length }}</span>
+      </div>
       <div class="panel table-scroll"><table>
         <thead><tr><th>{{ tr('Data') }}</th><th>{{ tr('Categoria') }}</th><th>{{ tr('Descrizione') }}</th><th>{{ tr('Fornitore') }}</th><th>{{ tr('Fondo') }}</th><th>{{ tr('Importo') }}</th><th>{{ tr('Operazioni') }}</th></tr></thead>
-        <tbody><tr *ngFor="let e of expenses"><td>{{ date(e.expense_date) }}</td><td>{{ categoryLabel(e.category) }}</td>
+        <tbody><tr *ngFor="let e of visibleExpenses"><td>{{ date(e.expense_date) }}</td><td>{{ categoryLabel(e.category) }}</td>
           <td><strong>{{ e.description }}</strong></td><td>{{ e.supplier || '—' }}</td>
           <td>{{ fundLabel(e.fund) }}</td>
           <td class="money">{{ euros(e.amount_cents) }}</td>
           <td class="actions"><button type="button" class="small action-glyph action-glyph--edit" (click)="editExpense(e)">{{ tr('Modifica') }}</button><button type="button" class="small" (click)="repeatExpense(e)" [disabled]="busy">{{ tr('Riutilizza spesa') }}</button><button type="button" class="small danger-text action-glyph action-glyph--delete" (click)="deleteExpense(e)">{{ tr('Elimina') }}</button></td></tr></tbody>
-      </table><div class="empty-state" *ngIf="!expenses.length">{{ tr('Nessuna spesa registrata') }}</div></div>
+      </table><div class="empty-state" *ngIf="!expenses.length">{{ tr('Nessuna spesa registrata') }}</div><div class="empty-state" *ngIf="expenses.length && !visibleExpenses.length">{{ tr('Nessuna spesa corrisponde ai filtri') }}</div></div>
     </section>
 
     <section *ngIf="section === 'settings'" class="page settings-page">
