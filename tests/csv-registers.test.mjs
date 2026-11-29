@@ -5,9 +5,9 @@ import { csvRegisterOptions } from '../src/app/csv-registers.ts';
 import { translate } from '../src/app/i18n.ts';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
-const kinds = ['artworks', 'gallery', 'collectors', 'collector_photos', 'raw_files', 'certificates', 'sales', 'balances', 'receipts', 'expenses', 'allocations', 'installments', 'media_items', 'media_revisions', 'media_tags', 'media_collections'];
+const kinds = ['artworks', 'gallery', 'collectors', 'collector_photos', 'raw_files', 'certificates', 'sales', 'balances', 'receipts', 'expenses', 'allocations', 'allocation_parts', 'installments', 'media_items', 'media_revisions', 'media_tags', 'media_collections'];
 
-test('all sixteen backend CSV register kinds have unique local export labels and filenames', () => {
+test('all seventeen backend CSV register kinds have unique local export labels and filenames', () => {
   assert.deepEqual(Object.keys(csvRegisterOptions).sort(), [...kinds].sort());
   const backend = read('src-tauri/src/export.rs');
   const filenames = new Set();
@@ -133,4 +133,17 @@ test('media organization exports preserve empty groups and stable membership IDs
   assert.match(backend, /FROM media_tags t LEFT JOIN media_item_tags l ON l.tag_id=t.id/);
   assert.match(backend, /"collection_id;collection_name;created_at;media_id"/);
   assert.match(backend, /FROM media_collections c LEFT JOIN media_collection_items l ON l.collection_id=c.id/);
+});
+
+test('current allocation settings export is separate from historic sale shares and preserves an empty disabled plan', () => {
+  const backend = read('src-tauri/src/export.rs');
+  assert.match(backend, /"allocation_enabled;part_id;part_name;configured_share_bp;pays_expenses;position;active"/);
+  assert.match(backend, /FROM allocation_settings s LEFT JOIN allocation_parts p ON 1=1/);
+  assert.match(backend, /crate::allocations::all_parts\(conn\)\?/);
+  assert.match(backend, /crate::allocations::shares_for_new_sale\(conn\)\?/);
+  const option = csvRegisterOptions.allocation_parts;
+  for (const locale of ['en', 'es', 'fr', 'de']) {
+    assert.notEqual(translate(option.title, locale), option.title);
+    assert.notEqual(translate(option.success, locale), option.success);
+  }
 });

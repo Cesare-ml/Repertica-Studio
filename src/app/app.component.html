@@ -584,6 +584,7 @@
               <button class="secondary small action-glyph action-glyph--export" type="button" (click)="exportLedger('balances')" [disabled]="busy || !initialized">{{ tr('Esporta saldi vendite CSV') }}</button>
               <button class="secondary small action-glyph action-glyph--export" type="button" (click)="exportLedger('installments')" [disabled]="busy || !initialized">{{ tr('Esporta piani rateali CSV') }}</button>
               <button class="secondary small action-glyph action-glyph--export" type="button" (click)="exportLedger('allocations')" [disabled]="busy || !initialized">{{ tr('Esporta ripartizioni CSV') }}</button>
+              <button class="secondary small action-glyph action-glyph--export" type="button" (click)="exportLedger('allocation_parts')" [disabled]="busy || !initialized">{{ tr('Esporta configurazione ripartizioni CSV') }}</button>
             </div>
             <div class="export-group"><h4>{{ tr('Certificati') }}</h4>
               <button class="secondary small action-glyph action-glyph--export" type="button" (click)="exportLedger('certificates')" [disabled]="busy || !initialized">{{ tr('Esporta certificati CSV') }}</button>

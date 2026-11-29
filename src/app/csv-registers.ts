@@ -1,9 +1,9 @@
 /**
- * User-facing metadata for the sixteen local SQLite CSV registers.
+ * User-facing metadata for the seventeen local SQLite CSV registers.
  * Filename suggestions are stable and translated by UI messages, not by the
  * OS locale: importing these CSVs back is intentionally NOT supported.
  */
-export type CsvRegisterKind = 'artworks' | 'gallery' | 'collectors' | 'collector_photos' | 'raw_files' | 'certificates' | 'sales' | 'balances' | 'receipts' | 'expenses' | 'allocations' | 'installments' | 'media_items' | 'media_revisions' | 'media_tags' | 'media_collections';
+export type CsvRegisterKind = 'artworks' | 'gallery' | 'collectors' | 'collector_photos' | 'raw_files' | 'certificates' | 'sales' | 'balances' | 'receipts' | 'expenses' | 'allocations' | 'allocation_parts' | 'installments' | 'media_items' | 'media_revisions' | 'media_tags' | 'media_collections';
 
 export interface CsvRegisterOption {
   title: string;
@@ -66,6 +66,11 @@ export const csvRegisterOptions: Record<CsvRegisterKind, CsvRegisterOption> = {
     title: 'Esporta ripartizioni CSV',
     filename: 'ripartizioni',
     success: 'Ripartizioni esportate in CSV locale.'
+  },
+  allocation_parts: {
+    title: 'Esporta configurazione ripartizioni CSV',
+    filename: 'configurazioneripartizioni',
+    success: 'Configurazione ripartizioni esportata in CSV locale.'
   },
   media_items: {
     title: 'Esporta catalogo immagini CSV',

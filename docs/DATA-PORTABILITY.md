@@ -1,6 +1,6 @@
 # Esportazioni CSV locali — registri dell'archivio
 
-L'esportatore Rust `export_ledger_csv` supporta sedici valori di `kind`:
+L'esportatore Rust `export_ledger_csv` supporta diciassette valori di `kind`:
 
 | Tipo | Righe esportate | Contenuti |
 | --- | --- | --- |
@@ -13,6 +13,7 @@ L'esportatore Rust `export_ledger_csv` supporta sedici valori di `kind`:
 | `sales` | Tutte le vendite | UUID opera/collezionista, importi in centesimi e le tre quote storiche predefinite (personale, attività, risparmio; 0 per le vendite che non le usano: le ripartizioni personalizzate sono nel registro `allocations`) |
 | `installments` | Tutte le rate dei piani rateali | UUID rata/vendita, posizione, scadenza, importo in centesimi, note, codice e titolo dell'opera, nome del collezionista |
 | `allocations` | Una riga per vendita e per parte di ripartizione | UUID vendita/opera, netto in centesimi, UUID e nome della parte, quota in punti base congelata sulla vendita |
+| `allocation_parts` | Configurazione corrente, incluse parti inattive e piani vuoti disattivati | Stato globale di ripartizione, UUID parte, nome corrente, quota configurata in punti base, copertura spese, posizione e stato attivo |
 | `balances` | Tutti i saldi delle vendite | UUID vendita/opera/collezionista, data, valuta, lordo, incassato dichiarato e residuo in centesimi (anche vendite senza incassi) |
 | `expenses` | Tutte le spese | UUID, date, causali, fornitori, importi in centesimi, fondo (UUID e, in coda, nome della parte) |
 | `receipts` | Tutti gli incassi registrati manualmente | UUID incasso/vendita/opera/collezionista, data, importo in centesimi, valuta, metodo, riferimento, note e data di registrazione; **se presente**, percorso relativo, nome originale, MIME, dimensione, SHA-256 e data dell'allegato locale dell'incasso |
@@ -30,6 +31,8 @@ Tutti i registri sono esportati integralmente, senza dipendere dai filtri dell'i
 **Allegati degli incassi nel CSV:** le ultime sei colonne di `receipts` (`attachment_path`, `attachment_original_name`, `attachment_mime`, `attachment_size_bytes`, `attachment_sha256`, `attachment_created_at`) sono vuote per gli incassi senza documento. Il collegamento è tramite `receipt_id` della stessa riga, senza duplicare né omettere incassi. Il percorso è **relativo alla cartella dell'archivio**, non un URL né un collegamento al disco da cui il documento fu acquisito. Il nome originale viene protetto contro formule CSV come gli altri testi. **Non vengono esportati i byte degli allegati né verificati di nuovo i file durante l'esportazione del registro**: SHA-256 è il valore registrato in SQLite. Per trasferire o verificare documenti effettivi usa il backup completo SQLite + `media/`, non il CSV. L'estensione delle colonne è introdotta nel formato CSV successivo allo schema locale v6; eventuali elaborazioni esterne che si aspettano un numero fisso di colonne vanno aggiornate.
 
 Il campo `current_artwork_title` nei certificati mostra il **titolo attuale** collegato all'opera; il contenuto storico autentico dell'emissione rimane in `snapshot_json`. Gli UUID permettono di riconciliare i registri tra loro. Le nuove colonne finali `artworks.image_media_id` e `gallery.media_id` contengono l'UUID del media collegato, quando presente: consentono l'incrocio con `media_items.media_id` e `media_revisions.media_id` senza dedurre identità da nomi o percorsi. Le fotografie legacy non collegate restano esportate con cella vuota; nessuna relazione viene inventata. Le colonne precedenti mantengono il proprio ordine. Il registro `gallery` conserva l'ordine (`sort_order`) e le didascalie delle immagini aggiuntive, ma non include le immagini binarie; la copertina è nel registro `artworks`, le immagini storiche negli snapshot dei `certificates`. Per trasferire realmente le fotografie serve un backup completo. Nessuna esportazione altera opere, certificati o vendite.
+
+**Configurazione ripartizioni (`allocation_parts`):** il registro in Impostazioni → Esportazioni conserva tutte le parti correnti e storiche ancora registrate, anche se inattive, con il flag globale di attivazione (0/1). Se il piano è disattivato e non ha parti, una riga conserva il flag 0 e lascia vuoti i campi della parte. Le quote configurate non sono quote congelate delle vendite: queste restano nel registro `allocations`. Un piano attivo incoerente o dati di configurazione non validi bloccano l'esportazione; nessuna modifica all'archivio.
 
 ## Sicurezza e ambito
 
