@@ -311,3 +311,72 @@ pub fn stage_and_link(
     }
     Ok(document)
 }
+
+
+/// A committed unlink can still leave an orphan (for example, a filesystem
+/// or reference-query error). Report that separately from a failed unlink.
+#[derive(Debug)]
+pub struct UnlinkOutcome {
+    pub cleanup: io::Result<CleanupOutcome>,
+}
+
+#[derive(Debug)]
+pub enum UnlinkError {
+    Begin(rusqlite::Error),
+    RolledBack(io::Error),
+    Uncertain {
+        cause: io::Error,
+        rollback_error: Option<rusqlite::Error>,
+    },
+}
+
+/// Remove exactly one expense/document relationship, then clean up its file
+/// only after COMMIT succeeds. The trusted adapters must scope both reads and
+/// DELETE to the same owner and document identity, not just the file path.
+/// Compare the complete expected metadata before deleting (stale UI guard)
+/// and check that the relationship is really absent afterwards (IGNORE or
+/// reinsertion triggers must not masquerade as success). The archive lock
+/// must span the transaction and all-owner reference lookup. Adapters must
+/// not run transaction control or filesystem operations.
+/// A missing or damaged file can be unlinked, but cleanup never destroys
+/// changed bytes; the caller must surface a committed unlink with warning.
+pub fn unlink_document(
+    db: &mut rusqlite::Connection,
+    root: &Path,
+    expected: &PurchaseDocument,
+    mut read_link: impl FnMut(&rusqlite::Transaction<'_>) -> io::Result<Option<PurchaseDocument>>,
+    delete_link: impl FnOnce(&rusqlite::Transaction<'_>) -> io::Result<usize>,
+    is_referenced: impl FnOnce(&rusqlite::Connection, &str) -> io::Result<bool>,
+) -> Result<UnlinkOutcome, UnlinkError> {
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(UnlinkError::Begin)?;
+    let mutation = (|| -> io::Result<()> {
+        extension(&expected.media_path).ok_or_else(|| invalid("Unsafe purchase document path"))?;
+        if read_link(&tx)?.as_ref() != Some(expected) {
+            return Err(invalid("Purchase document relationship missing or changed"));
+        }
+        if delete_link(&tx)? != 1 {
+            return Err(invalid("Purchase document unlink did not remove exactly one relationship"));
+        }
+        if read_link(&tx)?.is_some() {
+            return Err(invalid("Purchase document relationship still present after unlink"));
+        }
+        Ok(())
+    })();
+    if let Err(cause) = mutation {
+        return match tx.rollback() {
+            Ok(()) => Err(UnlinkError::RolledBack(cause)),
+            Err(rollback_error) => Err(UnlinkError::Uncertain {
+                cause, rollback_error: Some(rollback_error),
+            }),
+        };
+    }
+    if let Err(error) = tx.commit() {
+        return Err(UnlinkError::Uncertain {
+            cause: io::Error::other(error), rollback_error: None,
+        });
+    }
+    Ok(UnlinkOutcome {
+        cleanup: cleanup_unreferenced(root, expected, |path| is_referenced(db, path)),
+    })
+}
