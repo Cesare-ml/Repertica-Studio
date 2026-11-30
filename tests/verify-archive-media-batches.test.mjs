@@ -123,7 +123,6 @@ test('commercial preflight rejects inconsistent relationships and cents even wit
     p=>p.sales=[],
     p=>p.artworks[0].status='available',
     p=>p.collectors.push({key:'unused',first_name:'Unused'}),
-    p=>p.sales[0].amount_cents=1.5,
     p=>p.sales[0].tax_cents=10001,
     p=>p.sales[0].legacy_shares_bp=[2000,3000,4999],
     p=>p.sales[0].receipts[0].amount_cents=10001,
@@ -274,7 +273,7 @@ test('recovery rejects invalid artwork metadata in an excluded package with vali
     a=>a.code='ART-9223372036854775807', a=>a.status='unknown',
     a=>a.description='x'.repeat(40001), a=>a.location='a\u0000b',
     a=>a.width_cm=0, a=>a.height_cm='12', a=>a.depth_cm=100001,
-    a=>a.artist_coefficient_override=-1, a=>a.fixed_price_cents=1.5,
+    a=>a.artist_coefficient_override=-1,
     a=>a.fixed_price_cents=100000000001, a=>a.signed=null,
     a=>a.framed=1, a=>a.image_path='private.jpg', a=>a.title='\ud800',
   ];
@@ -288,4 +287,58 @@ test('recovery rejects invalid artwork metadata in an excluded package with vali
     await assert.rejects(prepareRemainingBatches(root,dest,await manifestDigest(root),[2]),/Invalid artwork metadata/);
     await assert.rejects(lstat(dest),{code:'ENOENT'});
   }
+});
+
+test('fractional commercial cents and artwork prices fail integer decoding before recovery writes',async t=>{
+  const parent=await mkdtemp(join(tmpdir(),'repertica-recovery-'));
+  t.after(()=>rm(parent,{recursive:true,force:true}));
+  const dest=join(parent,'remaining');
+  const commercial=soldPackage('A');
+  commercial.sales[0].amount_cents=1.5;
+  const artwork=pkg('A');
+  artwork.artworks[0].fixed_price_cents=1.5;
+  for(const bad of [commercial,artwork]) {
+    const {root}=await fixture(t,[bad,pkg('B')]);
+    const bytes=await readFile(join(root,'package-0001.json'));
+    const digest=await manifestDigest(root);
+    await assert.rejects(verifyArchiveMediaBatches(root),/^Error: Invalid integer JSON field$/);
+    await assert.rejects(prepareRemainingBatches(root,dest,digest,[2]),/^Error: Invalid integer JSON field$/);
+    await assert.rejects(lstat(dest),{code:'ENOENT'});
+    assert.deepEqual(await readFile(join(root,'package-0001.json')),bytes);
+    assert.equal(await manifestDigest(root),digest);
+  }
+});
+
+test('batch preflight preserves integer JSON spelling and refuses malformed excluded packages',async t=>{
+  const parent=await mkdtemp(join(tmpdir(),'repertica-recovery-'));
+  t.after(()=>rm(parent,{recursive:true,force:true}));
+  const dest=join(parent,'remaining');
+  for(const [from,to] of [
+    ['"amount_cents":10000','"amount_cents":10000.0'],
+    ['"amount_cents":10000','"amount_cents":10000.0000000000001'],
+    ['"amount_cents":10000','"amount_cents":1e4'],
+    ['[2000,3000,5000]','[2000.0,3000,5000]'],
+    ['"shipping_cents":500','"shipping_cents":5e2'],
+  ]) {
+    const {root,manifest,save}=await fixture(t,[soldPackage('A'),pkg('B')]);
+    const path=join(root,'package-0001.json');
+    const before=await readFile(path,'utf8');
+    assert.ok(before.includes(from));
+    const bytes=Buffer.from(before.replace(from,to));
+    await writeFile(path,bytes);
+    Object.assign(manifest.packages[0],{bytes:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')});
+    await save();
+    await assert.rejects(verifyArchiveMediaBatches(root),/Invalid integer JSON field/);
+    await assert.rejects(prepareRemainingBatches(root,dest,await manifestDigest(root),[2]),/Invalid integer JSON field/);
+    await assert.rejects(lstat(dest),{code:'ENOENT'});
+  }
+});
+test('batch preflight permits native floating dimensions but not floating manifest counts',async t=>{
+  const p=pkg('A');p.artworks[0].width_cm=0.25;p.artworks[0].height_cm=20;
+  const {root}=await fixture(t,[p]);
+  assert.equal((await verifyArchiveMediaBatches(root)).artworks,1);
+  const path=join(root,'manifest.json'),before=await readFile(path,'utf8');
+  assert.ok(before.includes('"artworks":1'));
+  await writeFile(path,before.replace('"artworks":1','"artworks":1e0'));
+  await assert.rejects(verifyArchiveMediaBatches(root),/Invalid integer JSON field/);
 });

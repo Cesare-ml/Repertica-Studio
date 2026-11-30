@@ -11,7 +11,17 @@ import { date, validateInstallmentNotes, validateCommercialText, validateCollect
 
 const exact = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) &&
   Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v,k));
-const decode = b => parseLegacyJson(new TextDecoder('utf-8',{fatal:true}).decode(b));
+// JSON.parse rounds numbers before ordinary validation. Match native integer
+// fields (including share array elements) using their original JSON spelling.
+// Only the four artwork floating-point fields may use decimals or exponents.
+const floatFields = new Set(['width_cm','height_cm','depth_cm','artist_coefficient_override']);
+const decode = b => parseLegacyJson(new TextDecoder('utf-8',{fatal:true}).decode(b), (key,value,context) => {
+  if (typeof value === 'number' && !floatFields.has(key) &&
+      (!Number.isSafeInteger(value) || !/^(?:0|-?[1-9][0-9]*)$/.test(context?.source ?? ''))) {
+    throw Error('Invalid integer JSON field');
+  }
+  return value;
+});
 const sha = b => createHash('sha256').update(b).digest('hex');
 const folded = s => s.replace(/[A-Z]/g,c=>c.toLowerCase());
 const boundedInt = (v,min,max) => Number.isSafeInteger(v) && v>=min && v<=max;
