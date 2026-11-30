@@ -8,7 +8,7 @@ import { locale as osLocale } from '@tauri-apps/plugin-os';
 import { AppLanguage, chooseLanguage, translate } from './i18n';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
-import { expenseFundCodes, expenseTotalLabel, filterExpenses, repeatExpenseDraft } from './expense-repeat';
+import { expenseBreakdown, expenseFundCodes, expenseTotalLabel, filterExpenses, repeatExpenseDraft } from './expense-repeat';
 import { expenseSelectionCsv } from './expense-selection-csv';
 import { readImportFile, importErrorParts, type ArtworkMetadataPreview } from './artwork-metadata-import';
 import { BatchImportSession, type BatchProgress } from './archive-batch-progress';
@@ -160,6 +160,7 @@ export class AppComponent implements OnInit {
   expenseSearch = '';
   expenseCategoryFilter: string | null = null;
   expenseFundFilter: string | null | undefined = undefined;
+  expenseBreakdownOpen = false;
   expenseFrom = '';
   expenseTo = '';
   get expenseDateRangeInvalid(): boolean {
@@ -177,6 +178,11 @@ export class AppComponent implements OnInit {
   }
   get visibleExpenseTotalLabel(): string | null {
     return this.expenseDateRangeInvalid ? null : expenseTotalLabel(this.visibleExpenses, this.language);
+  }
+  get visibleExpenseBreakdown() {
+    if (this.expenseDateRangeInvalid) return null;
+    return expenseBreakdown(this.visibleExpenses, this.language, code => this.categoryLabel(code),
+      code => code === null ? this.tr('Spese senza fondo') : this.fundLabel(code));
   }
   async copyVisibleExpensesCsv(): Promise<void> {
     if (this.busy || this.loading || !this.initialized || this.expenseDateRangeInvalid || !this.visibleExpenses.length) return;
