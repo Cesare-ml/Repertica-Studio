@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {money,date,unpaidInstallments} from '../scripts/gestionale-commercial-values.mjs';
+import {money,date,unpaidInstallments,validateCommercialText,validateInstallmentNotes,validateCollectorProfile} from '../scripts/gestionale-commercial-values.mjs';
 const plan=[{position:1,due_date:'2024-02-29',amount:'40.29',notes:' first '},
   {position:2,due_date:'2024-03-31',amount:'59.71',notes:null}];
 const convert=(rows=plan,receipts=[],amount=10000)=>unpaidInstallments(rows,receipts,amount);
@@ -22,4 +22,20 @@ test('refuses ambiguity, receipts with a plan, and plans that do not total the s
     [plan[0],{...plan[1],notes:'x'.repeat(501)}],[plan[0],{...plan[1],notes:'x\0y'}],
     [plan[0],{...plan[1],notes:7}],[plan[0],{...plan[1],unmapped:true}],
     Array.from({length:61},(_,i)=>({...plan[0],position:i+1}))]) assert.throws(()=>convert(rows));
+});
+
+test('commercial fields reject unpaired surrogates without rejecting valid supplementary characters',()=>{
+  for(const value of ['\ud800','\udfff','a\ud800b','\ud800\ud800','\udfff\ud800']) {
+    assert.throws(()=>validateCommercialText(value,200),/Invalid commercial text/);
+    assert.throws(()=>validateInstallmentNotes(value),/Invalid installment notes/);
+    assert.throws(()=>validateCollectorProfile({key:'1',first_name:value}),/Invalid commercial text/);
+    assert.throws(()=>validateCollectorProfile({key:'1',first_name:'Synthetic',address:value}),/Invalid commercial text/);
+    assert.throws(()=>convert([plan[0],{...plan[1],notes:value}]),/Invalid installment notes/);
+  }
+  for(const value of ['\ud83c\udfa8','Città','a\ud83c\udfa8b','\ufffd']) {
+    assert.doesNotThrow(()=>validateCommercialText(value,200));
+    assert.doesNotThrow(()=>validateInstallmentNotes(value));
+    assert.equal(validateCollectorProfile({key:'1',first_name:value}).name,value);
+    assert.equal(convert([plan[0],{...plan[1],notes:value}])[1].notes,value);
+  }
 });

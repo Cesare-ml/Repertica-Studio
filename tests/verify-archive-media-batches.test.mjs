@@ -368,3 +368,37 @@ test('batch verification and recovery reject UTF-8 BOM even with valid manifest 
     assert.equal(await manifestDigest(root),digest);
   }
 });
+
+test('recovery rejects unpaired UTF-16 surrogates in commercial data before creating output',async t=>{
+  const parent=await mkdtemp(join(tmpdir(),'repertica-recovery-'));
+  t.after(()=>rm(parent,{recursive:true,force:true}));
+  const dest=join(parent,'remaining');
+  for(const mutate of [
+    p=>p.collectors[0].first_name='\ud800',
+    p=>p.collectors[0].address='\udfff',
+    p=>p.sales[0].notes='a\ud800b',
+    p=>p.sales[0].receipts[0].reference='\udfff',
+    p=>p.sales[0].receipts[0].notes='\ud800',
+    p=>{p.sales[0].receipts=[];p.sales[0].installments=[
+      {position:1,amount_cents:5000,due_date:'2025-04-01',notes:'\udfff'},
+      {position:2,amount_cents:5000,due_date:'2025-05-01'}];}
+  ]) {
+    const bad=soldPackage('A');mutate(bad);
+    const {root}=await fixture(t,[bad,pkg('B')]);
+    const source=join(root,'package-0001.json'),bytes=await readFile(source);
+    const digest=await manifestDigest(root);
+    await assert.rejects(verifyArchiveMediaBatches(root),/Invalid commercial/);
+    for(const selection of [[1],[2]]) {
+      await assert.rejects(prepareRemainingBatches(root,dest,digest,selection),/Invalid commercial/);
+      await assert.rejects(lstat(dest),{code:'ENOENT'});
+    }
+    assert.deepEqual(await readFile(source),bytes);
+    assert.equal(await manifestDigest(root),digest);
+  }
+  const good=soldPackage('A','1','Synthetic \ud83c\udfa8');
+  good.sales[0].notes='Città \ud83c\udfa8';
+  good.sales[0].receipts[0].reference='\ud83c\udfa8';
+  const {root}=await fixture(t,[good,pkg('B')]);
+  assert.equal((await verifyArchiveMediaBatches(root)).sales,1);
+  assert.equal((await prepareRemainingBatches(root,dest,await manifestDigest(root),[1])).sales,1);
+});

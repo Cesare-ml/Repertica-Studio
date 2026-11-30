@@ -17,7 +17,7 @@ export function date(value) {
 // Shared with the batch preflight: validate the original Unicode length before
 // trimming; null represents an absent note, not an invalid value.
 export function validateInstallmentNotes(value) {
-  if (value!==null && (typeof value!=='string' || Array.from(value).length>500 || value.includes('\0')))
+  if (value!==null && (typeof value!=='string' || !value.isWellFormed() || Array.from(value).length>500 || value.includes('\0')))
     throw Error('Invalid installment notes');
 }
 
@@ -49,9 +49,10 @@ export function unpaidInstallments(rows, receipts, saleCents) {
 // Mirror native clean_relation: optional text, Unicode scalar length before
 // trimming (whitespace-only values are empty), and no embedded NUL.
 // Rust str::trim uses Unicode White_Space, not JavaScript's trim set.
+// Reject lone UTF-16 surrogates: native serde_json requires Unicode scalar values.
 export function validateCommercialText(value, limit) {
   if (value == null) return;
-  if (typeof value !== 'string' || value.includes('\0') ||
+  if (typeof value !== 'string' || !value.isWellFormed() || value.includes('\0') ||
       (!/^\p{White_Space}*$/u.test(value) && Array.from(value).length > limit))
     throw Error('Invalid commercial text');
 }
