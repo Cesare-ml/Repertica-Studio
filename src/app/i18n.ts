@@ -20,6 +20,9 @@ export function translateLabel(key: string, language: AppLanguage,
   return own(dictionaries[selected]) ?? own(dictionaries.en) ?? key;
 }
 const EN: Record<string,string> = {
+  "Annullare questa vendita? L’opera tornerà disponibile e l’eventuale piano rateale sarà eliminato.": "Reverse this sale? The artwork will become available again and any installment plan will be deleted.",
+  "La vendita ha incassi registrati: elimina prima gli incassi (e i relativi allegati)": "This sale has recorded receipts: remove the receipts (and their attachments) first.",
+  "Vendita eliminata": "Sale reversed",
   "Riepilogo delle spese visualizzate": "Summary of displayed expenses",
   "Numero di spese": "Number of expenses",
   "Copia spese visualizzate (CSV)": "Copy displayed expenses (CSV)",
@@ -1265,6 +1268,9 @@ const EN: Record<string,string> = {
   "Caricamento dal server…": "Loading from the server…",
 };
 const ES:Record<string,string> = {
+  "Annullare questa vendita? L’opera tornerà disponibile e l’eventuale piano rateale sarà eliminato.": "¿Anular esta venta? La obra volverá a estar disponible y se eliminará cualquier plan de cuotas.",
+  "La vendita ha incassi registrati: elimina prima gli incassi (e i relativi allegati)": "Esta venta tiene cobros registrados: elimina primero los cobros (y sus adjuntos).",
+  "Vendita eliminata": "Venta anulada",
   "Riepilogo delle spese visualizzate": "Resumen de gastos mostrados",
   "Numero di spese": "Número de gastos",
   "Copia spese visualizzate (CSV)": "Copiar gastos mostrados (CSV)",
@@ -2217,6 +2223,9 @@ const ES:Record<string,string> = {
   "Caricamento dal server…": "Cargando desde el servidor…",
 };
 const FR:Record<string,string> = {
+  "Annullare questa vendita? L’opera tornerà disponibile e l’eventuale piano rateale sarà eliminato.": "Annuler cette vente ? L’œuvre redeviendra disponible et tout échéancier sera supprimé.",
+  "La vendita ha incassi registrati: elimina prima gli incassi (e i relativi allegati)": "Cette vente comporte des encaissements enregistrés : supprimez d’abord les encaissements (et leurs pièces jointes).",
+  "Vendita eliminata": "Vente annulée",
   "Riepilogo delle spese visualizzate": "Récapitulatif des dépenses affichées",
   "Numero di spese": "Nombre de dépenses",
   "Copia spese visualizzate (CSV)": "Copier les dépenses affichées (CSV)",
@@ -3172,6 +3181,9 @@ const FR:Record<string,string> = {
   "Caricamento dal server…": "Chargement depuis le serveur…",
 };
 const DE:Record<string,string> = {
+  "Annullare questa vendita? L’opera tornerà disponibile e l’eventuale piano rateale sarà eliminato.": "Diesen Verkauf stornieren? Das Werk wird wieder verfügbar und ein etwaiger Ratenplan wird gelöscht.",
+  "La vendita ha incassi registrati: elimina prima gli incassi (e i relativi allegati)": "Für diesen Verkauf sind Zahlungseingänge erfasst: Entfernen Sie zuerst die Zahlungseingänge (und ihre Anhänge).",
+  "Vendita eliminata": "Verkauf storniert",
   "Riepilogo delle spese visualizzate": "Übersicht der angezeigten Ausgaben",
   "Numero di spese": "Anzahl der Ausgaben",
   "Copia spese visualizzate (CSV)": "Angezeigte Ausgaben kopieren (CSV)",

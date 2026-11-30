@@ -1902,8 +1902,35 @@ export class AppComponent implements OnInit {
     if (await this.run(() => api.recordSale(input), 'Vendita registrata e stato dell’opera aggiornato')) this.saleDialog = false;
   }
   async deleteSale(sale: Sale): Promise<void> {
-    if (!(await confirmed(`Eliminare la vendita di "${sale.artwork_title}"? L'opera tornerà disponibile.`))) return;
-    await this.run(() => api.deleteSale(sale.id), 'Vendita eliminata');
+    if (this.busy || this.loading || !this.initialized || this.section !== 'sales' ||
+        this.selectedReceiptSale || !this.sales.includes(sale)) return;
+    if (this.receipts.some(receipt => receipt.sale_id === sale.id)) {
+      this.errorMessage = this.tr('La vendita ha incassi registrati: elimina prima gli incassi (e i relativi allegati)');
+      return;
+    }
+    const sales = this.sales;
+    const receipts = this.receipts;
+    const plan = this.installmentsBySale[sale.id];
+    const snapshot = JSON.stringify([sale, plan]);
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      const prompt = this.tr('Annullare questa vendita? L’opera tornerà disponibile e l’eventuale piano rateale sarà eliminato.');
+      if (!(await confirmed(prompt + '\n' + sale.artwork_title))) return;
+      if (!this.initialized || this.loading || this.section !== 'sales' || this.selectedReceiptSale ||
+          this.sales !== sales || !sales.includes(sale) || this.receipts !== receipts ||
+          receipts.some(receipt => receipt.sale_id === sale.id) ||
+          this.installmentsBySale[sale.id] !== plan || JSON.stringify([sale, plan]) !== snapshot) return;
+      this.errorMessage = ''; this.notice = '';
+      await api.deleteSale(sale.id);
+      this.notice = this.tr('Vendita eliminata');
+      await this.refresh();
+    } catch (error) {
+      this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   get saleAmountCents(): number | null {
     const cents = toCents(this.saleDraft.amount_eur);
