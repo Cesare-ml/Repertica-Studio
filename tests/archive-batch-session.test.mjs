@@ -207,3 +207,54 @@ test('uncertain single import acknowledgement is exclusive until the native dial
     assert.equal(host.busy,false);
   }
 });
+
+test('restore owns the archive lock across native consent and replacement', async () => {
+  const {readFileSync} = await import('node:fs');
+  const source = readFileSync(new URL('../src/app/app.component.ts', import.meta.url), 'utf8');
+  const start = source.indexOf('  async restoreSelectedBackup(): Promise<void> {');
+  assert.ok(start >= 0);
+  const code = source.slice(start, source.indexOf('\n  }', start)+4).replace('(): Promise<void>', '()');
+  for (const scenario of ['accept','cancel','navigation','tab','candidate','batch','unknown','uninitialized','dialog-error','restore-error']) {
+    const dialogs=[], writes=[];
+    const confirmed=()=>new Promise((resolve,reject)=>dialogs.push({resolve,reject}));
+    let finish;
+    const api={restoreBackup:directory=>{
+      writes.push(directory);
+      if(scenario==='restore-error') throw Error('restore failed');
+      return new Promise(resolve=>{finish=resolve;});
+    }};
+    const handler=new Function('confirmed','api','return ({'+code+'})')(confirmed,api).restoreSelectedBackup;
+    const host={busy:false,initialized:true,section:'settings',settingsTab:'backup',batchState:null,
+      metadataImportUnknown:false,metadataImport:{digest:'synthetic'},metadataSource:'synthetic',
+      restoreCandidate:{directory:'/synthetic'},error:e=>String(e),change:{detectChanges(){}},
+      clearMetadataImport(){this.metadataImport=null;this.metadataSource=null;},
+      closeGallery(){},refresh:async()=>{},loadAllocationPlan:async()=>{},loadSchedule:async()=>{}};
+    const pending=handler.call(host);
+    const duplicate=handler.call(host);
+    assert.equal(dialogs.length,1,scenario+' exclusive dialog');
+    assert.equal(host.busy,true,scenario+' lock during consent');
+    assert.equal(writes.length,0,scenario+' no premature restore');
+    await duplicate;
+    if(scenario==='navigation') host.section='artworks';
+    if(scenario==='tab') host.settingsTab='profile';
+    if(scenario==='candidate') host.restoreCandidate={directory:'/different'};
+    if(scenario==='batch') host.batchState={phase:'review'};
+    if(scenario==='unknown') host.metadataImportUnknown=true;
+    if(scenario==='uninitialized') host.initialized=false;
+    if(scenario==='dialog-error') dialogs[0].reject(Error('dialog failed'));
+    else dialogs[0].resolve(scenario!=='cancel');
+    if(scenario==='accept'){
+      await Promise.resolve();
+      assert.equal(host.busy,true,'lock during native restore');
+      assert.deepEqual(writes,['/synthetic']);
+      finish({previousArchive:'/previous'});
+    }
+    await pending;
+    assert.equal(host.busy,false,scenario+' lock released');
+    assert.equal(writes.length,['accept','restore-error'].includes(scenario)?1:0,scenario+' writes');
+    if(scenario==='accept') assert.equal(host.restoreCandidate,null);
+    else assert.ok(host.restoreCandidate,scenario+' candidate retained');
+    if(scenario==='dialog-error'||scenario==='restore-error') assert.match(host.errorMessage,/failed/);
+    if(!['accept','restore-error'].includes(scenario)) assert.equal(host.metadataSource,'synthetic',scenario+' preview retained');
+  }
+});

@@ -920,14 +920,17 @@ export class AppComponent implements OnInit {
     }
   }
   async restoreSelectedBackup(): Promise<void> {
-    if (this.busy || this.batchState || !this.restoreCandidate || this.metadataImportUnknown) return;
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.batchState || !this.restoreCandidate || this.metadataImportUnknown) return;
     const candidate = this.restoreCandidate, preview = this.metadataImport, source = this.metadataSource;
-    if (!(await confirmed('RIPRISTINO ARCHIVIO\n\nL’archivio locale attuale verrà sostituito con quello del backup. Una copia completa dell’archivio precedente verrà conservata accanto alla cartella dati.\n\nContinuare?'))) return;
-    // A new backup, import preview or batch may have been selected while the dialog was open.
-    if (this.busy || this.batchState || this.metadataImportUnknown || this.restoreCandidate !== candidate || this.metadataImport !== preview || this.metadataSource !== source) return;
-    if (preview != null || source != null) this.clearMetadataImport();
-    this.busy = true; this.errorMessage = ''; this.notice = '';
+    const tab = this.settingsTab;
+    this.busy = true;
     try {
+      this.change.detectChanges();
+      if (!(await confirmed('RIPRISTINO ARCHIVIO\n\nL’archivio locale attuale verrà sostituito con quello del backup. Una copia completa dell’archivio precedente verrà conservata accanto alla cartella dati.\n\nContinuare?'))) return;
+      // Hold the lock across consent and restore; reject a changed view or import state.
+      if (!this.initialized || this.section !== 'settings' || this.settingsTab !== tab || this.batchState || this.metadataImportUnknown || this.restoreCandidate !== candidate || this.metadataImport !== preview || this.metadataSource !== source) return;
+      if (preview != null || source != null) this.clearMetadataImport();
+      this.errorMessage = ''; this.notice = '';
       this.lastRestore = await api.restoreBackup(candidate.directory);
       this.thumbnails = {};
       this.closeGallery();
