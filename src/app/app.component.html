@@ -319,6 +319,23 @@
       </div>
       <p *ngIf="expenseDateRangeInvalid" role="alert">{{ tr('La data iniziale delle spese supera quella finale') }}</p>
       <p *ngIf="!expenseDateRangeInvalid" role="status">{{ tr('Totale delle spese visualizzate') }}: <strong>{{ visibleExpenseTotalLabel ?? tr('Totale non disponibile: importo non valido') }}</strong></p>
+      <button type="button" class="small" (click)="expenseBreakdownOpen = !expenseBreakdownOpen"
+        [attr.aria-expanded]="expenseBreakdownOpen" aria-controls="visible-expense-breakdown"
+        [disabled]="!expenseBreakdownOpen && (expenseDateRangeInvalid || !visibleExpenses.length || visibleExpenseTotalLabel === null)">
+        {{ tr('Riepilogo delle spese visualizzate') }}
+      </button>
+      <div id="visible-expense-breakdown" [hidden]="!expenseBreakdownOpen">
+        <ng-container *ngIf="expenseBreakdownOpen && visibleExpenses.length && visibleExpenseBreakdown as breakdown">
+          <div class="panel table-scroll"><table>
+            <thead><tr><th scope="col">{{ tr('Categoria') }}</th><th scope="col">{{ tr('Numero di spese') }}</th><th scope="col">{{ tr('Totale') }}</th></tr></thead>
+            <tbody><tr *ngFor="let group of breakdown.byCategory"><td>{{ group.label }}</td><td>{{ group.count }}</td><td class="money">{{ group.totalLabel }}</td></tr></tbody>
+          </table></div>
+          <div class="panel table-scroll"><table>
+            <thead><tr><th scope="col">{{ tr('Fondo') }}</th><th scope="col">{{ tr('Numero di spese') }}</th><th scope="col">{{ tr('Totale') }}</th></tr></thead>
+            <tbody><tr *ngFor="let group of breakdown.byFund"><td>{{ group.label }}</td><td>{{ group.count }}</td><td class="money">{{ group.totalLabel }}</td></tr></tbody>
+          </table></div>
+        </ng-container>
+      </div>
       <div class="panel table-scroll"><table>
         <thead><tr><th>{{ tr('Data') }}</th><th>{{ tr('Categoria') }}</th><th>{{ tr('Descrizione') }}</th><th>{{ tr('Fornitore') }}</th><th>{{ tr('Fondo') }}</th><th>{{ tr('Importo') }}</th><th>{{ tr('Operazioni') }}</th></tr></thead>
         <tbody><tr *ngFor="let e of visibleExpenses"><td>{{ date(e.expense_date) }}</td><td>{{ categoryLabel(e.category) }}</td>

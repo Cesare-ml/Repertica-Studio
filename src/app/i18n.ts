@@ -5,6 +5,8 @@
  */
 export type AppLanguage = 'it' | 'en' | 'es' | 'fr' | 'de';
 const EN: Record<string,string> = {
+  "Riepilogo delle spese visualizzate": "Summary of displayed expenses",
+  "Numero di spese": "Number of expenses",
   "Copia spese visualizzate (CSV)": "Copy displayed expenses (CSV)",
   "Copia solo le colonne visualizzate, con importi in centesimi": "Copy only displayed columns, with amounts in cents",
   "CSV non disponibile: data o importo non valido": "CSV unavailable: invalid date or amount",
@@ -1184,6 +1186,8 @@ const EN: Record<string,string> = {
   "Caricamento dal server…": "Loading from the server…",
 };
 const ES:Record<string,string> = {
+  "Riepilogo delle spese visualizzate": "Resumen de gastos mostrados",
+  "Numero di spese": "Número de gastos",
   "Copia spese visualizzate (CSV)": "Copiar gastos mostrados (CSV)",
   "Copia solo le colonne visualizzate, con importi in centesimi": "Copiar solo las columnas mostradas, con importes en céntimos",
   "CSV non disponibile: data o importo non valido": "CSV no disponible: fecha o importe no válido",
@@ -2071,6 +2075,8 @@ const ES:Record<string,string> = {
   "Caricamento dal server…": "Cargando desde el servidor…",
 };
 const FR:Record<string,string> = {
+  "Riepilogo delle spese visualizzate": "Récapitulatif des dépenses affichées",
+  "Numero di spese": "Nombre de dépenses",
   "Copia spese visualizzate (CSV)": "Copier les dépenses affichées (CSV)",
   "Copia solo le colonne visualizzate, con importi in centesimi": "Copier uniquement les colonnes affichées, avec les montants en centimes",
   "CSV non disponibile: data o importo non valido": "CSV indisponible : date ou montant non valide",
@@ -2961,6 +2967,8 @@ const FR:Record<string,string> = {
   "Caricamento dal server…": "Chargement depuis le serveur…",
 };
 const DE:Record<string,string> = {
+  "Riepilogo delle spese visualizzate": "Übersicht der angezeigten Ausgaben",
+  "Numero di spese": "Anzahl der Ausgaben",
   "Copia spese visualizzate (CSV)": "Angezeigte Ausgaben kopieren (CSV)",
   "Copia solo le colonne visualizzate, con importi in centesimi": "Nur angezeigte Spalten kopieren, mit Beträgen in Cent",
   "CSV non disponibile: data o importo non valido": "CSV nicht verfügbar: ungültiges Datum oder ungültiger Betrag",
