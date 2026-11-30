@@ -249,6 +249,21 @@ export async function verifyArchiveMediaBatches(directory) {
   return (await inspectArchiveMediaBatches(directory)).totals;
 }
 
+async function assertRecoverySourceUnchanged(verified) {
+  const expected = ['manifest.json', ...verified.manifest.packages.map(row => row.file)].sort();
+  const actual = (await readdir(verified.dir)).sort();
+  if (actual.length !== expected.length || actual.some((name,i) => name !== expected[i])) {
+    throw Error('Incomplete or unexpected directory contents');
+  }
+  for (const row of verified.manifest.packages) {
+    const bytes = await readRegular(join(verified.dir,row.file),PACKAGE_LIMIT);
+    if (bytes.length !== row.bytes || sha(bytes) !== row.sha256) throw Error('Package integrity mismatch');
+  }
+  if (!(await readRegular(join(verified.dir,'manifest.json'),1024*1024)).equals(verified.manifestBytes)) {
+    throw Error('Original manifest changed');
+  }
+}
+
 // Manual recovery only: the operator has checked the active archive and explicitly
 // selected whole packages known to be absent. This cannot establish commit status.
 export async function prepareRemainingBatches(directory, output, expectedDigest, indexes) {
@@ -277,9 +292,10 @@ export async function prepareRemainingBatches(directory, output, expectedDigest,
       await destination.publish(file,bytes);
       packages.push({...entry,file});
     }
-    if (!(await readRegular(join(verified.dir,'manifest.json'),1024*1024)).equals(verified.manifestBytes)) {
-      throw Error('Original manifest changed');
-    }
+    // A package excluded from recovery may have changed while selected bytes
+    // were copied. Recheck every original file before publishing the manifest.
+    // This catches ordinary concurrent edits, not adversarial filesystem races.
+    await assertRecoverySourceUnchanged(verified);
     await destination.publish('manifest.json',JSON.stringify({format:verified.manifest.format,packages},null,2)+'\n');
     return await verifyArchiveMediaBatches(dest);
   } catch (error) {

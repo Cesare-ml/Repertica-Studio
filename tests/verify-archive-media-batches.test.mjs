@@ -402,3 +402,57 @@ test('recovery rejects unpaired UTF-16 surrogates in commercial data before crea
   assert.equal((await verifyArchiveMediaBatches(root)).sales,1);
   assert.equal((await prepareRemainingBatches(root,dest,await manifestDigest(root),[1])).sales,1);
 });
+
+test('recovery rechecks excluded packages after copying and cleans up unpublished output',async t=>{
+  // Interpose only at the actual atomic hard-link publication, so the source
+  // changes deterministically after initial verification and selected-file read.
+  const {default:fs}=await import('node:fs/promises');
+  const {syncBuiltinESMExports}=await import('node:module');
+  const {basename,dirname}=await import('node:path');
+  const realLink=fs.link;
+  for(const scenario of ['normal','excluded-tamper','selected-tamper','extra-file','excluded-removed','manifest-tamper']) {
+    const {root}=await fixture(t);
+    const parent=await mkdtemp(join(tmpdir(),'repertica-recovery-'));
+    t.after(()=>rm(parent,{recursive:true,force:true}));
+    const dest=join(parent,'remaining');
+    const paths=['package-0001.json','package-0002.json','manifest.json'];
+    const originals=new Map(await Promise.all(paths.map(async name=>[name,await readFile(join(root,name))])));
+    const expected=new Map(originals);
+    const digest=await manifestDigest(root);
+    let copied=0,manifestPublished=0;
+    fs.link=async(from,to)=>{
+      await realLink(from,to);
+      if(basename(dirname(to))!=='remaining') return;
+      if(basename(to)==='manifest.json') {manifestPublished++;return;}
+      if(basename(to)!=='package-0001.json') return;
+      copied++;
+      if(scenario==='extra-file') {
+        expected.set('extra.json',Buffer.from('{}'));
+        await writeFile(join(root,'extra.json'),expected.get('extra.json'));
+      } else if(scenario==='excluded-removed') {
+        expected.delete(paths[0]);await unlink(join(root,paths[0]));
+      } else if(scenario!=='normal') {
+        const name=scenario==='excluded-tamper'?paths[0]:scenario==='selected-tamper'?paths[1]:paths[2];
+        const bytes=Buffer.from(originals.get(name));bytes[0]=0x20;
+        expected.set(name,bytes);await writeFile(join(root,name),bytes);
+      }
+    };
+    syncBuiltinESMExports();
+    try {
+      if(scenario==='normal') {
+        assert.equal((await prepareRemainingBatches(root,dest,digest,[2])).artworks,1);
+        assert.deepEqual(await readFile(join(dest,'package-0001.json')),originals.get(paths[1]));
+        assert.equal(manifestPublished,1);
+      } else {
+        await assert.rejects(prepareRemainingBatches(root,dest,digest,[2]),/integrity mismatch|directory contents|manifest changed/);
+        assert.equal(manifestPublished,0,scenario);
+        await assert.rejects(lstat(dest),{code:'ENOENT'});
+      }
+      assert.equal(copied,1,scenario);
+      assert.deepEqual((await readdir(root)).sort(),[...expected.keys()].sort());
+      for(const [name,bytes] of expected) assert.deepEqual(await readFile(join(root,name)),bytes,scenario);
+    } finally {
+      fs.link=realLink;syncBuiltinESMExports();
+    }
+  }
+});
