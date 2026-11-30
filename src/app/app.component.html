@@ -211,13 +211,13 @@
         </div></div>
       <div class="hint">{{ tr('I certificati sono documenti da controllare e firmare dall\'artista; non costituiscono da soli una verifica indipendente di autenticità.') }}</div>
 <div class="bulk-bar" *ngIf="pickedCertificates.length"><strong>{{ pickedCertificates.length }} {{ tr('selezionati') }}</strong>
-        <button type="button" class="small danger-text action-glyph action-glyph--delete" [disabled]="busy" (click)="deleteSelectedCertificates()">{{ tr('Elimina selezionati') }}</button>
+        <button type="button" class="small danger-text action-glyph action-glyph--delete" [disabled]="busy || loading" (click)="deleteSelectedCertificates()">{{ tr('Elimina selezionati') }}</button>
         <button type="button" class="small" (click)="selectedCertificateIds.clear()">{{ tr('Deseleziona') }}</button></div>
       <div class="panel table-scroll"><table><thead><tr><th class="pick"><input type="checkbox" [checked]="allPicked(certificates, selectedCertificateIds)" (change)="toggleAll(certificates, selectedCertificateIds)" [attr.aria-label]="tr('Seleziona tutti')"></th><th>{{ tr('Numero') }}</th><th>{{ tr('Opera') }}</th><th>{{ tr('Artista') }}</th><th>{{ tr('Emesso il') }}</th><th>{{ tr('Documento') }}</th></tr></thead>
         <tbody><tr *ngFor="let c of certificates"><td class="pick"><input type="checkbox" [checked]="selectedCertificateIds.has(c.id)" (change)="toggleId(selectedCertificateIds, c.id)" [attr.aria-label]="tr('Seleziona') + ': ' + c.serial"></td><td><strong>{{ c.serial }}</strong></td><td>{{ c.artwork_title }}</td><td>{{ c.artist_name }}</td>
           <td>{{ date(c.issued_at) }}</td><td class="actions"><button class="small" type="button" (click)="previewCertificate(c)">{{ tr('Anteprima') }}</button>
             <button class="small action-glyph action-glyph--print" type="button" (click)="printCertificate(c)">{{ tr('Stampa / PDF') }}</button>
-            <button class="small danger-text action-glyph action-glyph--delete" type="button" (click)="deleteCertificate(c)" [disabled]="busy">{{ tr('Elimina') }}</button></td></tr></tbody></table>
+            <button class="small danger-text action-glyph action-glyph--delete" type="button" (click)="deleteCertificate(c)" [disabled]="busy || loading">{{ tr('Elimina') }}</button></td></tr></tbody></table>
         <div class="empty-state" *ngIf="!certificates.length"><strong>{{ tr('Non hai ancora emesso certificati.') }}</strong><p>{{ tr('Il certificato congela i dati dell’opera al momento dell’emissione e poi non si può più modificare: controlla la scheda prima di emetterlo.') }}</p></div></div>
     </section>
 
