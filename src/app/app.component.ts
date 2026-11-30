@@ -1931,8 +1931,28 @@ export class AppComponent implements OnInit {
     if (await this.run(() => api.saveSaleInstallments(sale.id, plan.items), this.tr('Piano rateale salvato'))) this.planEditing = false;
   }
   async removePlan(sale: Sale): Promise<void> {
-    if (!(await confirmed(this.tr('Rimuovere il piano rateale? Gli incassi registrati non vengono modificati.')))) return;
-    await this.run(() => api.saveSaleInstallments(sale.id, []), this.tr('Piano rateale rimosso'));
+    const plan = this.installmentsBySale[sale.id];
+    if (this.busy || !this.initialized || this.selectedReceiptSale !== sale ||
+        this.planEditing || !plan?.length) return;
+    const section = this.section;
+    const snapshot = JSON.stringify(plan);
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Rimuovere il piano rateale? Gli incassi registrati non vengono modificati.')))) return;
+      // Consent belongs to the displayed sale and plan, not to a later selection or refresh.
+      if (!this.initialized || this.section !== section || this.selectedReceiptSale !== sale ||
+          this.planEditing || this.installmentsBySale[sale.id] !== plan || JSON.stringify(plan) !== snapshot) return;
+      this.errorMessage = ''; this.notice = '';
+      await api.saveSaleInstallments(sale.id, []);
+      this.notice = this.tr('Piano rateale rimosso');
+      await this.refresh();
+    } catch (error) {
+      this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   balanceForSale(sale: Sale): SaleBalance {
     return this.balancesBySale[sale.id] ?? {
