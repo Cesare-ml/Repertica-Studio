@@ -1299,15 +1299,54 @@ export class AppComponent implements OnInit {
   }
 
   /** One confirmation for the whole selection, then the records are deleted one after the other. */
-  private async deleteMany(steps: (() => Promise<void>)[], success: string): Promise<boolean> {
-    return this.run(async () => {
-      let done = 0;
-      try { for (const step of steps) { await step(); done++; } }
-      catch (error) {
-        await this.refresh();
-        throw new Error(`${done}/${steps.length} ${this.tr('eliminati')}: ${this.error(error)}`);
+  private async confirmCertificateDeletion(
+    items: Certificate[], isCurrent: () => boolean, ask: () => Promise<boolean>, success: string
+  ): Promise<void> {
+    if (this.busy || this.loading || !this.initialized || this.section !== 'certificates' ||
+        !items.length || !isCurrent() || !items.every(c => this.certificates.includes(c))) return;
+    const certificates = this.certificates;
+    const selected = this.selectedCertificate;
+    const preview = this.certificatePreview;
+    const snapshot = JSON.stringify(items);
+    const targets = items.map(c => ({ id: c.id }));
+    const current = () => this.initialized && !this.loading && this.section === 'certificates' &&
+      this.certificates === certificates && this.selectedCertificate === selected &&
+      this.certificatePreview === preview && isCurrent() &&
+      items.every(c => certificates.includes(c)) && JSON.stringify(items) === snapshot;
+    const deleted = new Set<string>();
+    let attempted = false;
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await ask()) || !current()) return;
+      this.errorMessage = ''; this.notice = '';
+      for (const c of targets) {
+        attempted = true;
+        await api.deleteCertificate(c.id);
+        deleted.add(c.id);
       }
-    }, success);
+      await this.refresh();
+      this.notice = this.tr(success);
+    } catch (error) {
+      if (attempted) {
+        try { await this.refresh(); } catch { /* preserve the original error */ }
+      }
+      const detail = this.tr(this.error(error));
+      this.errorMessage = targets.length > 1 && attempted
+        ? `${deleted.size}/${targets.length} ${this.tr('eliminati')}: ${detail}`
+        : detail;
+    } finally {
+      for (const id of deleted) {
+        this.selectedCertificateIds.delete(id);
+        if (this.selectedCertificate?.id === id) {
+          this.selectedCertificate = null;
+          this.selectedSnapshot = null;
+          this.certificatePreview = false;
+        }
+      }
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   async deleteSelectedArtworks(): Promise<void> {
     const items = this.pickedArtworks;
@@ -1332,19 +1371,22 @@ export class AppComponent implements OnInit {
 
   async deleteSelectedCertificates(): Promise<void> {
     const items = this.pickedCertificates;
-    if (!items.length) return;
+    const current = () => {
+      const picked = this.pickedCertificates;
+      return picked.length === items.length && items.every((c, i) => picked[i] === c);
+    };
     const none: DeletionImpact = { certificates: [], sales: [], receipts: 0, attachments: 0 };
-    if (!(await confirmed(bulkDeletionMessage('certificates', items.map(c => `${c.serial} (${c.artwork_title})`), none, this.formatters())))) return;
-    if (await this.deleteMany(items.map(c => () => api.deleteCertificate(c.id)), 'Certificati eliminati')) {
-      items.forEach(c => { this.selectedCertificateIds.delete(c.id); if (this.selectedCertificate?.id === c.id) this.selectedCertificate = null; });
-    }
+    await this.confirmCertificateDeletion(items, current,
+      async () => await confirmed(bulkDeletionMessage('certificates', items.map(c => `${c.serial} (${c.artwork_title})`), none, this.formatters())),
+      'Certificati eliminati');
   }
   private formatters() {
     return { t: (key: string) => this.tr(key), money: (cents: number) => this.euros(cents), date: (value: string) => this.date(value) };
   }
   async deleteCertificate(c: Certificate): Promise<void> {
-    if (!(await confirmed(`${this.tr('Eliminare il certificato')} ${c.serial} (${c.artwork_title})?\n\n${this.tr('L’opera e la sua vendita non vengono modificate. Questa operazione non è reversibile.')}`))) return;
-    if (await this.run(() => api.deleteCertificate(c.id), 'Certificato eliminato') && this.selectedCertificate?.id === c.id) this.selectedCertificate = null;
+    await this.confirmCertificateDeletion([c], () => this.certificates.includes(c),
+      async () => await confirmed(`${this.tr('Eliminare il certificato')} ${c.serial} (${c.artwork_title})?\n\n${this.tr('L’opera e la sua vendita non vengono modificate. Questa operazione non è reversibile.')}`),
+      'Certificato eliminato');
   }
   private async pickPhoto(title: string): Promise<string | null> {
     const selected = await open({
