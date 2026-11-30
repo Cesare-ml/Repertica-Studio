@@ -1750,8 +1750,43 @@ export class AppComponent implements OnInit {
     }
   }
   async deleteSaleReceipt(receipt: SaleReceipt): Promise<void> {
-    if (!(await confirmed(this.tr('Confermi eliminazione incasso?')))) return;
-    await this.run(()=>api.deleteSaleReceipt(receipt.id),this.tr('Incasso eliminato'));
+    await this.confirmReceiptRemoval(receipt, false);
+  }
+
+  private async confirmReceiptRemoval(receipt: SaleReceipt, documentOnly: boolean): Promise<void> {
+    const sale = this.selectedReceiptSale;
+    const file = this.receiptAttachments[receipt.id];
+    // An unknown attachment is not evidence that the receipt has no attachment.
+    if (this.busy || this.loading || this.receiptAttachmentsLoading || !this.initialized ||
+        !sale || sale.id !== receipt.sale_id || !this.receipts.includes(receipt) ||
+        (documentOnly ? !file : file !== null)) return;
+    const section = this.section;
+    const version = this.receiptAttachmentLoadVersion;
+    const snapshot = JSON.stringify([receipt, file]);
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr(documentOnly ? 'Confermi rimozione dell’allegato?' : 'Confermi eliminazione incasso?')))) return;
+      if (!this.initialized || this.loading || this.receiptAttachmentsLoading ||
+          this.section !== section || this.selectedReceiptSale !== sale ||
+          this.receiptAttachmentLoadVersion !== version || !this.receipts.includes(receipt) ||
+          this.receiptAttachments[receipt.id] !== file || JSON.stringify([receipt, file]) !== snapshot) return;
+      this.errorMessage = ''; this.notice = '';
+      if (documentOnly) await api.removeReceiptAttachment(receipt.id);
+      else await api.deleteSaleReceipt(receipt.id);
+      this.notice = this.tr(documentOnly ? 'Documento rimosso' : 'Incasso eliminato');
+      await this.refresh();
+      if (this.selectedReceiptSale === sale && this.section === section &&
+          this.receiptAttachmentLoadVersion === version) {
+        if (documentOnly) this.receiptPreview = null;
+        await this.loadReceiptAttachments(sale.id);
+      }
+    } catch (error) {
+      this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
 
   private async loadReceiptAttachments(saleId: string): Promise<void> {
@@ -1829,16 +1864,7 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
   }
   async removeReceiptFile(receipt: SaleReceipt): Promise<void> {
-    if (this.busy || this.receiptAttachmentsLoading ||
-      !(await confirmed(this.tr('Confermi rimozione dell’allegato?')))) return;
-    const success = await this.run(
-      () => api.removeReceiptAttachment(receipt.id), this.tr('Documento rimosso'));
-    if (success) {
-      this.receiptPreview = null;
-      if (this.selectedReceiptSale?.id === receipt.sale_id) {
-        await this.loadReceiptAttachments(receipt.sale_id);
-      }
-    }
+    await this.confirmReceiptRemoval(receipt, true);
   }
   newCertificate(): void {
     let place: string | null = null;
