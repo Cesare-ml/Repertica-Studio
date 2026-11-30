@@ -1091,7 +1091,7 @@
           </ng-container>
         </td>
         <td class="actions"><button class="small danger-text action-glyph action-glyph--delete" type="button"
-          [disabled]="busy || receiptAttachmentsLoading || !!receiptAttachments[receipt.id]"
+          [disabled]="busy || loading || receiptAttachmentsLoading || receiptAttachments[receipt.id] !== null"
           (click)="deleteSaleReceipt(receipt)">{{ tr('Elimina incasso') }}</button></td>
       </tr></tbody></table>
     </div>
