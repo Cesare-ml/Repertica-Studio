@@ -342,3 +342,29 @@ test('batch preflight permits native floating dimensions but not floating manife
   await writeFile(path,before.replace('"artworks":1','"artworks":1e0'));
   await assert.rejects(verifyArchiveMediaBatches(root),/Invalid integer JSON field/);
 });
+
+
+test('batch verification and recovery reject UTF-8 BOM even with valid manifest hashes',async t=>{
+  const parent=await mkdtemp(join(tmpdir(),'repertica-recovery-'));
+  t.after(()=>rm(parent,{recursive:true,force:true}));
+  const dest=join(parent,'remaining');
+  for(const target of ['manifest.json','package-0001.json','package-0002.json']) {
+    const {root,manifest,save}=await fixture(t);
+    const path=join(root,target);
+    const original=await readFile(path);
+    const bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),original]);
+    await writeFile(path,bytes);
+    if(target!=='manifest.json') {
+      const entry=manifest.packages.find(row=>row.file===target);
+      entry.bytes=bytes.length;
+      entry.sha256=createHash('sha256').update(bytes).digest('hex');
+      await save();
+    }
+    const digest=await manifestDigest(root);
+    await assert.rejects(verifyArchiveMediaBatches(root),SyntaxError);
+    await assert.rejects(prepareRemainingBatches(root,dest,digest,[2]),SyntaxError);
+    await assert.rejects(lstat(dest),{code:'ENOENT'});
+    assert.deepEqual(await readFile(path),bytes);
+    assert.equal(await manifestDigest(root),digest);
+  }
+});

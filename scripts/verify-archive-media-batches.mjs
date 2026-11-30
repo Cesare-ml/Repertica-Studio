@@ -14,8 +14,9 @@ const exact = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) &&
 // JSON.parse rounds numbers before ordinary validation. Match native integer
 // fields (including share array elements) using their original JSON spelling.
 // Only the four artwork floating-point fields may use decimals or exponents.
+// Preserve a leading BOM so JSON.parse rejects it, like native serde_json.
 const floatFields = new Set(['width_cm','height_cm','depth_cm','artist_coefficient_override']);
-const decode = b => parseLegacyJson(new TextDecoder('utf-8',{fatal:true}).decode(b), (key,value,context) => {
+const decode = b => parseLegacyJson(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(b), (key,value,context) => {
   if (typeof value === 'number' && !floatFields.has(key) &&
       (!Number.isSafeInteger(value) || !/^(?:0|-?[1-9][0-9]*)$/.test(context?.source ?? ''))) {
     throw Error('Invalid integer JSON field');
