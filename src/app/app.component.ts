@@ -1144,17 +1144,58 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
   }
   async attachRaw(artworkId: string): Promise<void> {
-    if (this.busy) return;
-    try {
-      const selected = await open({ directory: false, multiple: false, title: this.tr('Scegli file RAW…'),
-        filters: [{ name: 'RAW', extensions: this.rawExtensions }] });
-      if (typeof selected !== 'string') return;
-      await this.run(() => api.attachArtworkRaw(artworkId, selected), this.tr('File RAW allegato'));
-    } catch (error) { this.errorMessage = this.error(error); }
+    await this.changeRaw(artworkId, false);
   }
   async removeRaw(artworkId: string): Promise<void> {
-    if (!(await confirmed(this.tr('Rimuovere il file RAW allegato? Il file dell’archivio verrà eliminato.')))) return;
-    await this.run(() => api.removeArtworkRaw(artworkId), this.tr('File RAW rimosso'));
+    await this.changeRaw(artworkId, true);
+  }
+  private async changeRaw(artworkId: string, removing: boolean): Promise<void> {
+    if (this.busy || this.loading || !this.initialized || !this.artworkDialog ||
+        this.artworkDraft.id !== artworkId || !this.editingArtwork) return;
+    const draft = this.artworkDraft;
+    const artworks = this.artworks;
+    const artwork = this.editingArtwork;
+    const rawIndex = this.rawByArtwork;
+    const raw = rawIndex[artworkId];
+    if (removing && !raw) return;
+    const snapshot = JSON.stringify(raw);
+    const section = this.section;
+    const current = () => this.initialized && !this.loading && this.artworkDialog &&
+      this.section === section && this.artworkDraft === draft && draft.id === artworkId &&
+      this.artworks === artworks && this.editingArtwork === artwork &&
+      this.rawByArtwork === rawIndex && JSON.stringify(rawIndex[artworkId]) === snapshot;
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      let selected: string | null = null;
+      if (removing) {
+        if (!(await confirmed(this.tr('Rimuovere il file RAW allegato? Il file dell’archivio verrà eliminato.') +
+            '\n\n' + raw.original_name)) || !current()) return;
+      } else {
+        const path = await open({ directory: false, multiple: false, title: this.tr('Scegli file RAW…'),
+          filters: [{ name: 'RAW', extensions: this.rawExtensions }] });
+        if (typeof path !== 'string' || !path || !current()) return;
+        selected = path;
+        if (raw && (!(await confirmed(this.tr('Sostituisci file RAW…') + ': ' +
+            raw.original_name + ' → ' + this.fileName(path) + '?')) || !current())) return;
+      }
+      this.errorMessage = ''; this.notice = '';
+      try {
+        if (removing) await api.removeArtworkRaw(artworkId);
+        else if (selected !== null) await api.attachArtworkRaw(artworkId, selected);
+      } catch (error) {
+        try { await this.refresh(); } catch { /* preserve the original error */ }
+        this.errorMessage = this.error(error);
+        return;
+      }
+      await this.refresh();
+      if (!this.errorMessage) this.notice = this.tr(removing ? 'File RAW rimosso' : 'File RAW allegato');
+    } catch (error) {
+      this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   async exportRaw(artworkId: string): Promise<void> {
     const raw = this.rawByArtwork[artworkId];

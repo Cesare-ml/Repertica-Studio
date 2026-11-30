@@ -664,9 +664,9 @@
               <ng-container *ngIf="rawByArtwork[artworkDraft.id] as raw; else noRawFile">
                 <span class="raw-name">{{ raw.original_name }}</span> <span class="file-name muted">({{ bytes(raw.size_bytes) }})</span></ng-container>
               <ng-template #noRawFile><span class="file-name muted">{{ tr('Nessun file RAW allegato') }}</span></ng-template></div>
-            <span class="photo-buttons"><button type="button" class="secondary small" (click)="attachRaw(artworkDraft.id)" [disabled]="busy">{{ rawByArtwork[artworkDraft.id] ? tr('Sostituisci file RAW…') : tr('Allega file RAW…') }}</button>
+            <span class="photo-buttons"><button type="button" class="secondary small" (click)="attachRaw(artworkDraft.id)" [disabled]="busy || loading || !initialized">{{ rawByArtwork[artworkDraft.id] ? tr('Sostituisci file RAW…') : tr('Allega file RAW…') }}</button>
               <button type="button" class="secondary small action-glyph action-glyph--export" *ngIf="rawByArtwork[artworkDraft.id]" (click)="exportRaw(artworkDraft.id)" [disabled]="busy">{{ tr('Salva una copia…') }}</button>
-              <button type="button" class="small danger-text" *ngIf="rawByArtwork[artworkDraft.id]" (click)="removeRaw(artworkDraft.id)" [disabled]="busy">{{ tr('Rimuovi') }}</button></span></div>
+              <button type="button" class="small danger-text" *ngIf="rawByArtwork[artworkDraft.id]" (click)="removeRaw(artworkDraft.id)" [disabled]="busy || loading || !initialized">{{ tr('Rimuovi') }}</button></span></div>
         </div>
       </div>
     </fieldset>
