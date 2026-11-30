@@ -1,7 +1,7 @@
-export function parseLegacyJson(source) {
+export function parseLegacyJson(source, reviver) {
   // JSON.parse alone silently accepts repeated keys (last value wins), which
   // could hide a sale reference or replace a commercial state.
-  const parsed = JSON.parse(source);
+  const parsed = JSON.parse(source, reviver);
   const stack = [];
   const tokens = /"(?:\\[\s\S]|[^"\\])*"|[{}\[\]]/g;
   for (const match of source.matchAll(tokens)) {
