@@ -360,7 +360,7 @@
           <td><strong>{{ e.description }}</strong></td><td>{{ e.supplier || '—' }}</td>
           <td>{{ fundLabel(e.fund) }}</td>
           <td class="money">{{ euros(e.amount_cents) }}</td>
-          <td class="actions"><button type="button" class="small action-glyph action-glyph--edit" (click)="editExpense(e)">{{ tr('Modifica') }}</button><button type="button" class="small" (click)="repeatExpense(e)" [disabled]="busy">{{ tr('Riutilizza spesa') }}</button><button type="button" class="small danger-text action-glyph action-glyph--delete" (click)="deleteExpense(e)">{{ tr('Elimina') }}</button></td></tr></tbody>
+          <td class="actions"><button type="button" class="small action-glyph action-glyph--edit" (click)="editExpense(e)">{{ tr('Modifica') }}</button><button type="button" class="small" (click)="repeatExpense(e)" [disabled]="busy">{{ tr('Riutilizza spesa') }}</button><button type="button" class="small danger-text action-glyph action-glyph--delete" (click)="deleteExpense(e)" [disabled]="busy || loading || !initialized || expenseDialog">{{ tr('Elimina') }}</button></td></tr></tbody>
       </table><div class="empty-state" *ngIf="!expenses.length">{{ tr('Nessuna spesa registrata') }}</div><div class="empty-state" *ngIf="expenses.length && !visibleExpenses.length && !expenseDateRangeInvalid">{{ tr('Nessuna spesa corrisponde ai filtri') }}</div></div>
     </section>
 

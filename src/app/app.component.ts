@@ -1127,9 +1127,44 @@ export class AppComponent implements OnInit {
     };
     if (await this.run(()=>api.saveExpense(input),this.tr('Salva spesa'))) this.expenseDialog=false;
   }
-  async deleteExpense(e:Expense):Promise<void> {
-    if(!(await confirmed(this.tr('Elimina') + ': '+e.description+'?')))return;
-    await this.run(()=>api.deleteExpense(e.id),this.tr('Elimina'));
+  async deleteExpense(e: Expense): Promise<void> {
+    if (this.busy || this.loading || !this.initialized || this.section !== 'finance' ||
+        this.expenseDialog || !this.visibleExpenses.includes(e)) return;
+    const expenses = this.expenses;
+    const snapshot = JSON.stringify(e);
+    const id = e.id;
+    const year = this.financeYear;
+    const search = this.expenseSearch;
+    const category = this.expenseCategoryFilter;
+    const fund = this.expenseFundFilter;
+    const from = this.expenseFrom;
+    const to = this.expenseTo;
+    const current = () => this.initialized && !this.loading && this.section === 'finance' &&
+      !this.expenseDialog && this.expenses === expenses && this.financeYear === year &&
+      this.expenseSearch === search && this.expenseCategoryFilter === category &&
+      this.expenseFundFilter === fund && this.expenseFrom === from && this.expenseTo === to &&
+      this.visibleExpenses.includes(e) && JSON.stringify(e) === snapshot;
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Elimina') + ': ' + e.description + ' (' +
+          this.date(e.expense_date) + ', ' + this.euros(e.amount_cents) + ')?')) || !current()) return;
+      this.errorMessage = ''; this.notice = '';
+      try {
+        await api.deleteExpense(id);
+      } catch (error) {
+        try { await this.refresh(); } catch { /* preserve the original error */ }
+        this.errorMessage = this.tr(this.error(error));
+        return;
+      }
+      await this.refresh();
+      if (!this.errorMessage) this.notice = this.tr('Elimina');
+    } catch (error) {
+      this.errorMessage = this.tr(this.error(error));
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   openViewer(artwork: Artwork): void {
     // A snapshot: the list getter builds a new array on every change detection.
