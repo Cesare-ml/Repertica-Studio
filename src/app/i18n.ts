@@ -5,6 +5,9 @@
  */
 export type AppLanguage = 'it' | 'en' | 'es' | 'fr' | 'de';
 const EN: Record<string,string> = {
+  "Annullare questa vendita? L’opera tornerà disponibile e l’eventuale piano rateale sarà eliminato.": "Reverse this sale? The artwork will become available again and any installment plan will be deleted.",
+  "La vendita ha incassi registrati: elimina prima gli incassi (e i relativi allegati)": "This sale has recorded receipts: remove the receipts (and their attachments) first.",
+  "Vendita eliminata": "Sale reversed",
   "Posta": "Mail",
   "+ Nuova brochure": "+ New brochure",
   "A tutta pagina": "Full bleed",
@@ -1166,6 +1169,9 @@ const EN: Record<string,string> = {
   "Caricamento dal server…": "Loading from the server…",
 };
 const ES:Record<string,string> = {
+  "Annullare questa vendita? L’opera tornerà disponibile e l’eventuale piano rateale sarà eliminato.": "¿Anular esta venta? La obra volverá a estar disponible y se eliminará cualquier plan de cuotas.",
+  "La vendita ha incassi registrati: elimina prima gli incassi (e i relativi allegati)": "Esta venta tiene cobros registrados: elimina primero los cobros (y sus adjuntos).",
+  "Vendita eliminata": "Venta anulada",
   "Posta": "Correo",
   "+ Nuova brochure": "+ Nuevo folleto",
   "A tutta pagina": "A página completa",
@@ -2035,6 +2041,9 @@ const ES:Record<string,string> = {
   "Caricamento dal server…": "Cargando desde el servidor…",
 };
 const FR:Record<string,string> = {
+  "Annullare questa vendita? L’opera tornerà disponibile e l’eventuale piano rateale sarà eliminato.": "Annuler cette vente ? L’œuvre redeviendra disponible et tout échéancier sera supprimé.",
+  "La vendita ha incassi registrati: elimina prima gli incassi (e i relativi allegati)": "Cette vente comporte des encaissements enregistrés : supprimez d’abord les encaissements (et leurs pièces jointes).",
+  "Vendita eliminata": "Vente annulée",
   "Posta": "Courrier",
   "+ Nuova brochure": "+ Nouvelle brochure",
   "A tutta pagina": "Pleine page",
@@ -2907,6 +2916,9 @@ const FR:Record<string,string> = {
   "Caricamento dal server…": "Chargement depuis le serveur…",
 };
 const DE:Record<string,string> = {
+  "Annullare questa vendita? L’opera tornerà disponibile e l’eventuale piano rateale sarà eliminato.": "Diesen Verkauf stornieren? Das Werk wird wieder verfügbar und ein etwaiger Ratenplan wird gelöscht.",
+  "La vendita ha incassi registrati: elimina prima gli incassi (e i relativi allegati)": "Für diesen Verkauf sind Zahlungseingänge erfasst: Entfernen Sie zuerst die Zahlungseingänge (und ihre Anhänge).",
+  "Vendita eliminata": "Verkauf storniert",
   "Posta": "E-Mail",
   "+ Nuova brochure": "+ Neue Broschüre",
   "A tutta pagina": "Ganzseitig",
