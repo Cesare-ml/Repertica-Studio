@@ -802,10 +802,15 @@ export class AppComponent implements OnInit {
   async acknowledgeMetadataImport(): Promise<void> {
     if (this.busy || !this.initialized || !this.metadataImportUnknown) return;
     const section = this.section;
-    if (!(await confirmed(this.tr('Ho controllato manualmente l’archivio e non ripeterò alla cieca il pacchetto incerto.')))) return;
-    if (this.busy || !this.initialized || !this.metadataImportUnknown || this.section !== section) return;
-    this.metadataImportUnknown = false;
-    this.change.detectChanges();
+    // Keep this acknowledgement exclusive until the native dialog settles.
+    // Two pending dialogs could otherwise acknowledge two different uncertain imports.
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Ho controllato manualmente l’archivio e non ripeterò alla cieca il pacchetto incerto.')))) return;
+      if (!this.initialized || !this.metadataImportUnknown || this.section !== section) return;
+      this.metadataImportUnknown = false;
+    } finally { this.busy = false; this.change.detectChanges(); }
   }
 
   async exportLedger(kind: CsvRegisterKind): Promise<void> {
