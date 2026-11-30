@@ -168,3 +168,42 @@ test('single import requires exact acknowledgement and prevents blind retry afte
   assert.ok(html.includes('(click)="acknowledgeMetadataImport()"'));
   assert.ok(html.includes('busy || !!batchState || metadataImportUnknown'));
 });
+
+test('uncertain single import acknowledgement is exclusive until the native dialog settles', async () => {
+  const {readFileSync} = await import('node:fs');
+  const source = readFileSync(new URL('../src/app/app.component.ts', import.meta.url), 'utf8');
+  const start = source.indexOf('  async acknowledgeMetadataImport(): Promise<void> {');
+  assert.ok(start >= 0);
+  const code = source.slice(start, source.indexOf('\n  }', start)+4).replace('(): Promise<void>', '()');
+  for (const scenario of ['accept','cancel','navigation','uninitialized','dialog-error']) {
+    const dialogs=[];
+    const confirmed=()=>new Promise((resolve,reject)=>dialogs.push({resolve,reject}));
+    const handler=new Function('confirmed','return ({'+code+'})')(confirmed).acknowledgeMetadataImport;
+    const host={busy:false,initialized:true,section:'settings',metadataImportUnknown:true,tr:x=>x,change:{detectChanges(){}}};
+    const pending=handler.call(host);
+    const duplicate=handler.call(host);
+    assert.equal(dialogs.length,1,scenario+' one outstanding dialog');
+    assert.equal(host.busy,true,scenario+' blocks import while dialog is outstanding');
+    assert.equal(host.metadataImportUnknown,true,scenario+' no premature acknowledgement');
+    await duplicate;
+    if(scenario==='navigation') host.section='artworks';
+    if(scenario==='uninitialized') host.initialized=false;
+    if(scenario==='dialog-error'){
+      dialogs[0].reject(Error('dialog failed'));
+      await assert.rejects(pending,/dialog failed/);
+    } else {
+      dialogs[0].resolve(scenario!=='cancel');
+      await pending;
+    }
+    assert.equal(host.busy,false,scenario+' lock released');
+    assert.equal(host.metadataImportUnknown,scenario!=='accept',scenario+' exact acknowledgement');
+    host.section='settings';host.initialized=true;
+    // A later uncertain result needs a fresh dialog, never the older answer.
+    host.metadataImportUnknown=true;
+    const fresh=handler.call(host);
+    assert.equal(dialogs.length,2,scenario+' fresh acknowledgement');
+    dialogs[1].resolve(false);await fresh;
+    assert.equal(host.metadataImportUnknown,true,scenario+' later uncertainty retained');
+    assert.equal(host.busy,false);
+  }
+});
