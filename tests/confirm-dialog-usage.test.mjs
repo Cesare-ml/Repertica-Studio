@@ -78,29 +78,74 @@ function handler(source, start, end, signature, name, api, blankComposer) {
   return new Function('confirmed', 'api', 'blankComposer', 'return ({' + method + '}).' + name)(confirmed, api, blankComposer);
 }
 
-test('restore rechecks the inspected candidate and busy state after native confirmation', async () => {
+test('restore owns busy state and rechecks the inspected candidate after native confirmation', async () => {
   const source = readFileSync(new URL('app.component.ts', appDir), 'utf8');
-  for (const scenario of ['cancel', 'reject', 'accept', 'changed', 'busy']) {
-    let answer, reject;
+  for (const scenario of ['cancel', 'reject', 'accept', 'changed', 'busy-at-entry', 'double', 'preview-changed', 'source-changed', 'clear-preview', 'ipc-error']) {
+    let answer, reject, prompts = 0, cleared = 0;
     const calls = [];
-    globalThis.window = { confirm: () => new Promise((resolve, fail) => { answer = resolve; reject = fail; }) };
+    globalThis.window = { confirm: () => { prompts++; return new Promise((resolve, fail) => { answer = resolve; reject = fail; }); } };
     const restore = handler(source, '  async restoreSelectedBackup()', '\n  bytes(', '(): Promise<void>', 'restoreSelectedBackup',
-      { restoreBackup: async path => { calls.push(path); return { previousArchive: 'previous' }; } });
-    const ctx = { busy: false, restoreCandidate: { directory: 'backup-A' }, closeGallery() {},
+      { restoreBackup: async path => {
+        assert.equal(ctx.busy, true, scenario + ': lock during IPC');
+        calls.push(path);
+        if (scenario === 'ipc-error') throw new Error('restore failed');
+        return { previousArchive: 'previous' };
+      } });
+    const ctx = { busy: scenario === 'busy-at-entry', initialized: true, section: 'settings', settingsTab: 'backup',
+      batchState: null, metadataImportUnknown: false, metadataImport: null, metadataSource: null,
+      restoreCandidate: { directory: 'backup-A' }, closeGallery() {},
+      clearMetadataImport() { cleared++; this.metadataImport = null; this.metadataSource = null; },
       refresh: async () => {}, loadAllocationPlan: async () => {}, loadSchedule: async () => {},
       error: String, change: { detectChanges() {} } };
+    if (['preview-changed', 'source-changed', 'clear-preview'].includes(scenario)) {
+      ctx.metadataImport = { digest: 'original' };
+      ctx.metadataSource = 'original-source';
+    }
     try {
       const pending = restore.call(ctx);
-      assert.deepEqual(calls, [], scenario);
+      assert.deepEqual(calls, [], scenario + ': no write before consent');
+      assert.equal(cleared, 0, scenario + ': no clear before consent');
+      assert.equal(ctx.busy, true, scenario + ': archive lock');
+      if (scenario === 'busy-at-entry') {
+        await pending;
+        assert.equal(prompts, 0, scenario);
+        assert.equal(ctx.busy, true, scenario + ': preserve existing lock');
+        assert.deepEqual(calls, [], scenario);
+        continue;
+      }
+      assert.equal(prompts, 1, scenario);
+      assert.equal(typeof answer, 'function', scenario);
       if (scenario === 'changed') ctx.restoreCandidate = { directory: 'backup-B' };
-      if (scenario === 'busy') ctx.busy = true;
+      if (scenario === 'preview-changed') ctx.metadataImport = { digest: 'new' };
+      if (scenario === 'source-changed') ctx.metadataSource = 'new-source';
+      if (scenario === 'double') {
+        await restore.call(ctx);
+        assert.equal(prompts, 1, scenario + ': no second prompt');
+        assert.equal(ctx.busy, true, scenario + ': original lock remains');
+        assert.deepEqual(calls, [], scenario);
+      }
       if (scenario === 'reject') reject(new Error('permission denied'));
       else answer(scenario !== 'cancel');
       await pending;
-      assert.deepEqual(calls, scenario === 'accept' ? ['backup-A'] : [], scenario);
+      const invoked = ['accept', 'double', 'clear-preview', 'ipc-error'].includes(scenario);
+      assert.deepEqual(calls, invoked ? ['backup-A'] : [], scenario);
+      assert.equal(cleared, scenario === 'clear-preview' ? 1 : 0, scenario);
+      assert.equal(ctx.busy, false, scenario + ': release lock');
       if (scenario === 'changed') assert.equal(ctx.restoreCandidate.directory, 'backup-B');
-      if (scenario === 'busy') assert.equal(ctx.busy, true);
-    } finally { delete globalThis.window; }
+      if (scenario === 'preview-changed') assert.equal(ctx.metadataImport.digest, 'new');
+      if (scenario === 'source-changed') assert.equal(ctx.metadataSource, 'new-source');
+      if (scenario === 'clear-preview') {
+        assert.equal(ctx.metadataImport, null);
+        assert.equal(ctx.metadataSource, null);
+      }
+      if (scenario === 'ipc-error') {
+        assert.equal(ctx.restoreCandidate.directory, 'backup-A');
+        assert.match(ctx.errorMessage, /restore failed/);
+      } else if (invoked) {
+        assert.equal(ctx.restoreCandidate, null, scenario);
+        assert.equal(ctx.lastRestore.previousArchive, 'previous', scenario);
+      }
+    } finally { if (answer) answer(false); delete globalThis.window; }
   }
 });
 
