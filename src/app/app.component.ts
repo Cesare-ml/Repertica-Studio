@@ -1437,22 +1437,57 @@ export class AppComponent implements OnInit {
     return typeof selected === 'string' ? selected : null;
   }
   async chooseCoverPhoto(artwork: Artwork): Promise<void> {
-    if (this.busy || !this.initialized) return;
+    if (this.busy || this.loading || !this.initialized || !this.artworks.includes(artwork) ||
+        (this.artworkDialog && this.artworkDraft.id !== artwork.id)) return;
+    const section = this.section;
+    const dialog = this.artworkDialog;
+    const draft = this.artworkDraft;
+    const artworks = this.artworks;
+    const snapshot = JSON.stringify(artwork);
+    const sameView = () => this.initialized && !this.loading && this.section === section &&
+      this.artworkDialog === dialog && this.artworkDraft === draft &&
+      (!dialog || draft.id === artwork.id);
+    const current = () => sameView() && this.artworks === artworks &&
+      artworks.includes(artwork) && JSON.stringify(artwork) === snapshot;
+    this.busy = true;
     try {
+      this.change.detectChanges();
       const path = await this.pickPhoto(this.tr('Foto'));
-      if (!path) return;
-      const [item] = await this.importToLibrary([path]);
-      if (!item) return;
-      if (!(await this.run(() => api.artworkSetCoverFromMedia(artwork.id, item.id), this.tr('Immagine principale salvata')))) return;
-      this.sessionImports.delete(item.id);
+      if (!path || !current()) return;
+      if (artwork.image_path && (!(await confirmed(this.tr('Cambia copertina…') + ': ' +
+          artwork.title + '\n' + this.fileName(artwork.image_path) + ' → ' + this.fileName(path) + '?')) || !current())) return;
+      this.errorMessage = ''; this.notice = '';
+      // Existing artwork imports belong to the library, not an unsaved artwork session.
+      const result = await api.mediaImport([path]);
+      if (result.failed.length) {
+        this.errorMessage = result.failed.map(f => `${f.path}: ${f.message}`).join(' · ');
+        return;
+      }
+      const [item] = result.imported;
+      if (!item || !current()) return;
+      delete this.thumbnails[artwork.id];
+      try {
+        await api.artworkSetCoverFromMedia(artwork.id, item.id);
+      } catch (error) {
+        try { await this.refresh(); } catch { /* preserve original error */ }
+        this.errorMessage = this.error(error);
+        return;
+      }
+      await this.refresh();
+      if (this.errorMessage) return;
+      this.notice = this.tr('Immagine principale salvata');
+      if (!sameView() || !this.artworks.some(a => a.id === artwork.id)) return;
+      const refreshed = this.artworks;
+      const source = await api.mediaPreview(item.id, 1400);
+      if (!sameView() || this.artworks !== refreshed) return;
       const reload = async () => { delete this.thumbnails[artwork.id]; await this.refresh(); };
-      await reload();
-      // The picture is in the library: it can be cropped and corrected right away.
-      await this.openPhotoEditor(item.id, item.title || item.original_name, reload);
+      this.photoEditor = { mediaId: item.id, label: item.title || item.original_name, source, done: reload };
     } catch (error) {
       this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
     }
-    this.change.detectChanges();
   }
   async openGallery(artwork: Artwork): Promise<void> {
     if (this.busy) return;
