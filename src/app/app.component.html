@@ -768,10 +768,10 @@
       [previewFn]="previewLibraryEdit" (applied)="applyLibraryEdit($event)" (cancelled)="closePhotoEditor()"></rp-media-editor></div>
 </div>
 
-<div class="overlay" *ngIf="libraryPicker" role="dialog" aria-modal="true" aria-label="Libreria immagini">
+<div class="overlay" *ngIf="libraryPicker as picker" role="dialog" aria-modal="true" aria-label="Libreria immagini">
   <div class="dialog wide"><div class="dialog-top"><h2>{{ tr('Scegli dalla libreria') }}</h2>
     <button type="button" class="close" (click)="libraryPicker = null" [attr.aria-label]="tr('Chiudi')">×</button></div>
-    <rp-media-center [pickerMode]="true" [language]="language" [artworks]="[]" (picked)="onLibraryPicked($event)"></rp-media-center></div>
+    <rp-media-center [pickerMode]="true" [language]="language" [artworks]="[]" (picked)="onLibraryPicked($event, picker)"></rp-media-center></div>
 </div>
 
 <div class="overlay" *ngIf="galleryArtwork" role="dialog" aria-modal="true" aria-labelledby="gallery-title">
