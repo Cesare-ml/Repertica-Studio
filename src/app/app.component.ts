@@ -43,7 +43,7 @@ import type {
   Certificate, CertificateInput, Overview, BackupSummary, RestoreSummary,
   StudioSettings, Expense, ExpenseInput, FinanceOverview, GalleryImage,
   SaleReceipt, SaleReceiptInput, SaleReceiptMethod, SaleBalance, ReceiptYearOverview,
-  MediaAudit, MediaIssue, ReceiptAttachment, McpSetup, McpClientStatus, CodePolicy, NewArtworkInput, PhotoKind, UpdateReply, MailSyncState, CollectorImage, AllocationPlan, AllocationPart, BackupScheduleStatus, Installment,
+  MediaAudit, MediaIssue, ReceiptAttachment, McpSetup, McpClientStatus, CodePolicy, NewArtworkInput, PhotoKind, UpdateReply, MailSyncState, CollectorImage, AllocationPlan, AllocationPart, BackupScheduleStatus, BackupScheduleInput, Installment,
   EditOperation, PhotoSource, RawFile, MediaItem, PreviewData
 } from './models';
 
@@ -360,6 +360,7 @@ export class AppComponent implements OnInit {
       await this.loadSchedule();
       // The timer runs in the native side; it reports each automatic backup here.
       void listen<BackupScheduleStatus>('auto-backup-finished', event => {
+        if (!this.schedule || !this.sameScheduleConfig(this.schedule, event.payload)) return;
         this.schedule = event.payload;
         this.notice = event.payload.last_status === 'OK' ? this.tr('Backup automatico completato') : '';
         if (event.payload.last_status === 'ERROR') this.errorMessage = event.payload.last_message ?? '';
@@ -1138,32 +1139,89 @@ export class AppComponent implements OnInit {
       const s = this.schedule;
       this.scheduleDraft = { enabled: s.enabled, frequency: s.frequency, time_of_day: s.time_of_day, weekday: s.weekday,
         day_of_month: s.day_of_month, destination: s.destination, keep_last: s.keep_last };
-    } catch (error) { this.errorMessage = this.error(error); }
+    } catch (error) { this.schedule = null; this.errorMessage = this.error(error); }
+  }
+  private sameScheduleConfig(a: BackupScheduleInput, b: BackupScheduleInput): boolean {
+    return a.enabled === b.enabled && a.frequency === b.frequency && a.time_of_day === b.time_of_day &&
+      a.weekday === b.weekday && a.day_of_month === b.day_of_month &&
+      a.destination === b.destination && a.keep_last === b.keep_last;
+  }
+  private scheduleInput(): BackupScheduleInput | null {
+    const d = this.scheduleDraft;
+    if (typeof d.enabled !== 'boolean' || !['DAILY', 'WEEKLY', 'MONTHLY'].includes(d.frequency) ||
+        typeof d.time_of_day !== 'string' || !/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(d.time_of_day) ||
+        !Number.isInteger(d.weekday) || d.weekday < 0 || d.weekday > 6 ||
+        !Number.isInteger(d.day_of_month) || d.day_of_month < 1 || d.day_of_month > 28 ||
+        !Number.isInteger(d.keep_last) || d.keep_last < 0 || d.keep_last > 365 ||
+        (d.destination !== null && typeof d.destination !== 'string')) return null;
+    const destination = d.destination?.trim() || null;
+    if (d.enabled && !destination) return null;
+    return { ...d, destination };
+  }
+  get canRunScheduledBackup(): boolean {
+    const input = this.scheduleInput();
+    return !!(this.initialized && !this.busy && this.section === 'settings' && this.settingsTab === 'backup' &&
+      this.schedule && input?.destination && this.sameScheduleConfig(input, this.schedule));
   }
   async chooseScheduleDestination(): Promise<void> {
-    if (this.busy || !this.initialized) return;
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup' || !this.scheduleDraft.enabled) return;
+    const draft = this.scheduleDraft, previous = { ...draft }, context = this.csvExportContext;
+    const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'backup' &&
+      this.csvExportContext === context && this.scheduleDraft === draft && this.sameScheduleConfig(draft, previous);
+    this.busy = true;
     try {
+      this.change.detectChanges();
       const selection = await open({ directory: true, multiple: false, title: this.tr('Cartella di destinazione') });
-      if (typeof selection === 'string') this.scheduleDraft.destination = selection;
-    } catch (error) { this.errorMessage = this.error(error); }
-    this.change.detectChanges();
+      if (!current() || typeof selection !== 'string' || !selection.trim()) return;
+      draft.destination = selection;
+      this.errorMessage = '';
+    } catch (error) {
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   async saveBackupSchedule(): Promise<void> {
-    const d = this.scheduleDraft;
-    await this.run(async () => {
-      this.schedule = await api.saveBackupSchedule({ enabled: d.enabled, frequency: d.frequency, time_of_day: d.time_of_day,
-        weekday: Number(d.weekday), day_of_month: Number(d.day_of_month), destination: d.destination, keep_last: Number(d.keep_last) || 0 });
-    }, this.tr('Backup automatico salvato'));
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup') return;
+    const input = this.scheduleInput(), context = this.csvExportContext;
+    if (!input) { this.errorMessage = this.tr('Operazione non riuscita'); this.notice = ''; return; }
+    const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'backup' &&
+      this.csvExportContext === context;
+    this.busy = true; this.errorMessage = ''; this.notice = '';
+    // A lost response must not leave the previous settings ready to run.
+    this.schedule = null;
+    try {
+      this.change.detectChanges();
+      const saved = await api.saveBackupSchedule(input);
+      if (!this.sameScheduleConfig(input, saved)) throw Error(this.tr('Operazione non riuscita'));
+      this.schedule = saved;
+      if (current()) this.notice = this.tr('Backup automatico salvato');
+    } catch (error) {
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   async runBackupNow(): Promise<void> {
-    if (this.busy) return;
+    if (!this.canRunScheduledBackup || !this.schedule) return;
+    const input = this.schedule, context = this.csvExportContext;
+    const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'backup' &&
+      this.csvExportContext === context;
     this.busy = true; this.errorMessage = ''; this.notice = '';
     try {
-      this.schedule = await api.runBackupNow();
-      if (this.schedule.last_status === 'OK') this.notice = this.tr('Backup completato');
-      else this.errorMessage = this.schedule.last_message ?? this.tr('Operazione non riuscita');
+      this.change.detectChanges();
+      const result = await api.runBackupNow();
+      if (!this.sameScheduleConfig(input, result)) throw Error(this.tr('Operazione non riuscita'));
+      this.schedule = result;
+      if (current()) {
+        if (result.last_status === 'OK') this.notice = this.tr('Backup completato');
+        else this.errorMessage = result.last_message ?? this.tr('Operazione non riuscita');
+      }
     } catch (error) {
-      this.errorMessage = this.error(error);
+      this.schedule = null;
+      if (current()) this.errorMessage = this.error(error);
     } finally {
       this.busy = false;
       this.change.detectChanges();

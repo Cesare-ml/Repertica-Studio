@@ -493,16 +493,16 @@
         <div class="backup-block auto-backup">
           <h3>{{ tr('Backup automatico') }}</h3>
           <p>{{ tr('Crea copie verificate dell’archivio nel giorno e all’ora scelti mentre l’app è aperta. Se il computer era spento, la copia mancata viene eseguita alla prima occasione.') }}</p>
-          <label class="inline-check"><input type="checkbox" [(ngModel)]="scheduleDraft.enabled"> {{ tr('Attiva il backup automatico') }}</label>
+          <label class="inline-check"><input type="checkbox" [(ngModel)]="scheduleDraft.enabled" [disabled]="busy || !initialized"> {{ tr('Attiva il backup automatico') }}</label>
           <ng-container *ngIf="scheduleDraft.enabled">
             <div class="settings-grid">
-              <label class="settings-input"><span>{{ tr('Frequenza') }}</span><select [(ngModel)]="scheduleDraft.frequency">
+              <label class="settings-input"><span>{{ tr('Frequenza') }}</span><select [(ngModel)]="scheduleDraft.frequency" [disabled]="busy || !initialized">
                 <option value="DAILY">{{ tr('Ogni giorno') }}</option><option value="WEEKLY">{{ tr('Ogni settimana') }}</option><option value="MONTHLY">{{ tr('Ogni mese') }}</option></select></label>
-              <label class="settings-input" *ngIf="scheduleDraft.frequency === 'WEEKLY'"><span>{{ tr('Giorno della settimana') }}</span><select [(ngModel)]="scheduleDraft.weekday">
+              <label class="settings-input" *ngIf="scheduleDraft.frequency === 'WEEKLY'"><span>{{ tr('Giorno della settimana') }}</span><select [(ngModel)]="scheduleDraft.weekday" [disabled]="busy || !initialized">
                 <option *ngFor="let day of weekdayIndexes" [ngValue]="day">{{ weekdayLabel(day) }}</option></select></label>
-              <label class="settings-input" *ngIf="scheduleDraft.frequency === 'MONTHLY'"><span>{{ tr('Giorno del mese') }}</span><input type="number" min="1" max="28" [(ngModel)]="scheduleDraft.day_of_month"></label>
-              <label class="settings-input"><span>{{ tr('Ora') }}</span><input type="time" [(ngModel)]="scheduleDraft.time_of_day"></label>
-              <label class="settings-input"><span>{{ tr('Conserva solo le ultime copie automatiche (0 = tutte)') }}</span><input type="number" min="0" max="365" [(ngModel)]="scheduleDraft.keep_last"></label>
+              <label class="settings-input" *ngIf="scheduleDraft.frequency === 'MONTHLY'"><span>{{ tr('Giorno del mese') }}</span><input type="number" min="1" max="28" [(ngModel)]="scheduleDraft.day_of_month" [disabled]="busy || !initialized"></label>
+              <label class="settings-input"><span>{{ tr('Ora') }}</span><input type="time" [(ngModel)]="scheduleDraft.time_of_day" [disabled]="busy || !initialized"></label>
+              <label class="settings-input"><span>{{ tr('Conserva solo le ultime copie automatiche (0 = tutte)') }}</span><input type="number" min="0" max="365" [(ngModel)]="scheduleDraft.keep_last" [disabled]="busy || !initialized"></label>
             </div>
             <div class="backup-field"><strong>{{ tr('Cartella di destinazione') }}</strong><code class="path">{{ scheduleDraft.destination || tr('Nessuna cartella selezionata') }}</code></div>
             <div class="backup-actions"><button type="button" class="secondary action-glyph action-glyph--folder" (click)="chooseScheduleDestination()" [disabled]="busy || !initialized">{{ tr('Scegli cartella…') }}</button></div>
@@ -516,8 +516,8 @@
             <small *ngIf="s.enabled && s.next_run_at">{{ tr('Prossimo backup') }}: {{ dateTime(s.next_run_at) }}</small>
           </div>
           <div class="backup-actions">
-            <button type="button" class="primary action-glyph action-glyph--confirm" (click)="saveBackupSchedule()" [disabled]="busy">{{ tr('Salva backup automatico') }}</button>
-            <button type="button" class="secondary action-glyph action-glyph--shield" (click)="runBackupNow()" [disabled]="busy || !schedule?.destination">{{ tr('Esegui ora') }}</button>
+            <button type="button" class="primary action-glyph action-glyph--confirm" (click)="saveBackupSchedule()" [disabled]="busy || !initialized">{{ tr('Salva backup automatico') }}</button>
+            <button type="button" class="secondary action-glyph action-glyph--shield" (click)="runBackupNow()" [disabled]="!canRunScheduledBackup">{{ tr('Esegui ora') }}</button>
           </div>
         </div>
         <div class="backup-block">
