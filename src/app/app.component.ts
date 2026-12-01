@@ -220,6 +220,7 @@ export class AppComponent implements OnInit {
 
   thumbnails: Record<string, string> = {};
   galleryArtwork: Artwork | null = null;
+  private galleryFileOperation: object | null = null;
   galleryImages: GalleryImage[] = [];
   galleryPreviews: Record<string, string> = {};
   galleryCaption = '';
@@ -410,6 +411,7 @@ export class AppComponent implements OnInit {
     this.navigate('mail');
   }
   navigate(section: Section): void {
+    if (section !== this.section) this.galleryFileOperation = null;
     if (section !== this.section && (this.libraryPicker?.purpose === 'existing-cover' ||
         this.libraryPicker?.purpose === 'existing-gallery')) this.libraryPicker = null;
     this.section = section;
@@ -1625,6 +1627,7 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
   }
   closeGallery(): void {
+    this.galleryFileOperation = null;
     if (this.libraryPicker?.purpose === 'existing-gallery') this.libraryPicker = null;
     this.galleryArtwork = null;
     this.galleryImages = [];
@@ -1685,21 +1688,71 @@ export class AppComponent implements OnInit {
   }
   async addGalleryPhoto(): Promise<void> {
     const artwork = this.galleryArtwork;
-    if (!artwork || this.busy || this.galleryImages.length >= 20) return;
+    const artworks = this.artworks;
+    const entry = artworks.find(a => a.id === artwork?.id);
+    const images = this.galleryImages;
+    if (!this.initialized || this.loading || !artwork || !entry || this.busy || images.length >= 20) return;
+    const section = this.section;
+    const snapshot = JSON.stringify(images);
+    const artworkSnapshot = JSON.stringify(entry);
+    const caption = this.galleryCaption;
+    const kind = this.galleryKind;
+    const operation = {};
+    this.galleryFileOperation = operation;
+    const current = () => this.galleryFileOperation === operation && this.initialized && !this.loading &&
+      this.section === section && this.galleryArtwork === artwork && this.artworks === artworks &&
+      artworks.includes(entry) && JSON.stringify(entry) === artworkSnapshot &&
+      this.galleryImages === images && JSON.stringify(images) === snapshot && images.length < 20 &&
+      this.galleryCaption === caption && this.galleryKind === kind;
+    this.busy = true;
     try {
+      this.change.detectChanges();
       const path = await this.pickPhoto(this.tr('Aggiungi fotografia'));
-      if (!path || this.galleryArtwork?.id !== artwork.id) return;
-      const [item] = await this.importToLibrary([path]);
-      if (!item) return;
-      if (await this.run(() => api.artworkAddGalleryFromMedia(artwork.id, item.id, this.galleryCaption || null, this.galleryKind), this.tr('Fotografia aggiunta alla galleria'))) {
-        this.sessionImports.delete(item.id);
-        this.galleryImages = await api.listArtworkGallery(artwork.id);
-        this.galleryCaption = '';
+      if (!path || !current()) return;
+      this.errorMessage = ''; this.notice = '';
+      // Keep imports for existing artworks in the library, even when the gallery closes.
+      const result = await api.mediaImport([path]);
+      if (!current()) return;
+      if (result.failed.length) {
+        this.errorMessage = result.failed.map(f => f.path + ': ' + f.message).join(' · ');
+        return;
       }
+      const [item] = result.imported;
+      if (result.imported.length !== 1 || !item || item.state !== 'ACTIVE') return;
+      const detail = await api.mediaDetail(item.id);
+      if (!current()) return;
+      if (detail.item.id !== item.id || detail.item.state !== 'ACTIVE' ||
+          detail.item.current_revision_id !== item.current_revision_id ||
+          detail.item.image_path !== item.image_path || detail.item.original_name !== item.original_name) {
+        this.errorMessage = this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+        return;
+      }
+      try {
+        await api.artworkAddGalleryFromMedia(artwork.id, item.id, caption || null, kind);
+      } catch (error) {
+        // Read back an uncertain write; never repeat it automatically.
+        if (current()) {
+          this.errorMessage = this.error(error);
+          try {
+            const updated = await api.listArtworkGallery(artwork.id);
+            if (current()) this.galleryImages = updated;
+          } catch { /* preserve original error */ }
+        }
+        return;
+      }
+      if (!current()) return;
+      const updated = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      this.galleryImages = updated;
+      this.galleryCaption = '';
+      this.notice = this.tr('Fotografia aggiunta alla galleria');
     } catch (error) {
-      this.errorMessage = this.error(error);
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      if (this.galleryFileOperation === operation) this.galleryFileOperation = null;
+      this.busy = false;
+      this.change.detectChanges();
     }
-    this.change.detectChanges();
   }
   // Keep the archive busy while consent is pending. A closed/reopened editor,
   // changed photo list or another record must never inherit that consent.
