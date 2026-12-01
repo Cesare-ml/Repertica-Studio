@@ -9,6 +9,7 @@ mod collectors;
 mod commands;
 pub mod db;
 mod export;
+mod archive_import;
 mod finance;
 mod gallery;
 mod imaging;
@@ -26,9 +27,14 @@ mod updater;
 mod reveal;
 mod mail_watch;
 mod auction_online;
+mod identity;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if let Err(message) = identity::startup_check(cfg!(debug_assertions), identity::IDENTIFIER) {
+        eprintln!("{message}");
+        std::process::exit(1);
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_os::init())
@@ -39,6 +45,15 @@ pub fn run() {
         .manage(auction_online::AuctionSession::default())
         .setup(|app| {
             use tauri::Manager;
+            // The data folder comes from Tauri's identifier, the other scoped names from the compiled one.
+            if app.config().identifier != identity::IDENTIFIER {
+                return Err(format!("Identificatore incoerente: {} / {}", app.config().identifier, identity::IDENTIFIER).into());
+            }
+            if !identity::is_release() {
+                if let Some(window) = app.get_webview_window("main") {
+                    window.set_title(&identity::window_title())?;
+                }
+            }
             let directory = app.path().app_local_data_dir()?;
             backup::recover_interrupted_restore(&directory).map_err(std::io::Error::other)?;
             let database = db::open(directory)?;
@@ -91,6 +106,7 @@ pub fn run() {
             commands::data_directory,
             commands::save_artwork_image,
             commands::artwork_image_data,
+            commands::certificate_image_data,
             commands::save_artwork_image_from_path,
             gallery::list_artwork_gallery,
             gallery::add_artwork_gallery_image,
@@ -125,6 +141,11 @@ pub fn run() {
             receipt_attachments::remove_sale_receipt_attachment,
             receipt_attachments::export_sale_receipt_attachment,
             export::export_ledger_csv,
+            archive_import::preview_artwork_metadata,
+            archive_import::import_artwork_metadata,
+            archive_import::batches::preflight_archive_batches,
+            archive_import::batches::review_archive_batch,
+            archive_import::batches::commit_archive_batch,
             mcp::mcp_setup_info,
             mcp_client::mcp_clients_status,
             mcp_client::mcp_client_configure,
