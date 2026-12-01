@@ -728,17 +728,29 @@ export class AppComponent implements OnInit {
     return this.artworks.find(a => a.id === id)?.title || this.collectors.find(c => c.id === id)?.name || id;
   }
   async chooseBackupDestination(): Promise<void> {
-    if (this.busy || !this.initialized) return;
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup') return;
+    const previous = this.backupDestination;
+    const current = () => this.initialized && this.section === 'settings' &&
+      this.settingsTab === 'backup' && this.backupDestination === previous;
+    this.busy = true;
     try {
-      const selection = await open({ directory: true, multiple: false, title: 'Cartella in cui conservare i backup' });
-      if (typeof selection === 'string') this.backupDestination = selection;
-    } catch (error) { this.errorMessage = this.error(error); }
-    this.change.detectChanges();
+      this.change.detectChanges();
+      const selection = await open({ directory: true, multiple: false, title: this.tr('Cartella in cui conservare i backup') });
+      if (!current() || typeof selection !== 'string' || !selection.trim()) return;
+      this.backupDestination = selection;
+      this.errorMessage = '';
+    } catch (error) {
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   async makeBackup(): Promise<void> {
-    if (!this.backupDestination || this.busy) return;
+    const destination = this.backupDestination;
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup' || !destination.trim()) return;
     await this.run(async () => {
-      this.lastBackup = await api.createBackup(this.backupDestination);
+      this.lastBackup = await api.createBackup(destination);
     }, 'Backup completato e verificato. Conserva la cartella risultante in un luogo sicuro.');
   }
   private readonly batchSession = new BatchImportSession<ArtworkMetadataPreview>({
