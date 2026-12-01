@@ -1,3 +1,4 @@
+import { loadCertificatePreview } from './certificate-preview';
 import { CommonModule } from '@angular/common';
 import { ChangeDetectorRef, Component, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -7,6 +8,10 @@ import { locale as osLocale } from '@tauri-apps/plugin-os';
 import { AppLanguage, chooseLanguage, translate } from './i18n';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
+import { expenseBreakdown, expenseFundCodes, expenseTotalLabel, filterExpenses, repeatExpenseDraft } from './expense-repeat';
+import { expenseSelectionCsv } from './expense-selection-csv';
+import { readImportFile, importErrorParts, type ArtworkMetadataPreview } from './artwork-metadata-import';
+import { BatchImportSession, type BatchProgress } from './archive-batch-progress';
 import { csvRegisterOptions, type CsvRegisterKind } from './csv-registers';
 import { PaymentPlanComponent } from './payment-plan.component';
 import { StudioDownloadComponent } from './studio-download.component';
@@ -23,7 +28,7 @@ import { buildSaleIndexes, filterArtworks, filterCollectors } from './archive-fi
 import type { ArtworkOrder, CollectorFilter } from './archive-filters';
 import { PHOTO_KINDS } from './models';
 import { MenuState, SUPPORTS, TECHNIQUES, menuStateFor, valueFor } from './artwork-options';
-import { EXAMPLE_SIZES, examplePriceCents, priceFieldsFor, priceModeOf, priceOf } from './pricing';
+import { EXAMPLE_SIZES, draftPriceFor, examplePriceCents, fixedPriceCentsFromEuros, priceFieldsFor, priceModeOf, priceOf } from './pricing';
 import type { PriceMode } from './pricing';
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
 import { badgeText, notificationContent } from './mail-sync';
@@ -153,6 +158,60 @@ export class AppComponent implements OnInit {
     reference: null as string | null, notes: null as string | null
   };
   expenses: Expense[] = [];
+  expenseSearch = '';
+  expenseCategoryFilter: string | null = null;
+  expenseFundFilter: string | null | undefined = undefined;
+  expenseBreakdownOpen = false;
+  expenseFrom = '';
+  expenseTo = '';
+  get expenseDateRangeInvalid(): boolean {
+    return !!(this.expenseFrom && this.expenseTo && this.expenseFrom > this.expenseTo);
+  }
+  clearExpenseFilters(): void {
+    this.expenseSearch = '';
+    this.expenseCategoryFilter = null;
+    this.expenseFundFilter = undefined;
+    this.expenseFrom = '';
+    this.expenseTo = '';
+  }
+  get visibleExpenses(): Expense[] {
+    return filterExpenses(this.expenses, this.expenseSearch, this.expenseCategoryFilter, code => this.categoryLabel(code), this.expenseFrom, this.expenseTo, this.expenseFundFilter);
+  }
+  get visibleExpenseTotalLabel(): string | null {
+    return this.expenseDateRangeInvalid ? null : expenseTotalLabel(this.visibleExpenses, this.language);
+  }
+  get visibleExpenseBreakdown() {
+    if (this.expenseDateRangeInvalid) return null;
+    return expenseBreakdown(this.visibleExpenses, this.language, code => this.categoryLabel(code),
+      code => code === null ? this.tr('Spese senza fondo') : this.fundLabel(code));
+  }
+  async copyVisibleExpensesCsv(): Promise<void> {
+    if (this.busy || this.loading || !this.initialized || this.expenseDateRangeInvalid || !this.visibleExpenses.length) return;
+    this.busy = true; this.errorMessage = ''; this.notice = '';
+    try {
+      const csv = expenseSelectionCsv(this.visibleExpenses, code => this.categoryLabel(code), code => this.fundLabel(code));
+      if (csv === null) {
+        this.errorMessage = this.tr('CSV non disponibile: data o importo non valido');
+        return;
+      }
+      await navigator.clipboard.writeText(csv);
+      this.notice = this.tr('CSV delle spese visualizzate copiato negli appunti');
+    } catch {
+      this.errorMessage = this.tr('Impossibile copiare il CSV delle spese');
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
+  }
+  get expenseFilterFunds(): string[] {
+    return expenseFundCodes(this.expenses, this.expenseFundFilter)
+      .sort((a, b) => this.fundLabel(a).localeCompare(this.fundLabel(b), this.language) || a.localeCompare(b));
+  }
+  get expenseFilterCategories(): string[] {
+    const categories = new Set(this.expenses.map(e => e.category));
+    if (this.expenseCategoryFilter !== null) categories.add(this.expenseCategoryFilter);
+    return [...categories].sort((a, b) => this.categoryLabel(a).localeCompare(this.categoryLabel(b), this.language));
+  }
   finances: FinanceOverview | null = null;
   receiptYear: ReceiptYearOverview | null = null;
   financeYear = new Date().getFullYear();
@@ -221,13 +280,18 @@ export class AppComponent implements OnInit {
 
   thumbnails: Record<string, string> = {};
   galleryArtwork: Artwork | null = null;
+  private galleryFileOperation: object | null = null;
   galleryImages: GalleryImage[] = [];
   galleryPreviews: Record<string, string> = {};
   galleryCaption = '';
   galleryKind: PhotoKind = 'OTHER';
   readonly photoKinds = PHOTO_KINDS;
+  importPhotoKindLabel(kind: string): string {
+    return this.tr(this.photoKinds.find(item => item.code === kind)?.label ?? kind);
+  }
   editingGalleryCaptionId: string | null = null;
   editingGalleryCaption = '';
+  private editingGalleryCaptionSnapshot: string | null = null;
   artworkDialog = false;
   collectorDialog = false;
   saleDialog = false;
@@ -242,7 +306,7 @@ export class AppComponent implements OnInit {
   photoEditor: { mediaId: string; label: string; source: PreviewData; done: () => Promise<void> | void } | null = null;
   /** Pictures imported while the artwork dialog is open: unused ones are moved to the trash afterwards. */
   private readonly sessionImports = new Set<string>();
-  libraryPicker: { purpose: 'new-cover' | 'new-gallery' | 'existing-cover' | 'existing-gallery'; artworkId?: string } | null = null;
+  libraryPicker: { purpose: 'new-cover' | 'new-gallery' | 'existing-cover' | 'existing-gallery'; artworkId?: string; coverCurrent?: () => boolean; galleryCurrent?: () => boolean } | null = null;
   rawByArtwork: Record<string, RawFile> = {};
   mediaOpenId: string | null = null;
   readonly rawExtensions = ['cr2', 'cr3', 'crw', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'dng', 'orf', 'rw2', 'raf', 'pef', 'srw', '3fr',
@@ -261,6 +325,7 @@ export class AppComponent implements OnInit {
     taxes_eur: 0, shipping_eur: 0, sold_at: today(), notes: null as string | null };
   certificateDraft: CertificateInput = { artwork_id: '', collector_name: null, notes: null, language: 'it', place: null };
   certificatePreview = false;
+  private certificateRequest = 0;
   certificateImage: string | null = null;
   private readonly placeKey = 'repertica-certificate-place';
   selectedCertificate: Certificate | null = null;
@@ -411,6 +476,15 @@ export class AppComponent implements OnInit {
     this.navigate('mail');
   }
   navigate(section: Section): void {
+    if (section !== this.section) {
+      this.galleryFileOperation = null;
+      this.editingGalleryCaptionId = null;
+      this.editingGalleryCaption = '';
+      this.editingGalleryCaptionSnapshot = null;
+    }
+    if (section !== this.section && (this.libraryPicker?.purpose === 'existing-cover' ||
+        this.libraryPicker?.purpose === 'existing-gallery')) this.libraryPicker = null;
+    if (section !== 'settings') this.clearMetadataImport();
     this.section = section;
     this.mediaOpenId = null;
     this.search = '';
@@ -471,20 +545,20 @@ export class AppComponent implements OnInit {
   get mcpConfigJson(): string {
     const setup = this.mcpSetup;
     if (!setup) return '';
-    return JSON.stringify({ mcpServers: { 'repertica-studio': { command: setup.command, args: setup.args } } }, null, 2);
+    return JSON.stringify({ mcpServers: { [setup.serverName]: { command: setup.command, args: setup.args } } }, null, 2);
   }
   get mcpTomlSnippet(): string {
     const setup = this.mcpSetup;
     if (!setup) return '';
     // TOML literal strings need no escaping of backslashes.
     const literal = (value: string) => value.includes("'") ? JSON.stringify(value) : `'${value}'`;
-    return `[mcp_servers.repertica-studio]\ncommand = ${literal(setup.command)}\nargs = [${setup.args.map(literal).join(', ')}]`;
+    return `[mcp_servers.${setup.serverName}]\ncommand = ${literal(setup.command)}\nargs = [${setup.args.map(literal).join(', ')}]`;
   }
   get mcpCommands(): string {
     const setup = this.mcpSetup;
     if (!setup) return '';
     const quote = (value: string) => `"${value}"`;
-    const call = `repertica-studio -- ${quote(setup.command)} ${setup.args.map(a => a.startsWith('--') ? a : quote(a)).join(' ')}`;
+    const call = `${setup.serverName} -- ${quote(setup.command)} ${setup.args.map(a => a.startsWith('--') ? a : quote(a)).join(' ')}`;
     return `codex mcp add ${call}\nclaude mcp add ${call}`;
   }
   async copyText(text: string): Promise<void> {
@@ -595,7 +669,16 @@ export class AppComponent implements OnInit {
     }
   }
   private error(error: unknown): string {
-    return typeof error === 'string' ? error : error instanceof Error ? error.message : 'Operazione non riuscita';
+    const message = typeof error === 'string' ? error : error instanceof Error ? error.message : 'Operazione non riuscita';
+    return message === 'La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.' ? this.tr(message) : message;
+  }
+  private async refreshAfterStaleEdit(): Promise<void> {
+    const message = this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+    if (this.errorMessage !== message || this.busy) return;
+    // Refresh the list only: keep the unsaved draft and its original revision.
+    await this.refresh();
+    this.errorMessage = message;
+    this.change.detectChanges();
   }
   private async run(action: () => Promise<unknown>, success: string): Promise<boolean> {
     if (this.busy) return false;
@@ -635,7 +718,9 @@ export class AppComponent implements OnInit {
       not_regular: 'File non regolare o collegamento simbolico',
       invalid_size: 'Dimensione file non valida',
       invalid_header: 'Formato o intestazione non valida',
-      invalid_snapshot: 'Snapshot del certificato non valido'
+      invalid_snapshot: 'Snapshot del certificato non valido',
+      invalid_metadata: 'Metadati dell’allegato RAW non validi',
+      hash_mismatch: 'Integrità RAW compromessa (SHA-256 differente)'
     };
     return this.tr(labels[problem]);
   }
@@ -656,6 +741,225 @@ export class AppComponent implements OnInit {
       this.lastBackup = await api.createBackup(this.backupDestination);
     }, 'Backup completato e verificato. Conserva la cartella risultante in un luogo sicuro.');
   }
+  private readonly batchSession = new BatchImportSession<ArtworkMetadataPreview>({
+    preflight: api.preflightArchiveBatches,
+    review: api.reviewArchiveBatch,
+    commit: api.commitArchiveBatch
+  });
+  batchState: BatchProgress | null = null;
+  batchPreview: ArtworkMetadataPreview | null = null;
+  batchError = '';
+
+  private syncBatch(): void {
+    this.batchState = this.batchSession.state;
+    this.batchPreview = this.batchSession.preview;
+  }
+  private async batchAction(action: () => Promise<void>): Promise<void> {
+    if (this.busy || !this.initialized) return;
+    this.busy = true;
+    this.batchError = '';
+    try { await action(); }
+    catch { this.batchError = this.tr('Verifica del pacchetto non riuscita. Controlla la cartella e l’archivio.'); }
+    finally {
+      this.syncBatch();
+      this.busy = false;
+      this.change.detectChanges();
+    }
+  }
+  async chooseBatchFolder(): Promise<void> {
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown || this.batchSession.busy || this.batchSession.state) return;
+    const previous = this.metadataImport, previousSource = this.metadataSource;
+    const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'export' &&
+      !this.batchState && !this.metadataImportUnknown && this.metadataImport === previous && this.metadataSource === previousSource;
+    await this.batchAction(async () => {
+      this.change.detectChanges();
+      // Read through a function: start() may change the state after the initial guard.
+      const readSessionState = () => this.batchSession.state;
+      const directory = await open({directory:true, multiple:false, title:this.tr('Scegli cartella di migrazione')});
+      if (typeof directory !== 'string' || !directory || !current() || this.batchSession.busy || readSessionState()) return;
+      await this.batchSession.start(directory);
+      // Preflight is read-only. Discard only this untouched new session if its view became stale.
+      if (!current()) {
+        const started = readSessionState();
+        if (started?.phase === 'review' && started.next === 0 && started.imported === 0) {
+          this.batchSession.stop();
+          this.batchSession.reset();
+        }
+        return;
+      }
+      this.clearMetadataImport();
+    });
+  }
+  async reviewNextBatch(): Promise<void> {
+    if (this.batchState?.phase !== 'review') return;
+    await this.batchAction(() => this.batchSession.reviewNext());
+  }
+  async confirmReviewedBatch(): Promise<void> {
+    const state = this.batchState, preview = this.batchPreview;
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.metadataImportUnknown || !state || state.phase !== 'confirm' || !preview) return;
+    const manifest = state.manifest, index = state.next, imported = state.imported, total = state.packages.length;
+    const digest = preview.digest, count = preview.artworks.length;
+    // The displayed consent must refer to the current native-session candidate.
+    const matchesReview = () => {
+      const active = this.batchSession.state, candidate = this.batchSession.preview;
+      return this.initialized && this.section === 'settings' && this.settingsTab === 'export' && !this.metadataImportUnknown &&
+        !this.batchSession.busy && this.batchState === state && this.batchPreview === preview &&
+        state.phase === 'confirm' && state.manifest === manifest && state.next === index && state.imported === imported &&
+        state.packages.length === total && state.packages[index]?.sha256 === digest && state.packages[index]?.artworks === count &&
+        preview.digest === digest && preview.artworks.length === count &&
+        active?.phase === 'confirm' && active.manifest === manifest && active.next === index && active.imported === imported &&
+        active.packages.length === total && active.packages[index]?.sha256 === digest && active.packages[index]?.artworks === count &&
+        candidate?.digest === digest && candidate.artworks.length === count;
+    };
+    if (!matchesReview()) return;
+    // Own the archive lock across native consent, commit and readback.
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Importare solo il pacchetto in anteprima? I pacchetti già importati non saranno annullati.'))) || !matchesReview()) return;
+      this.batchError = '';
+      await this.batchSession.commitReviewed();
+      // Refresh even after a lost IPC response: the database may have changed.
+      this.syncBatch();
+      await this.refresh();
+    } catch {
+      this.batchError = this.tr('Verifica del pacchetto non riuscita. Controlla la cartella e l’archivio.');
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
+  }
+  stopBatchImport(): void {
+    if (this.busy || !['review','confirm'].includes(this.batchState?.phase ?? '')) return;
+    this.batchSession.stop();
+    this.batchError = '';
+    this.syncBatch();
+  }
+  async resetBatchImport(): Promise<void> {
+    const state = this.batchState;
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.metadataImportUnknown || !state) return;
+    const phase = state.phase, manifest = state.manifest, index = state.next, imported = state.imported, total = state.packages.length;
+    if (!['complete','stopped','unknown'].includes(phase)) return;
+    const matchesSession = () => {
+      const active = this.batchSession.state;
+      return this.initialized && this.section === 'settings' && this.settingsTab === 'export' && !this.metadataImportUnknown &&
+        !this.batchSession.busy && this.batchState === state && state.phase === phase && state.manifest === manifest &&
+        state.next === index && state.imported === imported && state.packages.length === total &&
+        active?.phase === phase && active.manifest === manifest && active.next === index &&
+        active.imported === imported && active.packages.length === total;
+    };
+    if (!matchesSession()) return;
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (phase === 'unknown' && !(await confirmed(this.tr('Ho controllato manualmente l’archivio e non ripeterò alla cieca il pacchetto incerto.')))) return;
+      if (!matchesSession()) return;
+      this.batchSession.reset(phase === 'unknown');
+      this.batchError = '';
+      this.syncBatch();
+    } catch {
+      this.batchError = this.tr('Verifica del pacchetto non riuscita. Controlla la cartella e l’archivio.');
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
+  }
+
+  metadataImport: ArtworkMetadataPreview | null = null;
+  private metadataSource: string | null = null;
+  metadataImportError = '';
+  metadataImported: number | null = null;
+  metadataImportUnknown = false;
+
+  clearMetadataImport(): void {
+    this.metadataImport = null;
+    this.metadataSource = null;
+    this.metadataImportError = '';
+    this.metadataImported = null;
+  }
+  private showMetadataImportError(error: unknown): void {
+    const {key, row} = importErrorParts(error);
+    const labels: Record<string,string> = {
+      size: 'Il file supera 16 MiB.',
+      format: 'Formato JSON di importazione non valido.',
+      count: 'Il file deve contenere da 1 a 1000 opere.',
+      invalid_row: 'Dati opera non validi. Riga:',
+      duplicate: 'Codice opera già presente. Riga:',
+      changed: 'Il contenuto è cambiato. Ripeti l’anteprima.',
+      relations: 'Relazioni o dati commerciali non validi o non supportati.',
+      collector_conflict: 'Collezionista già presente o ambiguo: nessuna fusione automatica.',
+      database: 'Importazione non riuscita. Verifica l’archivio e ripeti l’anteprima.'
+    };
+    this.metadataImportError = this.tr(labels[key]) + (row ? ' ' + row : '');
+  }
+  async chooseMetadataImport(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown) return;
+    const previous = this.metadataImport, previousSource = this.metadataSource;
+    const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'export' &&
+      !this.batchState && !this.metadataImportUnknown && this.metadataImport === previous && this.metadataSource === previousSource;
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      const source = await readImportFile(file);
+      if (!current()) return;
+      const preview = await api.previewArtworkMetadata(source);
+      if (!current()) return;
+      this.clearMetadataImport();
+      this.metadataSource = source;
+      this.metadataImport = preview;
+    } catch (error) {
+      // Do not leave an older file ready to confirm after an explicit replacement failed.
+      if (current()) {
+        this.clearMetadataImport();
+        this.showMetadataImportError(error);
+      }
+    } finally { this.busy = false; this.change.detectChanges(); }
+  }
+  async confirmMetadataImport(): Promise<void> {
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown || !this.metadataImport || this.metadataSource === null) return;
+    const source = this.metadataSource, preview = this.metadataImport;
+    const digest = preview.digest, expectedCount = preview.artworks.length;
+    // Keep consent, the single native commit and its readback exclusive.
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Importare tutti i record in anteprima? Nessun record esistente sarà sostituito.')))) return;
+      if (!this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown || this.metadataSource !== source || this.metadataImport !== preview || preview.digest !== digest || preview.artworks.length !== expectedCount) return;
+      this.clearMetadataImport();
+      // A rejected IPC or inconsistent acknowledgement can hide a committed write.
+      try {
+        const count = await api.importArtworkMetadata(source, digest);
+        if (count === expectedCount && Number.isSafeInteger(count) && count > 0) {
+          this.metadataImported = count;
+        } else {
+          this.metadataImportUnknown = true;
+        }
+      } catch {
+        this.metadataImportUnknown = true;
+      }
+      // Refresh even on an uncertain reply, without losing an acknowledged success.
+      try { await this.refresh(); }
+      catch (error) { this.errorMessage = this.error(error); }
+    } finally { this.busy = false; this.change.detectChanges(); }
+  }
+
+  async acknowledgeMetadataImport(): Promise<void> {
+    if (this.busy || !this.initialized || !this.metadataImportUnknown) return;
+    const section = this.section;
+    // Keep this acknowledgement exclusive until the native dialog settles.
+    // Two pending dialogs could otherwise acknowledge two different uncertain imports.
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Ho controllato manualmente l’archivio e non ripeterò alla cieca il pacchetto incerto.')))) return;
+      if (!this.initialized || !this.metadataImportUnknown || this.section !== section) return;
+      this.metadataImportUnknown = false;
+    } finally { this.busy = false; this.change.detectChanges(); }
+  }
+
   async exportLedger(kind: CsvRegisterKind): Promise<void> {
     if (this.busy || !this.initialized) return;
     const option = csvRegisterOptions[kind];
@@ -694,13 +998,17 @@ export class AppComponent implements OnInit {
     }
   }
   async restoreSelectedBackup(): Promise<void> {
-    if (this.busy || !this.restoreCandidate) return;
-    const candidate = this.restoreCandidate;
-    if (!(await confirmed('RIPRISTINO ARCHIVIO\n\nL’archivio locale attuale verrà sostituito con quello del backup. Una copia completa dell’archivio precedente verrà conservata accanto alla cartella dati.\n\nContinuare?'))) return;
-    // The native dialog is asynchronous: the inspected backup or operation may have changed.
-    if (this.busy || this.restoreCandidate !== candidate) return;
-    this.busy = true; this.errorMessage = ''; this.notice = '';
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.batchState || !this.restoreCandidate || this.metadataImportUnknown) return;
+    const candidate = this.restoreCandidate, preview = this.metadataImport, source = this.metadataSource;
+    const tab = this.settingsTab;
+    this.busy = true;
     try {
+      this.change.detectChanges();
+      if (!(await confirmed('RIPRISTINO ARCHIVIO\n\nL’archivio locale attuale verrà sostituito con quello del backup. Una copia completa dell’archivio precedente verrà conservata accanto alla cartella dati.\n\nContinuare?'))) return;
+      // Hold the lock across consent and restore; reject a changed view or import state.
+      if (!this.initialized || this.section !== 'settings' || this.settingsTab !== tab || this.batchState || this.metadataImportUnknown || this.restoreCandidate !== candidate || this.metadataImport !== preview || this.metadataSource !== source) return;
+      if (preview != null || source != null) this.clearMetadataImport();
+      this.errorMessage = ''; this.notice = '';
       this.lastRestore = await api.restoreBackup(candidate.directory);
       this.thumbnails = {};
       this.closeGallery();
@@ -872,6 +1180,15 @@ export class AppComponent implements OnInit {
       fund:this.allocationPlan.parts.find(p=>p.pays_expenses)?.id ?? null,supplier:null,purchase_url:null,notes:null};
     this.expenseDialog=true;
   }
+  get expenseCategoryOptions(): {code:string;label:string}[] {
+    const code = this.expenseDraft.category;
+    return this.expenseCategories.some(c => c.code === code)
+      ? this.expenseCategories : [...this.expenseCategories, { code, label: code }];
+  }
+  repeatExpense(e: Expense): void {
+    this.expenseDraft = repeatExpenseDraft(e, today(), this.allocationPlan.parts);
+    this.expenseDialog = true;
+  }
   editExpense(e: Expense): void {
     this.expenseDraft={id:e.id,expense_date:e.expense_date,category:e.category,description:e.description,
       amount_eur:e.amount_cents/100,fund:e.fund,supplier:e.supplier,purchase_url:e.purchase_url,notes:e.notes};
@@ -888,9 +1205,44 @@ export class AppComponent implements OnInit {
     };
     if (await this.run(()=>api.saveExpense(input),this.tr('Salva spesa'))) this.expenseDialog=false;
   }
-  async deleteExpense(e:Expense):Promise<void> {
-    if(!(await confirmed(this.tr('Elimina') + ': '+e.description+'?')))return;
-    await this.run(()=>api.deleteExpense(e.id),this.tr('Elimina'));
+  async deleteExpense(e: Expense): Promise<void> {
+    if (this.busy || this.loading || !this.initialized || this.section !== 'finance' ||
+        this.expenseDialog || !this.visibleExpenses.includes(e)) return;
+    const expenses = this.expenses;
+    const snapshot = JSON.stringify(e);
+    const id = e.id;
+    const year = this.financeYear;
+    const search = this.expenseSearch;
+    const category = this.expenseCategoryFilter;
+    const fund = this.expenseFundFilter;
+    const from = this.expenseFrom;
+    const to = this.expenseTo;
+    const current = () => this.initialized && !this.loading && this.section === 'finance' &&
+      !this.expenseDialog && this.expenses === expenses && this.financeYear === year &&
+      this.expenseSearch === search && this.expenseCategoryFilter === category &&
+      this.expenseFundFilter === fund && this.expenseFrom === from && this.expenseTo === to &&
+      this.visibleExpenses.includes(e) && JSON.stringify(e) === snapshot;
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Elimina') + ': ' + e.description + ' (' +
+          this.date(e.expense_date) + ', ' + this.euros(e.amount_cents) + ')?')) || !current()) return;
+      this.errorMessage = ''; this.notice = '';
+      try {
+        await api.deleteExpense(id);
+      } catch (error) {
+        try { await this.refresh(); } catch { /* preserve the original error */ }
+        this.errorMessage = this.tr(this.error(error));
+        return;
+      }
+      await this.refresh();
+      if (!this.errorMessage) this.notice = this.tr('Elimina');
+    } catch (error) {
+      this.errorMessage = this.tr(this.error(error));
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   openViewer(artwork: Artwork): void {
     // A snapshot: the list getter builds a new array on every change detection.
@@ -906,13 +1258,11 @@ export class AppComponent implements OnInit {
   /** Price of the artwork in the form, recalculated as the measures, coefficient or fixed price change. */
   get draftPrice() {
     const d = this.artworkDraft;
-    const fixed = this.priceMode === 'fixed' ? d.fixed_price_cents : null;
-    const own = this.priceMode === 'coefficient' ? d.artist_coefficient_override : null;
-    return priceOf(d.width_cm, d.height_cm, this.priceRules, own, fixed);
+    return draftPriceFor(this.priceMode, d.width_cm, d.height_cm, this.priceRules, d.artist_coefficient_override, d.fixed_price_cents);
   }
   get fixedPriceEur(): number | null { return this.artworkDraft.fixed_price_cents === null ? null : this.artworkDraft.fixed_price_cents / 100; }
   setFixedPriceEur(value: number | null): void {
-    this.artworkDraft.fixed_price_cents = value === null || value === undefined || !Number.isFinite(value) ? null : Math.round(value * 100);
+    this.artworkDraft.fixed_price_cents = fixedPriceCentsFromEuros(value);
   }
   setPriceMode(mode: PriceMode): void {
     const d = this.artworkDraft;
@@ -1066,11 +1416,138 @@ export class AppComponent implements OnInit {
     });
   }
   openLibraryPicker(purpose: 'new-cover' | 'new-gallery' | 'existing-cover' | 'existing-gallery', artworkId?: string): void {
+    if (this.busy) return;
+    if (purpose === 'existing-cover') {
+      const artwork = this.artworks.find(a => a.id === artworkId);
+      if (!this.initialized || this.loading || !this.artworkDialog ||
+          !artwork || this.artworkDraft.id !== artworkId) return;
+      const section = this.section;
+      const draft = this.artworkDraft;
+      const artworks = this.artworks;
+      const snapshot = JSON.stringify(artwork);
+      const coverCurrent = () => this.initialized && !this.loading && this.artworkDialog &&
+        this.section === section && this.artworkDraft === draft && draft.id === artworkId &&
+        this.artworks === artworks && artworks.includes(artwork) && JSON.stringify(artwork) === snapshot;
+      this.libraryPicker = { purpose, artworkId, coverCurrent };
+      return;
+    }
+    if (purpose === 'existing-gallery') {
+      const artwork = this.galleryArtwork;
+      const artworks = this.artworks;
+      const entry = artworks.find(a => a.id === artworkId);
+      if (!this.initialized || this.loading || !artwork || artwork.id !== artworkId ||
+          !entry || this.galleryImages.length >= 20) return;
+      const section = this.section;
+      const images = this.galleryImages;
+      const snapshot = JSON.stringify(images);
+      const artworkSnapshot = JSON.stringify(entry);
+      const caption = this.galleryCaption;
+      const kind = this.galleryKind;
+      const galleryCurrent = () => this.initialized && !this.loading && this.section === section &&
+        this.galleryArtwork === artwork && artwork.id === artworkId &&
+        this.artworks === artworks && artworks.includes(entry) && JSON.stringify(entry) === artworkSnapshot &&
+        this.galleryImages === images && JSON.stringify(images) === snapshot && images.length < 20 &&
+        this.galleryCaption === caption && this.galleryKind === kind;
+      this.libraryPicker = { purpose, artworkId, galleryCurrent };
+      return;
+    }
     this.libraryPicker = { purpose, artworkId };
   }
-  async onLibraryPicked(item: MediaItem): Promise<void> {
-    const picker = this.libraryPicker;
-    if (!picker) return;
+  async onLibraryPicked(item: MediaItem, picker = this.libraryPicker): Promise<void> {
+    if (!picker || picker !== this.libraryPicker || this.busy) return;
+    if (picker.purpose === 'existing-cover') {
+      const current = () => this.libraryPicker === picker && picker.coverCurrent?.() === true;
+      if (!current()) { this.libraryPicker = null; this.change.detectChanges(); return; }
+      const artwork = this.artworks.find(a => a.id === picker.artworkId);
+      if (!artwork || item.state !== 'ACTIVE') return;
+      const mediaId = item.id;
+      const revision = item.current_revision_id;
+      const imagePath = item.image_path;
+      const name = item.original_name;
+      this.busy = true;
+      try {
+        this.change.detectChanges();
+        if (artwork.image_path && (!(await confirmed(this.tr('Cambia copertina…') + ': ' +
+            artwork.title + '\n' + this.fileName(artwork.image_path) + ' → ' + name + '?')) || !current())) return;
+        this.errorMessage = ''; this.notice = '';
+        const detail = await api.mediaDetail(mediaId);
+        if (!current()) return;
+        if (detail.item.id !== mediaId || detail.item.state !== 'ACTIVE' ||
+            detail.item.current_revision_id !== revision || detail.item.image_path !== imagePath ||
+            detail.item.original_name !== name) {
+          this.errorMessage = this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+          return;
+        }
+        delete this.thumbnails[artwork.id];
+        try {
+          await api.artworkSetCoverFromMedia(artwork.id, mediaId);
+        } catch (error) {
+          try { await this.refresh(); } catch { /* preserve original error */ }
+          this.errorMessage = this.error(error);
+          return;
+        }
+        await this.refresh();
+        if (!this.errorMessage) this.notice = this.tr('Copertina aggiornata');
+      } catch (error) {
+        this.errorMessage = this.error(error);
+      } finally {
+        if (this.libraryPicker === picker) this.libraryPicker = null;
+        this.busy = false;
+        this.change.detectChanges();
+      }
+      return;
+    }
+    if (picker.purpose === 'existing-gallery') {
+      const current = () => this.libraryPicker === picker && picker.galleryCurrent?.() === true;
+      if (!current()) { this.libraryPicker = null; this.change.detectChanges(); return; }
+      const artworkId = picker.artworkId;
+      if (!artworkId || item.state !== 'ACTIVE') return;
+      const mediaId = item.id;
+      const revision = item.current_revision_id;
+      const path = item.image_path;
+      const name = item.original_name;
+      const caption = this.galleryCaption || null;
+      const kind = this.galleryKind;
+      this.busy = true;
+      try {
+        this.errorMessage = ''; this.notice = '';
+        this.change.detectChanges();
+        const detail = await api.mediaDetail(mediaId);
+        if (!current()) return;
+        if (detail.item.id !== mediaId || detail.item.state !== 'ACTIVE' ||
+            detail.item.current_revision_id !== revision || detail.item.image_path !== path ||
+            detail.item.original_name !== name) {
+          this.errorMessage = this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+          return;
+        }
+        try {
+          await api.artworkAddGalleryFromMedia(artworkId, mediaId, caption, kind);
+        } catch (error) {
+          // A write may have succeeded before an error was delivered. Read back, never retry it.
+          if (current()) {
+            try {
+              const images = await api.listArtworkGallery(artworkId);
+              if (current()) this.galleryImages = images;
+            } catch { /* preserve original error */ }
+          }
+          this.errorMessage = this.error(error);
+          return;
+        }
+        if (!current()) return;
+        const images = await api.listArtworkGallery(artworkId);
+        if (!current()) return;
+        this.galleryImages = images;
+        this.galleryCaption = '';
+        this.notice = this.tr('Fotografia aggiunta alla galleria');
+      } catch (error) {
+        this.errorMessage = this.error(error);
+      } finally {
+        if (this.libraryPicker === picker) this.libraryPicker = null;
+        this.busy = false;
+        this.change.detectChanges();
+      }
+      return;
+    }
     this.libraryPicker = null;
     const label = item.title || item.original_name;
     try {
@@ -1079,16 +1556,6 @@ export class AppComponent implements OnInit {
       } else if (picker.purpose === 'new-gallery') {
         if (this.newGallery.length < 20 && !this.newGallery.some(g => g.mediaId === item.id)) {
           this.newGallery = [...this.newGallery, await this.toPending(item.id, label, false)];
-        }
-      } else if (picker.artworkId) {
-        const artworkId = picker.artworkId;
-        if (picker.purpose === 'existing-cover') {
-          if (await this.run(() => api.artworkSetCoverFromMedia(artworkId, item.id), this.tr('Copertina aggiornata'))) {
-            delete this.thumbnails[artworkId]; await this.refresh();
-          }
-        } else if (await this.run(() => api.artworkAddGalleryFromMedia(artworkId, item.id, this.galleryCaption || null, this.galleryKind), this.tr('Fotografia aggiunta alla galleria'))) {
-          this.galleryImages = await api.listArtworkGallery(artworkId);
-          this.galleryCaption = '';
         }
       }
     } catch (error) { this.errorMessage = this.error(error); }
@@ -1136,17 +1603,58 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
   }
   async attachRaw(artworkId: string): Promise<void> {
-    if (this.busy) return;
-    try {
-      const selected = await open({ directory: false, multiple: false, title: this.tr('Scegli file RAW…'),
-        filters: [{ name: 'RAW', extensions: this.rawExtensions }] });
-      if (typeof selected !== 'string') return;
-      await this.run(() => api.attachArtworkRaw(artworkId, selected), this.tr('File RAW allegato'));
-    } catch (error) { this.errorMessage = this.error(error); }
+    await this.changeRaw(artworkId, false);
   }
   async removeRaw(artworkId: string): Promise<void> {
-    if (!(await confirmed(this.tr('Rimuovere il file RAW allegato? Il file dell’archivio verrà eliminato.')))) return;
-    await this.run(() => api.removeArtworkRaw(artworkId), this.tr('File RAW rimosso'));
+    await this.changeRaw(artworkId, true);
+  }
+  private async changeRaw(artworkId: string, removing: boolean): Promise<void> {
+    if (this.busy || this.loading || !this.initialized || !this.artworkDialog ||
+        this.artworkDraft.id !== artworkId || !this.editingArtwork) return;
+    const draft = this.artworkDraft;
+    const artworks = this.artworks;
+    const artwork = this.editingArtwork;
+    const rawIndex = this.rawByArtwork;
+    const raw = rawIndex[artworkId];
+    if (removing && !raw) return;
+    const snapshot = JSON.stringify(raw);
+    const section = this.section;
+    const current = () => this.initialized && !this.loading && this.artworkDialog &&
+      this.section === section && this.artworkDraft === draft && draft.id === artworkId &&
+      this.artworks === artworks && this.editingArtwork === artwork &&
+      this.rawByArtwork === rawIndex && JSON.stringify(rawIndex[artworkId]) === snapshot;
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      let selected: string | null = null;
+      if (removing) {
+        if (!(await confirmed(this.tr('Rimuovere il file RAW allegato? Il file dell’archivio verrà eliminato.') +
+            '\n\n' + raw.original_name)) || !current()) return;
+      } else {
+        const path = await open({ directory: false, multiple: false, title: this.tr('Scegli file RAW…'),
+          filters: [{ name: 'RAW', extensions: this.rawExtensions }] });
+        if (typeof path !== 'string' || !path || !current()) return;
+        selected = path;
+        if (raw && (!(await confirmed(this.tr('Sostituisci file RAW…') + ': ' +
+            raw.original_name + ' → ' + this.fileName(path) + '?')) || !current())) return;
+      }
+      this.errorMessage = ''; this.notice = '';
+      try {
+        if (removing) await api.removeArtworkRaw(artworkId);
+        else if (selected !== null) await api.attachArtworkRaw(artworkId, selected);
+      } catch (error) {
+        try { await this.refresh(); } catch { /* preserve the original error */ }
+        this.errorMessage = this.error(error);
+        return;
+      }
+      await this.refresh();
+      if (!this.errorMessage) this.notice = this.tr(removing ? 'File RAW rimosso' : 'File RAW allegato');
+    } catch (error) {
+      this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   async exportRaw(artworkId: string): Promise<void> {
     const raw = this.rawByArtwork[artworkId];
@@ -1188,7 +1696,7 @@ export class AppComponent implements OnInit {
   }
   editArtwork(a: Artwork): void {
     this.artworkDraft = {
-      id: a.id, code: a.code, title: a.title, year: a.year, technique: a.technique,
+      id: a.id, expected_updated_at: a.updated_at, code: a.code, title: a.title, year: a.year, technique: a.technique,
       support: a.support, width_cm: a.width_cm, height_cm: a.height_cm,
       depth_cm: a.depth_cm, description: a.description, location: a.location, status: a.status,
       signed: a.signed, final_varnish: a.final_varnish, framed: a.framed,
@@ -1204,6 +1712,7 @@ export class AppComponent implements OnInit {
     this.artworkDraft = { ...this.artworkDraft, ...priced };
     if (this.artworkDraft.id) {
       if (await this.run(() => api.saveArtwork(this.artworkDraft), this.tr('Opera salvata'))) this.artworkDialog = false;
+      else await this.refreshAfterStaleEdit();
       return;
     }
     let sale: NewArtworkInput['sale'] = null;
@@ -1290,15 +1799,54 @@ export class AppComponent implements OnInit {
   }
 
   /** One confirmation for the whole selection, then the records are deleted one after the other. */
-  private async deleteMany(steps: (() => Promise<void>)[], success: string): Promise<boolean> {
-    return this.run(async () => {
-      let done = 0;
-      try { for (const step of steps) { await step(); done++; } }
-      catch (error) {
-        await this.refresh();
-        throw new Error(`${done}/${steps.length} ${this.tr('eliminati')}: ${this.error(error)}`);
+  private async confirmCertificateDeletion(
+    items: Certificate[], isCurrent: () => boolean, ask: () => Promise<boolean>, success: string
+  ): Promise<void> {
+    if (this.busy || this.loading || !this.initialized || this.section !== 'certificates' ||
+        !items.length || !isCurrent() || !items.every(c => this.certificates.includes(c))) return;
+    const certificates = this.certificates;
+    const selected = this.selectedCertificate;
+    const preview = this.certificatePreview;
+    const snapshot = JSON.stringify(items);
+    const targets = items.map(c => ({ id: c.id }));
+    const current = () => this.initialized && !this.loading && this.section === 'certificates' &&
+      this.certificates === certificates && this.selectedCertificate === selected &&
+      this.certificatePreview === preview && isCurrent() &&
+      items.every(c => certificates.includes(c)) && JSON.stringify(items) === snapshot;
+    const deleted = new Set<string>();
+    let attempted = false;
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await ask()) || !current()) return;
+      this.errorMessage = ''; this.notice = '';
+      for (const c of targets) {
+        attempted = true;
+        await api.deleteCertificate(c.id);
+        deleted.add(c.id);
       }
-    }, success);
+      await this.refresh();
+      this.notice = this.tr(success);
+    } catch (error) {
+      if (attempted) {
+        try { await this.refresh(); } catch { /* preserve the original error */ }
+      }
+      const detail = this.tr(this.error(error));
+      this.errorMessage = targets.length > 1 && attempted
+        ? `${deleted.size}/${targets.length} ${this.tr('eliminati')}: ${detail}`
+        : detail;
+    } finally {
+      for (const id of deleted) {
+        this.selectedCertificateIds.delete(id);
+        if (this.selectedCertificate?.id === id) {
+          this.selectedCertificate = null;
+          this.selectedSnapshot = null;
+          this.certificatePreview = false;
+        }
+      }
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   async deleteSelectedArtworks(): Promise<void> {
     const items = this.pickedArtworks;
@@ -1323,19 +1871,22 @@ export class AppComponent implements OnInit {
 
   async deleteSelectedCertificates(): Promise<void> {
     const items = this.pickedCertificates;
-    if (!items.length) return;
+    const current = () => {
+      const picked = this.pickedCertificates;
+      return picked.length === items.length && items.every((c, i) => picked[i] === c);
+    };
     const none: DeletionImpact = { certificates: [], sales: [], receipts: 0, attachments: 0 };
-    if (!(await confirmed(bulkDeletionMessage('certificates', items.map(c => `${c.serial} (${c.artwork_title})`), none, this.formatters())))) return;
-    if (await this.deleteMany(items.map(c => () => api.deleteCertificate(c.id)), 'Certificati eliminati')) {
-      items.forEach(c => { this.selectedCertificateIds.delete(c.id); if (this.selectedCertificate?.id === c.id) this.selectedCertificate = null; });
-    }
+    await this.confirmCertificateDeletion(items, current,
+      async () => await confirmed(bulkDeletionMessage('certificates', items.map(c => `${c.serial} (${c.artwork_title})`), none, this.formatters())),
+      'Certificati eliminati');
   }
   private formatters() {
     return { t: (key: string) => this.tr(key), money: (cents: number) => this.euros(cents), date: (value: string) => this.date(value) };
   }
   async deleteCertificate(c: Certificate): Promise<void> {
-    if (!(await confirmed(`${this.tr('Eliminare il certificato')} ${c.serial} (${c.artwork_title})?\n\n${this.tr('L’opera e la sua vendita non vengono modificate. Questa operazione non è reversibile.')}`))) return;
-    if (await this.run(() => api.deleteCertificate(c.id), 'Certificato eliminato') && this.selectedCertificate?.id === c.id) this.selectedCertificate = null;
+    await this.confirmCertificateDeletion([c], () => this.certificates.includes(c),
+      async () => await confirmed(`${this.tr('Eliminare il certificato')} ${c.serial} (${c.artwork_title})?\n\n${this.tr('L’opera e la sua vendita non vengono modificate. Questa operazione non è reversibile.')}`),
+      'Certificato eliminato');
   }
   private async pickPhoto(title: string): Promise<string | null> {
     const selected = await open({
@@ -1345,22 +1896,57 @@ export class AppComponent implements OnInit {
     return typeof selected === 'string' ? selected : null;
   }
   async chooseCoverPhoto(artwork: Artwork): Promise<void> {
-    if (this.busy || !this.initialized) return;
+    if (this.busy || this.loading || !this.initialized || !this.artworks.includes(artwork) ||
+        (this.artworkDialog && this.artworkDraft.id !== artwork.id)) return;
+    const section = this.section;
+    const dialog = this.artworkDialog;
+    const draft = this.artworkDraft;
+    const artworks = this.artworks;
+    const snapshot = JSON.stringify(artwork);
+    const sameView = () => this.initialized && !this.loading && this.section === section &&
+      this.artworkDialog === dialog && this.artworkDraft === draft &&
+      (!dialog || draft.id === artwork.id);
+    const current = () => sameView() && this.artworks === artworks &&
+      artworks.includes(artwork) && JSON.stringify(artwork) === snapshot;
+    this.busy = true;
     try {
+      this.change.detectChanges();
       const path = await this.pickPhoto(this.tr('Foto'));
-      if (!path) return;
-      const [item] = await this.importToLibrary([path]);
-      if (!item) return;
-      if (!(await this.run(() => api.artworkSetCoverFromMedia(artwork.id, item.id), this.tr('Immagine principale salvata')))) return;
-      this.sessionImports.delete(item.id);
+      if (!path || !current()) return;
+      if (artwork.image_path && (!(await confirmed(this.tr('Cambia copertina…') + ': ' +
+          artwork.title + '\n' + this.fileName(artwork.image_path) + ' → ' + this.fileName(path) + '?')) || !current())) return;
+      this.errorMessage = ''; this.notice = '';
+      // Existing artwork imports belong to the library, not an unsaved artwork session.
+      const result = await api.mediaImport([path]);
+      if (result.failed.length) {
+        this.errorMessage = result.failed.map(f => `${f.path}: ${f.message}`).join(' · ');
+        return;
+      }
+      const [item] = result.imported;
+      if (!item || !current()) return;
+      delete this.thumbnails[artwork.id];
+      try {
+        await api.artworkSetCoverFromMedia(artwork.id, item.id);
+      } catch (error) {
+        try { await this.refresh(); } catch { /* preserve original error */ }
+        this.errorMessage = this.error(error);
+        return;
+      }
+      await this.refresh();
+      if (this.errorMessage) return;
+      this.notice = this.tr('Immagine principale salvata');
+      if (!sameView() || !this.artworks.some(a => a.id === artwork.id)) return;
+      const refreshed = this.artworks;
+      const source = await api.mediaPreview(item.id, 1400);
+      if (!sameView() || this.artworks !== refreshed) return;
       const reload = async () => { delete this.thumbnails[artwork.id]; await this.refresh(); };
-      await reload();
-      // The picture is in the library: it can be cropped and corrected right away.
-      await this.openPhotoEditor(item.id, item.title || item.original_name, reload);
+      this.photoEditor = { mediaId: item.id, label: item.title || item.original_name, source, done: reload };
     } catch (error) {
       this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
     }
-    this.change.detectChanges();
   }
   async openGallery(artwork: Artwork): Promise<void> {
     if (this.busy) return;
@@ -1379,6 +1965,8 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
   }
   closeGallery(): void {
+    this.galleryFileOperation = null;
+    if (this.libraryPicker?.purpose === 'existing-gallery') this.libraryPicker = null;
     this.galleryArtwork = null;
     this.galleryImages = [];
     this.galleryPreviews = {};
@@ -1390,39 +1978,154 @@ export class AppComponent implements OnInit {
     this.newGallery = this.newGallery.map((p, i) => i === index ? { ...p, kind } : p);
   }
   async setGalleryKind(image: GalleryImage, kind: PhotoKind): Promise<void> {
-    if (this.busy || image.kind === kind) return;
-    await this.run(async () => {
-      const saved = await api.updateArtworkGalleryKind(image.id, kind);
-      this.galleryImages = this.galleryImages.map(i => i.id === image.id ? saved : i);
-    }, this.tr('Tipo di fotografia aggiornato'));
+    if (image.kind === kind || !PHOTO_KINDS.some(item => item.code === kind)) return;
+    await this.updateGalleryMetadata(image, 'kind', kind);
   }
   startGalleryCaptionEdit(image: GalleryImage): void {
-    if (this.busy) return;
+    if (!this.initialized || this.loading || this.busy ||
+        this.galleryArtwork?.id !== image.artwork_id || !this.galleryImages.includes(image)) return;
     this.editingGalleryCaptionId = image.id;
     this.editingGalleryCaption = image.caption ?? '';
+    this.editingGalleryCaptionSnapshot = JSON.stringify(image);
   }
   cancelGalleryCaptionEdit(): void {
     this.editingGalleryCaptionId = null;
     this.editingGalleryCaption = '';
+    this.editingGalleryCaptionSnapshot = null;
   }
   async saveGalleryCaption(image: GalleryImage): Promise<void> {
-    if (this.editingGalleryCaptionId !== image.id || this.galleryArtwork?.id !== image.artwork_id) return;
-    const caption = this.editingGalleryCaption;
-    await this.run(async () => {
-      const saved = await api.updateArtworkGalleryCaption(image.id, caption);
-      if (this.galleryArtwork?.id === saved.artwork_id) {
-        this.galleryImages = this.galleryImages.map(item => item.id === saved.id ? saved : item);
+    if (this.editingGalleryCaptionId !== image.id ||
+        this.editingGalleryCaptionSnapshot !== JSON.stringify(image)) return;
+    await this.updateGalleryMetadata(image, 'caption', this.editingGalleryCaption);
+  }
+  private async updateGalleryMetadata(image: GalleryImage, field: 'caption' | 'kind', value: string): Promise<void> {
+    const artwork = this.galleryArtwork;
+    const images = this.galleryImages;
+    if (!this.initialized || this.loading || this.busy || !artwork ||
+        image.artwork_id !== artwork.id || !images.includes(image)) return;
+    const section = this.section;
+    const snapshot = JSON.stringify(images);
+    const caption = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '') || null;
+    const expected = images.map(item => item === image ? {
+      ...item, ...(field === 'caption' ? { caption } : { kind: value })
+    } : item);
+    const operation = {};
+    this.galleryFileOperation = operation;
+    const current = () => this.galleryFileOperation === operation && this.initialized && !this.loading &&
+      this.section === section && this.galleryArtwork === artwork && this.galleryImages === images &&
+      JSON.stringify(images) === snapshot;
+    const stale = () => this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+    this.busy = true;
+    this.errorMessage = ''; this.notice = '';
+    try {
+      this.change.detectChanges();
+      const before = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      if (JSON.stringify(before) !== snapshot) {
+        this.galleryImages = before;
         this.cancelGalleryCaptionEdit();
+        this.errorMessage = stale();
+        return;
       }
-    }, this.tr('Didascalia aggiornata'));
+      if (field === 'caption' && (this.editingGalleryCaptionId !== image.id ||
+          this.editingGalleryCaption !== value || this.editingGalleryCaptionSnapshot !== JSON.stringify(image))) return;
+      let saved: GalleryImage;
+      try {
+        saved = field === 'caption' ? await api.updateArtworkGalleryCaption(image.id, value) :
+          await api.updateArtworkGalleryKind(image.id, value as PhotoKind);
+      } catch (error) {
+        if (current()) {
+          this.errorMessage = this.error(error);
+          try {
+            const updated = await api.listArtworkGallery(artwork.id);
+            if (current()) {
+              this.galleryImages = updated;
+              if (JSON.stringify(updated) !== snapshot) this.cancelGalleryCaptionEdit();
+            }
+          } catch { /* preserve original error */ }
+        }
+        return;
+      }
+      if (!current()) return;
+      const updated = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      this.galleryImages = updated;
+      this.cancelGalleryCaptionEdit();
+      if (JSON.stringify(saved) !== JSON.stringify(expected[images.indexOf(image)]) ||
+          JSON.stringify(updated) !== JSON.stringify(expected)) {
+        this.errorMessage = stale();
+        return;
+      }
+      this.notice = this.tr(field === 'caption' ? 'Didascalia aggiornata' : 'Tipo di fotografia aggiornato');
+    } catch (error) {
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      if (this.galleryFileOperation === operation) this.galleryFileOperation = null;
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   async moveGalleryPhoto(image: GalleryImage, direction: 'up' | 'down'): Promise<void> {
     const artwork = this.galleryArtwork;
-    if (!artwork || this.busy || image.artwork_id !== artwork.id) return;
-    const moved = await this.run(() => api.moveArtworkGalleryImage(artwork.id, image.id, direction),
-      this.tr('Ordine fotografie aggiornato'));
-    if (moved && this.galleryArtwork?.id === artwork.id) {
-      this.galleryImages = await api.listArtworkGallery(artwork.id);
+    const images = this.galleryImages;
+    if (!this.initialized || this.loading || this.busy || !artwork ||
+        image.artwork_id !== artwork.id || !images.includes(image) ||
+        (direction !== 'up' && direction !== 'down')) return;
+    const index = images.indexOf(image);
+    const neighbor = index + (direction === 'up' ? -1 : 1);
+    if (neighbor < 0 || neighbor >= images.length) return;
+    const section = this.section;
+    const snapshot = JSON.stringify(images);
+    const expected = images.map(item => item.id);
+    [expected[index], expected[neighbor]] = [expected[neighbor], expected[index]];
+    const operation = {};
+    this.galleryFileOperation = operation;
+    const current = () => this.galleryFileOperation === operation && this.initialized && !this.loading &&
+      this.section === section && this.galleryArtwork === artwork && this.galleryImages === images &&
+      JSON.stringify(images) === snapshot;
+    const stale = () => this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+    this.busy = true;
+    this.errorMessage = ''; this.notice = '';
+    try {
+      this.change.detectChanges();
+      // Confirm the displayed neighbor is still current before issuing the relative move.
+      const before = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      if (JSON.stringify(before) !== snapshot) {
+        this.galleryImages = before;
+        this.cancelGalleryCaptionEdit();
+        this.errorMessage = stale();
+        return;
+      }
+      try {
+        await api.moveArtworkGalleryImage(artwork.id, image.id, direction);
+      } catch (error) {
+        // A lost response does not authorize repeating a relative move.
+        if (current()) {
+          this.errorMessage = this.error(error);
+          try {
+            const updated = await api.listArtworkGallery(artwork.id);
+            if (current()) this.galleryImages = updated;
+          } catch { /* preserve original error */ }
+        }
+        return;
+      }
+      if (!current()) return;
+      const updated = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      this.galleryImages = updated;
+      if (JSON.stringify(updated.map(item => item.id)) !== JSON.stringify(expected) ||
+          updated.some((item, position) => item.artwork_id !== artwork.id || item.sort_order !== position + 1)) {
+        this.cancelGalleryCaptionEdit();
+        this.errorMessage = stale();
+        return;
+      }
+      this.notice = this.tr('Ordine fotografie aggiornato');
+    } catch (error) {
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      if (this.galleryFileOperation === operation) this.galleryFileOperation = null;
+      this.busy = false;
       this.change.detectChanges();
     }
   }
@@ -1438,21 +2141,71 @@ export class AppComponent implements OnInit {
   }
   async addGalleryPhoto(): Promise<void> {
     const artwork = this.galleryArtwork;
-    if (!artwork || this.busy || this.galleryImages.length >= 20) return;
+    const artworks = this.artworks;
+    const entry = artworks.find(a => a.id === artwork?.id);
+    const images = this.galleryImages;
+    if (!this.initialized || this.loading || !artwork || !entry || this.busy || images.length >= 20) return;
+    const section = this.section;
+    const snapshot = JSON.stringify(images);
+    const artworkSnapshot = JSON.stringify(entry);
+    const caption = this.galleryCaption;
+    const kind = this.galleryKind;
+    const operation = {};
+    this.galleryFileOperation = operation;
+    const current = () => this.galleryFileOperation === operation && this.initialized && !this.loading &&
+      this.section === section && this.galleryArtwork === artwork && this.artworks === artworks &&
+      artworks.includes(entry) && JSON.stringify(entry) === artworkSnapshot &&
+      this.galleryImages === images && JSON.stringify(images) === snapshot && images.length < 20 &&
+      this.galleryCaption === caption && this.galleryKind === kind;
+    this.busy = true;
     try {
+      this.change.detectChanges();
       const path = await this.pickPhoto(this.tr('Aggiungi fotografia'));
-      if (!path || this.galleryArtwork?.id !== artwork.id) return;
-      const [item] = await this.importToLibrary([path]);
-      if (!item) return;
-      if (await this.run(() => api.artworkAddGalleryFromMedia(artwork.id, item.id, this.galleryCaption || null, this.galleryKind), this.tr('Fotografia aggiunta alla galleria'))) {
-        this.sessionImports.delete(item.id);
-        this.galleryImages = await api.listArtworkGallery(artwork.id);
-        this.galleryCaption = '';
+      if (!path || !current()) return;
+      this.errorMessage = ''; this.notice = '';
+      // Keep imports for existing artworks in the library, even when the gallery closes.
+      const result = await api.mediaImport([path]);
+      if (!current()) return;
+      if (result.failed.length) {
+        this.errorMessage = result.failed.map(f => f.path + ': ' + f.message).join(' · ');
+        return;
       }
+      const [item] = result.imported;
+      if (result.imported.length !== 1 || !item || item.state !== 'ACTIVE') return;
+      const detail = await api.mediaDetail(item.id);
+      if (!current()) return;
+      if (detail.item.id !== item.id || detail.item.state !== 'ACTIVE' ||
+          detail.item.current_revision_id !== item.current_revision_id ||
+          detail.item.image_path !== item.image_path || detail.item.original_name !== item.original_name) {
+        this.errorMessage = this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+        return;
+      }
+      try {
+        await api.artworkAddGalleryFromMedia(artwork.id, item.id, caption || null, kind);
+      } catch (error) {
+        // Read back an uncertain write; never repeat it automatically.
+        if (current()) {
+          this.errorMessage = this.error(error);
+          try {
+            const updated = await api.listArtworkGallery(artwork.id);
+            if (current()) this.galleryImages = updated;
+          } catch { /* preserve original error */ }
+        }
+        return;
+      }
+      if (!current()) return;
+      const updated = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      this.galleryImages = updated;
+      this.galleryCaption = '';
+      this.notice = this.tr('Fotografia aggiunta alla galleria');
     } catch (error) {
-      this.errorMessage = this.error(error);
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      if (this.galleryFileOperation === operation) this.galleryFileOperation = null;
+      this.busy = false;
+      this.change.detectChanges();
     }
-    this.change.detectChanges();
   }
   // Keep the archive busy while consent is pending. A closed/reopened editor,
   // changed photo list or another record must never inherit that consent.
@@ -1470,47 +2223,163 @@ export class AppComponent implements OnInit {
   async makeGalleryPrimary(image: GalleryImage): Promise<void> {
     const artwork = this.galleryArtwork;
     const images = this.galleryImages;
-    const isCurrent = () => !!artwork && this.galleryArtwork === artwork &&
-      image.artwork_id === artwork.id && this.galleryImages === images && images.includes(image);
-    if (!artwork || !(await this.confirmPhotoChange(this.tr('Impostare questa foto come principale? La precedente, se presente, resterà in galleria. La didascalia della foto scelta non verrà trasferita.'), isCurrent))) return;
-    if (this.busy || !isCurrent()) return;
-    const promoted = await this.run(async () => {
-      await api.promoteArtworkGalleryImage(artwork.id, image.id);
-      // Refresh must reload the cover instead of reusing the previous thumbnail.
-      delete this.thumbnails[artwork.id];
-    }, this.tr('Fotografia principale aggiornata'));
-    if (!promoted || !isCurrent()) return;
+    const archive = this.artworks;
+    if (!this.initialized || this.loading || this.busy || !artwork ||
+        image.artwork_id !== artwork.id || !images.includes(image) ||
+        !image.image_path || artwork.image_path === image.image_path) return;
+    const section = this.section;
+    const artworkSnapshot = JSON.stringify(artwork);
+    const gallerySnapshot = JSON.stringify(images);
+    const expected = artwork.image_path ? images.map(item => item === image ?
+      { ...item, image_path: artwork.image_path, caption: null, kind: 'OTHER' } : item) :
+      images.filter(item => item !== image);
+    const operation = {};
+    this.galleryFileOperation = operation;
+    const current = () => this.galleryFileOperation === operation && this.initialized && !this.loading &&
+      this.section === section && this.galleryArtwork === artwork && this.galleryImages === images &&
+      this.artworks === archive && JSON.stringify(artwork) === artworkSnapshot &&
+      JSON.stringify(images) === gallerySnapshot;
+    const stale = () => this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+    this.busy = true;
+    this.errorMessage = ''; this.notice = '';
     try {
-      const updated = await api.listArtworkGallery(artwork.id);
-      if (!isCurrent()) return;
-      this.galleryArtwork = this.artworks.find(item => item.id === artwork.id) ?? artwork;
-      this.galleryPreviews = {};
-      this.cancelGalleryCaptionEdit();
-      this.galleryImages = updated;
-      if (updated.length) await this.loadGalleryPreview(updated[0]);
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Impostare questa foto come principale? La precedente, se presente, resterà in galleria. La didascalia della foto scelta non verrà trasferita.'))) || !current()) return;
+      let [latestArtworks, latestImages] = await Promise.all([
+        api.listArtworks(), api.listArtworkGallery(artwork.id)
+      ]);
+      if (!current()) return;
+      const applyReadback = () => {
+        const latest = latestArtworks.find(item => item.id === artwork.id) ?? null;
+        if (latest?.image_path !== artwork.image_path) delete this.thumbnails[artwork.id];
+        this.artworks = latestArtworks;
+        this.galleryArtwork = latest;
+        this.galleryImages = latest ? latestImages : [];
+        this.galleryPreviews = {};
+        this.cancelGalleryCaptionEdit();
+      };
+      if (JSON.stringify(latestArtworks.find(item => item.id === artwork.id)) !== artworkSnapshot ||
+          JSON.stringify(latestImages) !== gallerySnapshot) {
+        applyReadback();
+        this.errorMessage = stale();
+        return;
+      }
+      // A lost response might still mean the swap was committed. Invalidate the
+      // cached cover before dispatch, and never retry an uncertain write.
+      delete this.thumbnails[artwork.id];
+      let writeFailed = false;
+      let failure = '';
+      try {
+        await api.promoteArtworkGalleryImage(artwork.id, image.id);
+      } catch (error) {
+        writeFailed = true;
+        failure = this.error(error);
+      }
+      if (!current()) return;
+      try {
+        [latestArtworks, latestImages] = await Promise.all([
+          api.listArtworks(), api.listArtworkGallery(artwork.id)
+        ]);
+      } catch (error) {
+        if (current()) this.errorMessage = writeFailed ? failure : this.error(error);
+        return;
+      }
+      if (!current()) return;
+      const latest = latestArtworks.find(item => item.id === artwork.id);
+      const verified = !!latest && latest.image_path === image.image_path &&
+        latest.updated_at !== artwork.updated_at &&
+        JSON.stringify({ ...latest, image_path: artwork.image_path, updated_at: artwork.updated_at }) === artworkSnapshot &&
+        JSON.stringify(latestImages) === JSON.stringify(expected);
+      // Preview failures do not hide an otherwise readable archive.
+      const [cover, firstPreview] = await Promise.all([
+        latest?.image_path ? api.artworkImage(artwork.id).catch(() => null) : Promise.resolve(null),
+        latestImages.length ? api.artworkGalleryImageData(latestImages[0].id).catch(() => null) : Promise.resolve(null)
+      ]);
+      if (!current()) return;
+      applyReadback();
+      if (cover) this.thumbnails[artwork.id] = cover;
+      if (latest && firstPreview && latestImages.length) this.galleryPreviews[latestImages[0].id] = firstPreview;
+      if (writeFailed || !verified) {
+        this.errorMessage = writeFailed ? failure : stale();
+        return;
+      }
+      this.notice = this.tr('Fotografia principale aggiornata');
     } catch (error) {
-      if (isCurrent()) this.errorMessage = this.error(error);
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      if (this.galleryFileOperation === operation) this.galleryFileOperation = null;
+      this.busy = false;
+      this.change.detectChanges();
     }
-    this.change.detectChanges();
   }
   async removeGalleryPhoto(image: GalleryImage): Promise<void> {
     const artwork = this.galleryArtwork;
     const images = this.galleryImages;
-    const isCurrent = () => !!artwork && this.galleryArtwork === artwork &&
-      image.artwork_id === artwork.id && this.galleryImages === images && images.includes(image);
-    if (!artwork || !(await this.confirmPhotoChange(this.tr('Eliminare questa fotografia aggiuntiva?'), isCurrent))) return;
-    if (this.busy || !isCurrent()) return;
-    if (!(await this.run(() => api.deleteArtworkGalleryImage(image.id), this.tr('Fotografia eliminata'))) || !isCurrent()) return;
+    if (!this.initialized || this.loading || this.busy || !artwork ||
+        image.artwork_id !== artwork.id || !images.includes(image)) return;
+    const section = this.section;
+    const snapshot = JSON.stringify(images);
+    const expected = JSON.stringify(images.filter(item => item !== image));
+    const operation = {};
+    this.galleryFileOperation = operation;
+    const current = () => this.galleryFileOperation === operation && this.initialized && !this.loading &&
+      this.section === section && this.galleryArtwork === artwork && this.galleryImages === images &&
+      JSON.stringify(images) === snapshot;
+    const stale = () => this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+    this.busy = true;
+    this.errorMessage = ''; this.notice = '';
     try {
-      const updated = await api.listArtworkGallery(artwork.id);
-      if (!isCurrent()) return;
-      delete this.galleryPreviews[image.id];
-      if (this.editingGalleryCaptionId === image.id) this.cancelGalleryCaptionEdit();
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Eliminare questa fotografia aggiuntiva?'))) || !current()) return;
+      const before = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      if (JSON.stringify(before) !== snapshot) {
+        this.galleryImages = before;
+        this.galleryPreviews = {};
+        this.cancelGalleryCaptionEdit();
+        this.errorMessage = stale();
+        return;
+      }
+      // The write may have succeeded even if its IPC response was lost.
+      // Keep the lock through readback and never repeat the deletion.
+      let writeFailed = false;
+      let failure = '';
+      try {
+        await api.deleteArtworkGalleryImage(image.id);
+      } catch (error) {
+        writeFailed = true;
+        failure = this.error(error);
+      }
+      if (!current()) return;
+      let updated;
+      try {
+        updated = await api.listArtworkGallery(artwork.id);
+      } catch (error) {
+        if (current()) this.errorMessage = writeFailed ? failure : this.error(error);
+        return;
+      }
+      if (!current()) return;
+      const verified = JSON.stringify(updated) === expected;
       this.galleryImages = updated;
+      if (verified) {
+        delete this.galleryPreviews[image.id];
+        if (this.editingGalleryCaptionId === image.id) this.cancelGalleryCaptionEdit();
+      } else {
+        this.galleryPreviews = {};
+        this.cancelGalleryCaptionEdit();
+      }
+      if (writeFailed || !verified) {
+        this.errorMessage = writeFailed ? failure : stale();
+        return;
+      }
+      this.notice = this.tr('Fotografia eliminata');
     } catch (error) {
-      if (isCurrent()) this.errorMessage = this.error(error);
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      if (this.galleryFileOperation === operation) this.galleryFileOperation = null;
+      this.busy = false;
+      this.change.detectChanges();
     }
-    this.change.detectChanges();
   }
   initials(c: Collector): string {
     return ((c.first_name.slice(0, 1) + (c.last_name ?? '').slice(0, 1)) || c.name.slice(0, 1)).toUpperCase();
@@ -1526,7 +2395,7 @@ export class AppComponent implements OnInit {
   }
   editCollector(c: Collector): void {
     this.collectorDraft = {
-      id: c.id, first_name: c.first_name, last_name: c.last_name, email: c.email, phone: c.phone,
+      id: c.id, expected_updated_at: c.updated_at, first_name: c.first_name, last_name: c.last_name, email: c.email, phone: c.phone,
       address: c.address, notes: c.notes, birth_date: c.birth_date, birth_time: c.birth_time,
       birth_place: c.birth_place, instagram: c.instagram, facebook: c.facebook, tiktok: c.tiktok,
       website: c.website, linkedin: c.linkedin
@@ -1557,6 +2426,7 @@ export class AppComponent implements OnInit {
   async saveCollector(): Promise<void> {
     if (this.collectorDraft.id) {
       if (await this.run(() => api.saveCollector(this.collectorDraft), this.tr('Collezionista salvato'))) this.collectorDialog = false;
+      else await this.refreshAfterStaleEdit();
       return;
     }
     const { id: _unused, ...record } = this.collectorDraft;
@@ -1663,8 +2533,35 @@ export class AppComponent implements OnInit {
     if (await this.run(() => api.recordSale(input), 'Vendita registrata e stato dell’opera aggiornato')) this.saleDialog = false;
   }
   async deleteSale(sale: Sale): Promise<void> {
-    if (!(await confirmed(`Eliminare la vendita di "${sale.artwork_title}"? L'opera tornerà disponibile.`))) return;
-    await this.run(() => api.deleteSale(sale.id), 'Vendita eliminata');
+    if (this.busy || this.loading || !this.initialized || this.section !== 'sales' ||
+        this.selectedReceiptSale || !this.sales.includes(sale)) return;
+    if (this.receipts.some(receipt => receipt.sale_id === sale.id)) {
+      this.errorMessage = this.tr('La vendita ha incassi registrati: elimina prima gli incassi (e i relativi allegati)');
+      return;
+    }
+    const sales = this.sales;
+    const receipts = this.receipts;
+    const plan = this.installmentsBySale[sale.id];
+    const snapshot = JSON.stringify([sale, plan]);
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      const prompt = this.tr('Annullare questa vendita? L’opera tornerà disponibile e l’eventuale piano rateale sarà eliminato.');
+      if (!(await confirmed(prompt + '\n' + sale.artwork_title))) return;
+      if (!this.initialized || this.loading || this.section !== 'sales' || this.selectedReceiptSale ||
+          this.sales !== sales || !sales.includes(sale) || this.receipts !== receipts ||
+          receipts.some(receipt => receipt.sale_id === sale.id) ||
+          this.installmentsBySale[sale.id] !== plan || JSON.stringify([sale, plan]) !== snapshot) return;
+      this.errorMessage = ''; this.notice = '';
+      await api.deleteSale(sale.id);
+      this.notice = this.tr('Vendita eliminata');
+      await this.refresh();
+    } catch (error) {
+      this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   get saleAmountCents(): number | null {
     const cents = toCents(this.saleDraft.amount_eur);
@@ -1692,8 +2589,28 @@ export class AppComponent implements OnInit {
     if (await this.run(() => api.saveSaleInstallments(sale.id, plan.items), this.tr('Piano rateale salvato'))) this.planEditing = false;
   }
   async removePlan(sale: Sale): Promise<void> {
-    if (!(await confirmed(this.tr('Rimuovere il piano rateale? Gli incassi registrati non vengono modificati.')))) return;
-    await this.run(() => api.saveSaleInstallments(sale.id, []), this.tr('Piano rateale rimosso'));
+    const plan = this.installmentsBySale[sale.id];
+    if (this.busy || !this.initialized || this.selectedReceiptSale !== sale ||
+        this.planEditing || !plan?.length) return;
+    const section = this.section;
+    const snapshot = JSON.stringify(plan);
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Rimuovere il piano rateale? Gli incassi registrati non vengono modificati.')))) return;
+      // Consent belongs to the displayed sale and plan, not to a later selection or refresh.
+      if (!this.initialized || this.section !== section || this.selectedReceiptSale !== sale ||
+          this.planEditing || this.installmentsBySale[sale.id] !== plan || JSON.stringify(plan) !== snapshot) return;
+      this.errorMessage = ''; this.notice = '';
+      await api.saveSaleInstallments(sale.id, []);
+      this.notice = this.tr('Piano rateale rimosso');
+      await this.refresh();
+    } catch (error) {
+      this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   balanceForSale(sale: Sale): SaleBalance {
     return this.balancesBySale[sale.id] ?? {
@@ -1731,8 +2648,43 @@ export class AppComponent implements OnInit {
     }
   }
   async deleteSaleReceipt(receipt: SaleReceipt): Promise<void> {
-    if (!(await confirmed(this.tr('Confermi eliminazione incasso?')))) return;
-    await this.run(()=>api.deleteSaleReceipt(receipt.id),this.tr('Incasso eliminato'));
+    await this.confirmReceiptRemoval(receipt, false);
+  }
+
+  private async confirmReceiptRemoval(receipt: SaleReceipt, documentOnly: boolean): Promise<void> {
+    const sale = this.selectedReceiptSale;
+    const file = this.receiptAttachments[receipt.id];
+    // An unknown attachment is not evidence that the receipt has no attachment.
+    if (this.busy || this.loading || this.receiptAttachmentsLoading || !this.initialized ||
+        !sale || sale.id !== receipt.sale_id || !this.receipts.includes(receipt) ||
+        (documentOnly ? !file : file !== null)) return;
+    const section = this.section;
+    const version = this.receiptAttachmentLoadVersion;
+    const snapshot = JSON.stringify([receipt, file]);
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr(documentOnly ? 'Confermi rimozione dell’allegato?' : 'Confermi eliminazione incasso?')))) return;
+      if (!this.initialized || this.loading || this.receiptAttachmentsLoading ||
+          this.section !== section || this.selectedReceiptSale !== sale ||
+          this.receiptAttachmentLoadVersion !== version || !this.receipts.includes(receipt) ||
+          this.receiptAttachments[receipt.id] !== file || JSON.stringify([receipt, file]) !== snapshot) return;
+      this.errorMessage = ''; this.notice = '';
+      if (documentOnly) await api.removeReceiptAttachment(receipt.id);
+      else await api.deleteSaleReceipt(receipt.id);
+      this.notice = this.tr(documentOnly ? 'Documento rimosso' : 'Incasso eliminato');
+      await this.refresh();
+      if (this.selectedReceiptSale === sale && this.section === section &&
+          this.receiptAttachmentLoadVersion === version) {
+        if (documentOnly) this.receiptPreview = null;
+        await this.loadReceiptAttachments(sale.id);
+      }
+    } catch (error) {
+      this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
 
   private async loadReceiptAttachments(saleId: string): Promise<void> {
@@ -1810,16 +2762,7 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
   }
   async removeReceiptFile(receipt: SaleReceipt): Promise<void> {
-    if (this.busy || this.receiptAttachmentsLoading ||
-      !(await confirmed(this.tr('Confermi rimozione dell’allegato?')))) return;
-    const success = await this.run(
-      () => api.removeReceiptAttachment(receipt.id), this.tr('Documento rimosso'));
-    if (success) {
-      this.receiptPreview = null;
-      if (this.selectedReceiptSale?.id === receipt.sale_id) {
-        await this.loadReceiptAttachments(receipt.sale_id);
-      }
-    }
+    await this.confirmReceiptRemoval(receipt, true);
   }
   newCertificate(): void {
     let place: string | null = null;
@@ -1871,33 +2814,62 @@ export class AppComponent implements OnInit {
       return null;
     } finally { this.busy = false; this.change.detectChanges(); }
   }
-  /** Frozen picture of the certificate: the exact file recorded in the snapshot, even if the cover changed since. */
-  private async certificatePicture(path: string | null | undefined): Promise<string | null> {
-    if (!path) return null;
-    try {
-      const id = await api.mediaIdForPath(path);
-      if (!id) return null;
-      const revision = (await api.mediaDetail(id)).revisions.find(r => r.image_path === path);
-      return (await api.mediaPreview(id, 1600, null, revision?.id ?? null)).data_url;
-    } catch { return null; }
-  }
-  async showCertificate(c: Certificate): Promise<void> {
+  async showCertificate(c: Certificate): Promise<boolean> {
+    const request = ++this.certificateRequest;
     this.selectedCertificate = c;
-    try { this.selectedSnapshot = JSON.parse(c.snapshot_json) as Artwork; }
-    catch { this.selectedSnapshot = null; }
+    this.selectedSnapshot = null;
     this.certificateImage = null;
+    this.certificatePreview = false;
+    this.errorMessage = '';
     this.change.detectChanges();
-    this.certificateImage = await this.certificatePicture(this.selectedSnapshot?.image_path);
-    this.change.detectChanges();
+    try {
+      const { snapshot, image } = await loadCertificatePreview(c.snapshot_json, c.artwork_id,
+        () => api.certificateImage(c.id, c.snapshot_json));
+      if (request !== this.certificateRequest) return false;
+      this.selectedSnapshot = snapshot;
+      this.certificateImage = image;
+      this.change.detectChanges();
+      return true;
+    } catch (error) {
+      if (request === this.certificateRequest) {
+        this.errorMessage = this.tr('Impossibile aprire il certificato: dati o fotografia storica non disponibili.') + ' ' + this.error(error);
+        this.change.detectChanges();
+      }
+      return false;
+    }
   }
   async previewCertificate(c: Certificate): Promise<void> {
-    await this.showCertificate(c);
+    const pending = this.showCertificate(c);
+    const request = this.certificateRequest;
+    if (!await pending || request !== this.certificateRequest) return;
     this.certificatePreview = true;
     this.change.detectChanges();
   }
-  closeCertificatePreview(): void { this.certificatePreview = false; }
+  closeCertificatePreview(): void {
+    ++this.certificateRequest;
+    this.certificatePreview = false;
+    this.selectedCertificate = null;
+    this.selectedSnapshot = null;
+    this.certificateImage = null;
+  }
   async printCertificate(c: Certificate): Promise<void> {
-    if (this.selectedCertificate?.id !== c.id || !this.selectedSnapshot) await this.showCertificate(c);
-    window.setTimeout(() => window.print(), 150);
+    const pending = this.showCertificate(c);
+    const request = this.certificateRequest;
+    if (!await pending || request !== this.certificateRequest) return;
+    try {
+      if (this.certificateImage) {
+        const image = document.querySelector<HTMLImageElement>('.print-only rp-certificate-sheet img');
+        if (!image) throw new Error('Historical photograph not rendered');
+        await image.decode();
+      }
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      if (request === this.certificateRequest) window.print();
+    } catch (error) {
+      if (request === this.certificateRequest) {
+        this.closeCertificatePreview();
+        this.errorMessage = this.tr('Impossibile aprire il certificato: dati o fotografia storica non disponibili.') + ' ' + this.error(error);
+        this.change.detectChanges();
+      }
+    }
   }
 }
