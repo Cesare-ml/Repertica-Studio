@@ -736,9 +736,9 @@ export class AppComponent implements OnInit {
   }
   async chooseBackupDestination(): Promise<void> {
     if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup') return;
-    const previous = this.backupDestination;
+    const previous = this.backupDestination, context = this.csvExportContext;
     const current = () => this.initialized && this.section === 'settings' &&
-      this.settingsTab === 'backup' && this.backupDestination === previous;
+      this.settingsTab === 'backup' && this.csvExportContext === context && this.backupDestination === previous;
     this.busy = true;
     try {
       this.change.detectChanges();
@@ -1031,8 +1031,9 @@ export class AppComponent implements OnInit {
   async chooseRestoreFolder(): Promise<void> {
     if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup' || this.batchState || this.metadataImportUnknown) return;
     let expected = this.restoreCandidate;
+    const context = this.csvExportContext;
     const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'backup' &&
-      !this.batchState && !this.metadataImportUnknown && this.restoreCandidate === expected;
+      this.csvExportContext === context && !this.batchState && !this.metadataImportUnknown && this.restoreCandidate === expected;
     // Keep selection and inspection exclusive; a late response must not authorize a restore.
     this.busy = true;
     try {
@@ -1062,19 +1063,21 @@ export class AppComponent implements OnInit {
   async restoreSelectedBackup(): Promise<void> {
     if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup' || this.batchState || !this.restoreCandidate || this.metadataImportUnknown) return;
     const candidate = this.restoreCandidate, preview = this.metadataImport, source = this.metadataSource;
-    const directory = candidate.directory;
+    const directory = candidate.directory, context = this.csvExportContext;
+    let submitted = false;
     if (candidate.verified !== true || typeof directory !== 'string' || !directory.trim()) return;
     this.busy = true;
     try {
       this.change.detectChanges();
       if (!(await confirmed('RIPRISTINO ARCHIVIO\n\nL’archivio locale attuale verrà sostituito con quello del backup. Una copia completa dell’archivio precedente verrà conservata accanto alla cartella dati.\n\nContinuare?'))) return;
       // Hold the lock across consent and restore; reject a changed view or import state.
-      if (!this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup' || this.batchState || this.metadataImportUnknown || this.restoreCandidate !== candidate || candidate.directory !== directory || candidate.verified !== true || this.metadataImport !== preview || this.metadataSource !== source) return;
+      if (!this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup' || this.csvExportContext !== context || this.batchState || this.metadataImportUnknown || this.restoreCandidate !== candidate || candidate.directory !== directory || candidate.verified !== true || this.metadataImport !== preview || this.metadataSource !== source) return;
       if (preview != null || source != null) this.clearMetadataImport();
       this.errorMessage = ''; this.notice = '';
       // IPC failure may hide a completed swap. Never leave the old consent ready to retry.
       this.restoreCandidate = null;
       this.lastRestore = null;
+      submitted = true;
       this.lastRestore = await api.restoreBackup(directory);
       this.thumbnails = {};
       this.closeGallery();
@@ -1083,7 +1086,10 @@ export class AppComponent implements OnInit {
       await this.loadSchedule();
       this.notice = 'Archivio ripristinato e verificato. Copia precedente: ' + this.lastRestore.previousArchive;
     } catch (error) {
-      this.errorMessage = this.error(error);
+      // Ignore an obsolete consent-dialog error, but never hide uncertainty after submission.
+      if (submitted || (this.csvExportContext === context && this.section === 'settings' && this.settingsTab === 'backup')) {
+        this.errorMessage = this.error(error);
+      }
     } finally {
       this.busy = false;
       this.change.detectChanges();

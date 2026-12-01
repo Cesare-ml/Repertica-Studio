@@ -58,3 +58,62 @@ for (const scenario of ['cancel', 'picker-error', 'inspect-error', 'success', 'd
     if (scenario.endsWith('error')) assert.ok(ctx.errorMessage.includes('failed'));
   });
 }
+
+
+// Re-entering the same view must not revive an old native dialog or inspection.
+for (const scenario of ['picker-return','picker-return-error','inspect-return','inspect-return-error','consent-return','consent-return-error','consent-current','submitted-return-error']) {
+  test('backup view generation: ' + scenario, async () => {
+    const picker = deferred(), inspection = deferred(), consent = deferred(), write = deferred();
+    const previous = {directory:'backup-old',verified:true}, candidate = {directory:'backup-new',verified:true};
+    const ctx = {busy:false,initialized:true,section:'settings',settingsTab:'backup',csvExportContext:0,
+      batchState:null,metadataImportUnknown:false,metadataImport:null,metadataSource:null,restoreCandidate:previous,
+      lastRestore:{previousArchive:'previous'}, errorMessage:'old error',notice:'old notice',tr:x=>x,error:String,
+      change:{detectChanges(){}}, closeGallery(){}, refresh:async()=>{},loadAllocationPlan:async()=>{},loadSchedule:async()=>{}};
+    const reads=[],writes=[];
+    const api={inspectBackup(path){reads.push(path);return inspection.promise;},
+      restoreBackup(path){writes.push(path);return write.promise;}};
+    const choose=handler('chooseRestoreFolder','\n  async restoreSelectedBackup()',()=>picker.promise,api);
+    const restore=handler('restoreSelectedBackup','\n  bytes(',null,api,()=>consent.promise);
+    // Use the actual tab transition method, including its generation update.
+    const first=source.indexOf('  selectSettingsTab('),last=source.indexOf('  goToSettings(',first);
+    assert.ok(first>=0 && last>first);
+    const select=new Function('return ({'+source.slice(first,last).replace('(tab: SettingsTab): void','(tab)')+'}).selectSettingsTab')();
+    function leaveReturn(){
+      select.call(ctx,'export');select.call(ctx,'backup');
+      ctx.errorMessage='new view error';ctx.notice='new view notice';
+    }
+    if(scenario.startsWith('picker') || scenario.startsWith('inspect')){
+      const pending=choose.call(ctx);
+      assert.equal(ctx.busy,true);
+      if(scenario.startsWith('picker'))leaveReturn();
+      if(scenario==='picker-return-error')picker.reject(Error('obsolete picker'));
+      else picker.resolve('backup-new');
+      await Promise.resolve();
+      if(scenario.startsWith('inspect')){assert.deepEqual(reads,['backup-new']);leaveReturn();}
+      if(scenario==='inspect-return-error')inspection.reject(Error('obsolete inspection'));
+      else inspection.resolve(candidate);
+      await pending;
+      assert.deepEqual(reads,scenario.startsWith('inspect')?['backup-new']:[]);
+      assert.equal(ctx.restoreCandidate,scenario.startsWith('inspect')?null:previous);
+      assert.equal(ctx.errorMessage,'new view error');
+    }else{
+      const pending=restore.call(ctx);
+      assert.equal(ctx.busy,true);
+      assert.deepEqual(writes,[]);
+      if(scenario.startsWith('consent-return'))leaveReturn();
+      if(scenario==='consent-return-error')consent.reject(Error('obsolete consent'));
+      else consent.resolve(true);
+      await Promise.resolve();
+      if(scenario==='submitted-return-error'){
+        assert.deepEqual(writes,['backup-old']);leaveReturn();write.reject(Error('uncertain restore'));
+      }else write.resolve({previousArchive:'saved-before-restore'});
+      await pending;
+      const submitted=scenario==='consent-current'||scenario==='submitted-return-error';
+      assert.deepEqual(writes,submitted?['backup-old']:[]);
+      assert.equal(ctx.restoreCandidate,submitted?null:previous);
+      if(scenario.startsWith('consent-return'))assert.equal(ctx.errorMessage,'new view error');
+      if(scenario==='submitted-return-error')assert.equal(ctx.errorMessage,'Error: uncertain restore');
+    }
+    assert.equal(ctx.busy,false);
+  });
+}

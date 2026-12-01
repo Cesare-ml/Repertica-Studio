@@ -17,7 +17,7 @@ function deferred() {
 }
 function context() {
   return {busy:false, initialized:true, section:'settings', settingsTab:'backup',
-    backupDestination:'/old', errorMessage:'previous', lastBackup:{directory:'/old/previous'},
+    csvExportContext:0, backupDestination:'/old', errorMessage:'previous', lastBackup:{directory:'/old/previous'},
     tr:x=>x,error:String,change:{detectChanges() {}},
     async run(action) {
       if (this.busy) return false;
@@ -26,7 +26,7 @@ function context() {
       finally {this.busy = false;}
     }};
 }
-for (const scenario of ['normal','cancel','blank','array','picker-error','double-picker','backup-during-picker','leave-tab','leave-section','uninitialized-late','changed-destination','stale-error','already-busy','not-initialized','wrong-tab']) {
+for (const scenario of ['normal','cancel','blank','array','picker-error','double-picker','backup-during-picker','leave-tab','leave-section','uninitialized-late','changed-destination','stale-error','leave-return','leave-return-error','already-busy','not-initialized','wrong-tab']) {
   test('manual backup destination: ' + scenario, async () => {
     const ctx = context(), picker = deferred();
     if (scenario === 'already-busy') ctx.busy = true;
@@ -58,7 +58,11 @@ for (const scenario of ['normal','cancel','blank','array','picker-error','double
     if (scenario === 'leave-section') ctx.section = 'artworks';
     if (scenario === 'uninitialized-late') ctx.initialized = false;
     if (scenario === 'changed-destination') ctx.backupDestination = '/other';
-    if (scenario === 'picker-error' || scenario === 'stale-error') picker.reject(new Error('picker failed'));
+    if (scenario === 'leave-return' || scenario === 'leave-return-error') {
+      ctx.settingsTab = 'export'; ctx.csvExportContext++;
+      ctx.settingsTab = 'backup'; ctx.csvExportContext++;
+    }
+    if (scenario === 'picker-error' || scenario === 'stale-error' || scenario === 'leave-return-error') picker.reject(new Error('picker failed'));
     else picker.resolve(scenario === 'cancel' ? null : scenario === 'blank' ? '  ' : scenario === 'array' ? ['/new'] : '/new');
     await pending;
     assert.equal(locked,true,'lock during native picker');
