@@ -48,7 +48,8 @@ fn allowed_artifact(url: &tauri::Url) -> bool {
 }
 /// Pre-releases (`1.2.0-beta.1`) never reach people using the normal feed.
 fn is_stable(version: &str) -> bool { !version.contains('-') }
-fn is_configured() -> bool { !PUBLIC_KEY.trim().is_empty() }
+/// Only the published identifier installs updates: a development build never replaces itself with the release.
+fn is_configured() -> bool { crate::identity::is_release() && !PUBLIC_KEY.trim().is_empty() }
 fn limit_notes(notes: &str) -> String { notes.chars().take(4000).collect() }
 fn failure_status(error: &str) -> &'static str {
     let error = error.to_lowercase();
@@ -94,12 +95,7 @@ pub async fn check_for_update(app: AppHandle) -> UpdateReply {
 /// Make a fresh backup first when the automatic backup is on. Returns `false` if that failed.
 fn backup_before_update(app: &AppHandle) -> bool {
     let db = app.state::<Database>();
-    let enabled = db.conn.lock().ok()
-        .and_then(|conn| crate::auto_backup::status(&conn, chrono::Local::now().naive_local()).ok())
-        .is_some_and(|status| status.enabled && status.destination.as_deref().is_some_and(|d| !d.trim().is_empty()));
-    if !enabled { return true; }
-    crate::auto_backup::run_core(&db, chrono::Local::now().naive_local())
-        .map(|status| status.last_status.as_deref() == Some("OK")).unwrap_or(false)
+    crate::auto_backup::backup_for_update(&db, chrono::Local::now().naive_local())
 }
 
 /// Download the update announced by the last check, verify its signature and install it.

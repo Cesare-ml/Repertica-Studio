@@ -18,8 +18,9 @@ function deferred() {
 for (const scenario of ['cancel', 'picker-error', 'inspect-error', 'success', 'double-picker', 'restore-during-picker', 'restore-during-inspect', 'already-busy', 'not-initialized']) {
   test('restore folder lock: ' + scenario, async () => {
     const picker = deferred(), inspection = deferred();
-    const original = {directory:'backup-old'}, candidate = {directory:'backup-new'};
+    const original = {directory:'backup-old',verified:true}, candidate = {directory:'backup-new',verified:true};
     const ctx = {busy:scenario === 'already-busy', initialized:scenario !== 'not-initialized',
+      section:'settings',settingsTab:'backup',batchState:null,metadataImportUnknown:false,tr:x=>x,
       restoreCandidate:original, errorMessage:'old error', error:String, change:{detectChanges() {}}};
     let picks = 0, prompts = 0;
     const inspected = [];

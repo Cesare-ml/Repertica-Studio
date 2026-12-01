@@ -5,9 +5,9 @@ import { csvRegisterOptions } from '../src/app/csv-registers.ts';
 import { translate } from '../src/app/i18n.ts';
 
 const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
-const kinds = ['artworks', 'gallery', 'collectors', 'collector_photos', 'raw_files', 'certificates', 'sales', 'balances', 'receipts', 'expenses', 'allocations', 'installments'];
+const kinds = ['artworks', 'gallery', 'collectors', 'collector_photos', 'raw_files', 'certificates', 'sales', 'balances', 'receipts', 'expenses', 'expense_monthly_categories', 'allocations', 'allocation_parts', 'installments', 'media_items', 'media_revisions', 'media_tags', 'media_collections'];
 
-test('all twelve backend CSV register kinds have unique local export labels and filenames', () => {
+test('all eighteen backend CSV register kinds have unique local export labels and filenames', () => {
   assert.deepEqual(Object.keys(csvRegisterOptions).sort(), [...kinds].sort());
   const backend = read('src-tauri/src/export.rs');
   const filenames = new Set();
@@ -69,10 +69,22 @@ test('sale balances export includes exact cents and does not infer receipt recor
   }
 });
 
+test('artwork register appends purchaser UUIDs and keeps the unsold works via LEFT JOIN', () => {
+  const backend = read('src-tauri/src/export.rs');
+  assert.match(backend, /fixed_price_cents;sale_id;collector_id;collector_name;sold_at;image_media_id"/);
+  assert.match(backend, /FROM artworks a\s+LEFT JOIN sales s ON s\.artwork_id=a\.id\s+LEFT JOIN collectors c ON c\.id=s\.collector_id/);
+  assert.match(backend, /s\.id,s\.collector_id,c\.name,s\.sold_at,a\.image_media_id/);
+  assert.equal(csvRegisterOptions.artworks.title, 'Esporta opere CSV (con acquirenti)');
+  for (const locale of ['en', 'es', 'fr', 'de']) {
+    assert.notEqual(translate(csvRegisterOptions.artworks.title, locale), csvRegisterOptions.artworks.title);
+  }
+});
+
 test('gallery metadata export preserves image UUIDs, artwork relation, captions and order', () => {
   const backend = read('src-tauri/src/export.rs');
   const html = read('src/app/app.component.html');
-  assert.match(backend, /"image_id;artwork_id;artwork_code;artwork_title;image_path;caption;sort_order;created_at;kind"/);
+  assert.match(backend, /"image_id;artwork_id;artwork_code;artwork_title;image_path;caption;sort_order;created_at;kind;media_id"/);
+  assert.match(backend, /i\.caption,i\.sort_order,i\.created_at,i\.kind,i\.media_id/);
   assert.match(backend, /FROM artwork_images i JOIN artworks a ON a.id=i.artwork_id/);
   assert.match(backend, /ORDER BY a.code COLLATE NOCASE,a.id,i.sort_order,i.created_at,i.id/);
   assert.match(html, /exportLedger\('gallery'\)/);
@@ -98,4 +110,52 @@ test('collector photos and RAW metadata CSV exports are accessible and translate
   }
   assert.match(backend, /FROM collector_images p JOIN collectors c ON c.id=p.collector_id/);
   assert.match(backend, /FROM artwork_raw_files r JOIN artworks a ON a.id=r.artwork_id/);
+});
+
+test('media metadata exports include full catalog and revision history with translated labels', () => {
+  const backend = read('src-tauri/src/export.rs');
+  const html = read('src/app/app.component.html');
+  for (const kind of ['media_items', 'media_revisions', 'media_tags', 'media_collections']) {
+    assert.ok(html.includes("exportLedger('" + kind + "')"));
+    for (const locale of ['en', 'es', 'fr', 'de']) {
+      assert.notEqual(translate(csvRegisterOptions[kind].title, locale), csvRegisterOptions[kind].title);
+      assert.notEqual(translate(csvRegisterOptions[kind].success, locale), csvRegisterOptions[kind].success);
+    }
+  }
+  assert.match(backend, /FROM media_items ORDER BY created_at,id/);
+  assert.match(backend, /FROM media_revisions ORDER BY media_id,number,id/);
+  assert.match(backend, /r\.id=m\.current_revision_id AND r\.media_id=m\.id/);
+});
+
+test('media organization exports preserve empty groups and stable membership IDs', () => {
+  const backend = read('src-tauri/src/export.rs');
+  assert.match(backend, /"tag_id;tag_name;media_id"/);
+  assert.match(backend, /FROM media_tags t LEFT JOIN media_item_tags l ON l.tag_id=t.id/);
+  assert.match(backend, /"collection_id;collection_name;created_at;media_id"/);
+  assert.match(backend, /FROM media_collections c LEFT JOIN media_collection_items l ON l.collection_id=c.id/);
+});
+
+test('current allocation settings export is separate from historic sale shares and preserves an empty disabled plan', () => {
+  const backend = read('src-tauri/src/export.rs');
+  assert.match(backend, /"allocation_enabled;part_id;part_name;configured_share_bp;pays_expenses;position;active"/);
+  assert.match(backend, /FROM allocation_settings s LEFT JOIN allocation_parts p ON 1=1/);
+  assert.match(backend, /crate::allocations::all_parts\(conn\)\?/);
+  assert.match(backend, /crate::allocations::shares_for_new_sale\(conn\)\?/);
+  const option = csvRegisterOptions.allocation_parts;
+  for (const locale of ['en', 'es', 'fr', 'de']) {
+    assert.notEqual(translate(option.title, locale), option.title);
+    assert.notEqual(translate(option.success, locale), option.success);
+  }
+});
+
+test('monthly registered expenses export groups exact category codes and all archive months', () => {
+  const backend = read('src-tauri/src/export.rs');
+  assert.match(backend, /"month;category;expense_count;registered_expense_cents"/);
+  assert.match(backend, /FROM expenses GROUP BY substr\(expense_date,1,7\),category COLLATE BINARY/);
+  assert.match(backend, /"expenses" \| "expense_monthly_categories" => \("expenses", "expense_date", "spesa"\)/);
+  const option = csvRegisterOptions.expense_monthly_categories;
+  for (const locale of ['en', 'es', 'fr', 'de']) {
+    assert.notEqual(translate(option.title, locale), option.title);
+    assert.notEqual(translate(option.success, locale), option.success);
+  }
 });
