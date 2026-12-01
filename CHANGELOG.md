@@ -1,5 +1,11 @@
 # Note di rilascio
 
+## 0.1.10 · 1 dicembre 2026
+
+La nuova icona di Repertica riunisce la R, le volute e la stella di VirgoStars. La trovi nel menu delle applicazioni e nella barra laterale di Studio.
+
+The new Repertica icon brings together the R, the scrolls and the VirgoStars star. It appears in your applications menu and in the Studio sidebar.
+
 ## 0.1.9 · 1 dicembre 2026
 
 In **Archivio opere**, scegli **Scarica da Studio Online** e accedi con le credenziali del tuo archivio online. Le schede e le copertine vengono salvate sul computer e restano consultabili offline. Sono comprese le opere registrate in Studio Online per le aste di Repertica.

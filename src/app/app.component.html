@@ -1,6 +1,6 @@
 <div class="shell">
   <aside class="sidebar">
-    <div class="brand"><div class="brand-mark">R</div><div><strong>Repertica</strong><span>STUDIO</span></div></div>
+    <div class="brand"><img class="brand-mark" src="assets/icons/repertica-mark.svg" width="39" height="39" alt=""><div><strong>Repertica</strong><span>STUDIO</span></div></div>
     <nav [attr.aria-label]="tr('Sezioni principali')">
       <button type="button" *ngFor="let item of sections" [class.active]="section === item.id"
         (click)="navigate(item.id)" [attr.aria-current]="section === item.id ? 'page' : null"><span class="nav-icon" [ngClass]="'nav-icon--' + item.id" aria-hidden="true"></span>{{ tr(item.label) }}<span class="nav-badge" *ngIf="item.id === 'mail' && mailUnread > 0" [attr.aria-label]="mailUnread + ' ' + tr('messaggi da leggere')">{{ badge(mailUnread) }}</span></button>
