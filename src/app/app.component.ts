@@ -241,7 +241,7 @@ export class AppComponent implements OnInit {
   photoEditor: { mediaId: string; label: string; source: PreviewData; done: () => Promise<void> | void } | null = null;
   /** Pictures imported while the artwork dialog is open: unused ones are moved to the trash afterwards. */
   private readonly sessionImports = new Set<string>();
-  libraryPicker: { purpose: 'new-cover' | 'new-gallery' | 'existing-cover' | 'existing-gallery'; artworkId?: string; coverCurrent?: () => boolean } | null = null;
+  libraryPicker: { purpose: 'new-cover' | 'new-gallery' | 'existing-cover' | 'existing-gallery'; artworkId?: string; coverCurrent?: () => boolean; galleryCurrent?: () => boolean } | null = null;
   rawByArtwork: Record<string, RawFile> = {};
   mediaOpenId: string | null = null;
   readonly rawExtensions = ['cr2', 'cr3', 'crw', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'dng', 'orf', 'rw2', 'raf', 'pef', 'srw', '3fr',
@@ -410,7 +410,8 @@ export class AppComponent implements OnInit {
     this.navigate('mail');
   }
   navigate(section: Section): void {
-    if (section !== this.section && this.libraryPicker?.purpose === 'existing-cover') this.libraryPicker = null;
+    if (section !== this.section && (this.libraryPicker?.purpose === 'existing-cover' ||
+        this.libraryPicker?.purpose === 'existing-gallery')) this.libraryPicker = null;
     this.section = section;
     this.mediaOpenId = null;
     this.search = '';
@@ -1090,6 +1091,26 @@ export class AppComponent implements OnInit {
       this.libraryPicker = { purpose, artworkId, coverCurrent };
       return;
     }
+    if (purpose === 'existing-gallery') {
+      const artwork = this.galleryArtwork;
+      const artworks = this.artworks;
+      const entry = artworks.find(a => a.id === artworkId);
+      if (!this.initialized || this.loading || !artwork || artwork.id !== artworkId ||
+          !entry || this.galleryImages.length >= 20) return;
+      const section = this.section;
+      const images = this.galleryImages;
+      const snapshot = JSON.stringify(images);
+      const artworkSnapshot = JSON.stringify(entry);
+      const caption = this.galleryCaption;
+      const kind = this.galleryKind;
+      const galleryCurrent = () => this.initialized && !this.loading && this.section === section &&
+        this.galleryArtwork === artwork && artwork.id === artworkId &&
+        this.artworks === artworks && artworks.includes(entry) && JSON.stringify(entry) === artworkSnapshot &&
+        this.galleryImages === images && JSON.stringify(images) === snapshot && images.length < 20 &&
+        this.galleryCaption === caption && this.galleryKind === kind;
+      this.libraryPicker = { purpose, artworkId, galleryCurrent };
+      return;
+    }
     this.libraryPicker = { purpose, artworkId };
   }
   async onLibraryPicked(item: MediaItem, picker = this.libraryPicker): Promise<void> {
@@ -1136,6 +1157,57 @@ export class AppComponent implements OnInit {
       }
       return;
     }
+    if (picker.purpose === 'existing-gallery') {
+      const current = () => this.libraryPicker === picker && picker.galleryCurrent?.() === true;
+      if (!current()) { this.libraryPicker = null; this.change.detectChanges(); return; }
+      const artworkId = picker.artworkId;
+      if (!artworkId || item.state !== 'ACTIVE') return;
+      const mediaId = item.id;
+      const revision = item.current_revision_id;
+      const path = item.image_path;
+      const name = item.original_name;
+      const caption = this.galleryCaption || null;
+      const kind = this.galleryKind;
+      this.busy = true;
+      try {
+        this.errorMessage = ''; this.notice = '';
+        this.change.detectChanges();
+        const detail = await api.mediaDetail(mediaId);
+        if (!current()) return;
+        if (detail.item.id !== mediaId || detail.item.state !== 'ACTIVE' ||
+            detail.item.current_revision_id !== revision || detail.item.image_path !== path ||
+            detail.item.original_name !== name) {
+          this.errorMessage = this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+          return;
+        }
+        try {
+          await api.artworkAddGalleryFromMedia(artworkId, mediaId, caption, kind);
+        } catch (error) {
+          // A write may have succeeded before an error was delivered. Read back, never retry it.
+          if (current()) {
+            try {
+              const images = await api.listArtworkGallery(artworkId);
+              if (current()) this.galleryImages = images;
+            } catch { /* preserve original error */ }
+          }
+          this.errorMessage = this.error(error);
+          return;
+        }
+        if (!current()) return;
+        const images = await api.listArtworkGallery(artworkId);
+        if (!current()) return;
+        this.galleryImages = images;
+        this.galleryCaption = '';
+        this.notice = this.tr('Fotografia aggiunta alla galleria');
+      } catch (error) {
+        this.errorMessage = this.error(error);
+      } finally {
+        if (this.libraryPicker === picker) this.libraryPicker = null;
+        this.busy = false;
+        this.change.detectChanges();
+      }
+      return;
+    }
     this.libraryPicker = null;
     const label = item.title || item.original_name;
     try {
@@ -1144,12 +1216,6 @@ export class AppComponent implements OnInit {
       } else if (picker.purpose === 'new-gallery') {
         if (this.newGallery.length < 20 && !this.newGallery.some(g => g.mediaId === item.id)) {
           this.newGallery = [...this.newGallery, await this.toPending(item.id, label, false)];
-        }
-      } else if (picker.artworkId) {
-        const artworkId = picker.artworkId;
-        if (await this.run(() => api.artworkAddGalleryFromMedia(artworkId, item.id, this.galleryCaption || null, this.galleryKind), this.tr('Fotografia aggiunta alla galleria'))) {
-          this.galleryImages = await api.listArtworkGallery(artworkId);
-          this.galleryCaption = '';
         }
       }
     } catch (error) { this.errorMessage = this.error(error); }
@@ -1559,6 +1625,7 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
   }
   closeGallery(): void {
+    if (this.libraryPicker?.purpose === 'existing-gallery') this.libraryPicker = null;
     this.galleryArtwork = null;
     this.galleryImages = [];
     this.galleryPreviews = {};

@@ -783,8 +783,8 @@
     <p class="form-note">{{ tr('Puoi scegliere una fotografia aggiuntiva come nuova copertina.') }}</p>
     <div class="gallery-upload">
       <label class="settings-input"><span>{{ tr('Tipo di fotografia') }}</span>
-        <select [(ngModel)]="galleryKind"><option *ngFor="let k of photoKinds" [value]="k.code">{{ tr(k.label) }}</option></select></label>
-      <label class="settings-input"><span>{{ tr('Didascalia facoltativa') }}</span><input maxlength="300" [(ngModel)]="galleryCaption"></label>
+        <select [(ngModel)]="galleryKind" [disabled]="busy"><option *ngFor="let k of photoKinds" [value]="k.code">{{ tr(k.label) }}</option></select></label>
+      <label class="settings-input"><span>{{ tr('Didascalia facoltativa') }}</span><input maxlength="300" [(ngModel)]="galleryCaption" [disabled]="busy"></label>
       <button class="secondary action-glyph action-glyph--photo" type="button" [disabled]="busy || galleryImages.length >= 20" (click)="addGalleryPhoto()">{{ tr('Aggiungi fotografia') }}</button>
       <button class="secondary" type="button" [disabled]="busy || galleryImages.length >= 20" (click)="openLibraryPicker('existing-gallery', galleryArtwork.id)">{{ tr('Dalla libreria') }}</button>
     </div>
