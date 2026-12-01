@@ -369,7 +369,7 @@
       <div class="settings-layout">
         <nav class="settings-nav" role="tablist" [attr.aria-label]="tr('Categorie delle impostazioni')">
           <button type="button" role="tab" *ngFor="let item of settingsTabs" [id]="'settings-tab-' + item.id" [class.active]="settingsTab === item.id"
-            [attr.aria-selected]="settingsTab === item.id" (click)="settingsTab = item.id">
+            [attr.aria-selected]="settingsTab === item.id" (click)="selectSettingsTab(item.id)">
             <span>{{ tr(item.label) }}</span>
             <span class="settings-dot" *ngIf="item.id === 'about' && update?.status === 'available'" [attr.aria-label]="tr('Aggiornamento disponibile')"></span>
           </button>

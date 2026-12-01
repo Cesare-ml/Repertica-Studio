@@ -89,6 +89,7 @@ export class AppComponent implements OnInit {
   appVersion = '0.1.0';
   readonly settingsTabs = SETTINGS_TABS;
   settingsTab: SettingsTab = 'profile';
+  private csvExportContext = 0;
   /** Figures from the background mail check; the badge in the menu shows the unread total. */
   mailSync: MailSyncState | null = null;
   mailUnread = 0;
@@ -376,8 +377,12 @@ export class AppComponent implements OnInit {
   }
   settingsTabInfo(id: SettingsTab): SettingsTabInfo { return SETTINGS_TABS.find(t => t.id === id) ?? SETTINGS_TABS[0]; }
   /** Open the Settings page on a given category. */
-  goToSettings(tab: SettingsTab): void {
+  selectSettingsTab(tab: SettingsTab): void {
+    if (tab !== this.settingsTab) this.csvExportContext++;
     this.settingsTab = tab;
+  }
+  goToSettings(tab: SettingsTab): void {
+    this.selectSettingsTab(tab);
     this.navigate('settings');
   }
   // ---------------------------------------------------------------- mail
@@ -477,6 +482,7 @@ export class AppComponent implements OnInit {
   }
   navigate(section: Section): void {
     if (section !== this.section) {
+      this.csvExportContext++;
       this.galleryFileOperation = null;
       this.editingGalleryCaptionId = null;
       this.editingGalleryCaption = '';
@@ -995,23 +1001,31 @@ export class AppComponent implements OnInit {
   }
 
   async exportLedger(kind: CsvRegisterKind): Promise<void> {
-    if (this.busy || !this.initialized) return;
-    const option = csvRegisterOptions[kind];
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export') return;
+    if (!Object.hasOwn(csvRegisterOptions, kind)) return;
+    const option = csvRegisterOptions[kind], context = this.csvExportContext;
+    const current = () => this.initialized && this.section === 'settings' &&
+      this.settingsTab === 'export' && this.csvExportContext === context;
+    // Keep the native Save dialog and the subsequent local write exclusive.
+    this.busy = true;
     try {
+      this.change.detectChanges();
       const destination = await save({
         title: this.tr(option.title),
         defaultPath: `ReperticaStudio-${option.filename}-${today()}.csv`,
         filters: [{ name: 'CSV', extensions: ['csv'] }]
       });
-      if (typeof destination !== 'string') return;
-      await this.run(
-        () => api.exportLedgerCsv(kind, destination),
-        this.tr(option.success)
-      );
+      if (!current() || typeof destination !== 'string' || !destination.trim()) return;
+      this.errorMessage = ''; this.notice = '';
+      await api.exportLedgerCsv(kind, destination);
+      // A read-only export does not require refreshing or mutating the archive.
+      if (current()) this.notice = this.tr(option.success);
     } catch (error) {
-      this.errorMessage = this.error(error);
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
     }
-    this.change.detectChanges();
   }
   async chooseRestoreFolder(): Promise<void> {
     if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup' || this.batchState || this.metadataImportUnknown) return;
