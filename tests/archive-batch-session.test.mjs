@@ -570,3 +570,74 @@ test('single file preview ignores obsolete reads and validations and cannot reta
     assert.equal(host.metadataSource,scenario==='accept'?'new-source':failed?null:'old-source');
   }
 });
+
+
+test('discarding an obsolete read-only review preserves earlier committed packages', async () => {
+  const calls = [];
+  const t = transport();
+  t.commit = async (...args) => { calls.push(args); return args[2] ? 2 : 1; };
+  const s = new BatchImportSession(t);
+  await s.start('/chosen');
+  assert.throws(() => s.discardReviewed(), /batch_phase/);
+  await s.reviewNext(); await s.commitReviewed(); await s.reviewNext();
+  s.discardReviewed();
+  assert.deepEqual([s.state.phase, s.state.next, s.state.imported], ['review', 1, 1]);
+  assert.equal(s.preview, null);
+  await assert.rejects(s.commitReviewed(), /batch_phase/);
+  assert.equal(calls.length, 1);
+  await s.reviewNext(); await s.commitReviewed();
+  assert.deepEqual(calls, [['/chosen', m, 0, a], ['/chosen', m, 1, b]]);
+  assert.deepEqual([s.state.phase, s.state.imported], ['complete', 3]);
+});
+
+test('next batch review requires the current export view and discards late previews without resetting progress', async () => {
+  const {readFileSync} = await import('node:fs');
+  const source = readFileSync(new URL('../src/app/app.component.ts', import.meta.url), 'utf8');
+  const extract = name => {
+    const start = source.indexOf('  '+(name==='batchAction'?'private ':'')+'async '+name+'(');
+    assert.ok(start >= 0);
+    return source.slice(start,source.indexOf('\n  }',start)+4)
+      .replace('private async','async').replace('action: () => Promise<void>','action')
+      .replace('): Promise<void>',')').replace("(phase: 'review' | 'confirm')","(phase)");
+  };
+  const handlers = new Function('return ({'+extract('reviewNextBatch')+','+extract('batchAction')+'})')();
+  for (const scenario of ['accept','busy','uninitialized','wrong-tab','wrong-section','unknown','preview','session-busy','live-drift','ui-drift','change-before-read','late-tab','late-view','late-unknown','read-error']) {
+    const t = transport();
+    const s = new BatchImportSession(t);
+    await s.start('/chosen'); await s.reviewNext(); await s.commitReviewed();
+    let finish, reads = 0, writes = 0;
+    t.review = () => { reads++; return new Promise((resolve,reject) => {
+      finish = () => scenario==='read-error' ? reject(Error('review')) : resolve(preview(1));
+    }); };
+    t.commit = async () => { writes++; return 2; };
+    const displayed = s.state;
+    const host = {busy:scenario==='busy',initialized:scenario!=='uninitialized',
+      section:scenario==='wrong-section'?'artworks':'settings',settingsTab:scenario==='wrong-tab'?'backup':'export',
+      metadataImportUnknown:scenario==='unknown',batchState:displayed,batchPreview:scenario==='preview'?preview(1):null,
+      batchSession:s,batchError:'',tr:x=>x,batchAction:handlers.batchAction,
+      change:{detectChanges(){if(scenario==='change-before-read')host.settingsTab='backup';}},
+      syncBatch(){this.batchState=s.state;this.batchPreview=s.preview;}};
+    if(scenario==='live-drift')host.batchState={...displayed,next:0};
+    if(scenario==='ui-drift')host.batchState={...displayed,packages:[displayed.packages[0],{sha256:a,artworks:2}]};
+    let unrelated;
+    if(scenario==='session-busy')unrelated=s.reviewNext();
+    const task=handlers.reviewNextBatch.call(host);
+    const duplicate=handlers.reviewNextBatch.call(host);
+    const dispatched=['accept','late-tab','late-view','late-unknown','read-error'].includes(scenario);
+    assert.equal(reads,dispatched||unrelated?1:0,scenario);
+    await duplicate;
+    if(scenario==='late-tab')host.settingsTab='backup';
+    if(scenario==='late-view')host.batchState=structuredClone(displayed);
+    if(scenario==='late-unknown')host.metadataImportUnknown=true;
+    if(finish)finish();
+    await task;
+    if(unrelated)await unrelated;
+    assert.equal(writes,0,scenario);
+    assert.equal(s.state.imported,1,scenario);
+    assert.equal(s.state.next,1,scenario);
+    assert.equal(s.state.phase,scenario==='accept'||unrelated?'confirm':'review',scenario);
+    assert.equal(Boolean(s.preview),scenario==='accept'||Boolean(unrelated),scenario);
+    assert.equal(host.busy,scenario==='busy',scenario);
+    if(scenario==='read-error')assert.match(host.batchError,/non riuscita/);
+  }
+});
