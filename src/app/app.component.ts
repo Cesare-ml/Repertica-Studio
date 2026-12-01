@@ -9,6 +9,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
 import { csvRegisterOptions, type CsvRegisterKind } from './csv-registers';
 import { PaymentPlanComponent } from './payment-plan.component';
+import { StudioDownloadComponent } from './studio-download.component';
 import { MediaCenterComponent } from './media-center.component';
 import { MediaEditorComponent } from './media-editor.component';
 import { BrochuresComponent } from './brochures.component';
@@ -75,7 +76,7 @@ const statusLabels: Record<ArtworkStatus, string> = {
 @Component({
   selector: 'rp-root',
   standalone: true,
-  imports: [CommonModule, FormsModule, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent],
+  imports: [CommonModule, FormsModule, StudioDownloadComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent],
   templateUrl: './app.component.html',
   styleUrls: ['./app.component.css']
 })

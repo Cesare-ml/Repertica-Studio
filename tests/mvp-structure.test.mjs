@@ -9,12 +9,15 @@ test('no cloud or Sites dependency in runtime', () => {
   const api = get('src/app/api.ts');
   assert.doesNotMatch(api, /fetch\(|axios|http:\/\/|https:\/\//);
   assert.doesNotMatch(cargo, /sqlx|postgres|aws-sdk/);
-  // The archive never depends on a network service. The only direct HTTP client is the optional Auctions
-  // connection (MVP 2), confined to one module, pinned to the Repertica origins and gated by ONLINE_ENABLED.
+  // These optional actions run only when the artist opens them. The local archive works offline.
   const sources = readdirSync(new URL('../src-tauri/src/', import.meta.url)).filter(file => file.endsWith('.rs'));
-  for (const file of sources.filter(file => file !== 'auction_online.rs')) {
+  for (const file of sources.filter(file => !['auction_online.rs', 'studio_download.rs'].includes(file))) {
     assert.doesNotMatch(get('src-tauri/src/' + file), /reqwest|rustls/, file);
   }
+  const downloader = get('src-tauri/src/studio_download.rs');
+  assert.match(downloader, /const STUDIO: &str = "https:\/\/studio\.repertica\.com\/api";/);
+  assert.match(downloader, /\.https_only\(true\)/);
+  assert.match(downloader, /reqwest::redirect::Policy::none\(\)/);
   const online = get('src-tauri/src/auction_online.rs');
   assert.match(online, /pub const ONLINE_ENABLED: bool = (false|true);/);
   assert.match(online, /const STUDIO_ORIGIN: &str = "https:\/\/studio\.repertica\.com";/);

@@ -26,6 +26,7 @@ mod updater;
 mod reveal;
 mod mail_watch;
 mod auction_online;
+mod studio_download;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -48,6 +49,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            studio_download::download_studio_artworks,
             business_mail::mail_list_accounts,
             business_mail::mail_save_account,
             business_mail::mail_remove_account,
