@@ -290,6 +290,7 @@ export class AppComponent implements OnInit {
   }
   editingGalleryCaptionId: string | null = null;
   editingGalleryCaption = '';
+  private editingGalleryCaptionSnapshot: string | null = null;
   artworkDialog = false;
   collectorDialog = false;
   saleDialog = false;
@@ -474,7 +475,12 @@ export class AppComponent implements OnInit {
     this.navigate('mail');
   }
   navigate(section: Section): void {
-    if (section !== this.section) this.galleryFileOperation = null;
+    if (section !== this.section) {
+      this.galleryFileOperation = null;
+      this.editingGalleryCaptionId = null;
+      this.editingGalleryCaption = '';
+      this.editingGalleryCaptionSnapshot = null;
+    }
     if (section !== this.section && (this.libraryPicker?.purpose === 'existing-cover' ||
         this.libraryPicker?.purpose === 'existing-gallery')) this.libraryPicker = null;
     if (section !== 'settings') this.clearMetadataImport();
@@ -1904,31 +1910,92 @@ export class AppComponent implements OnInit {
     this.newGallery = this.newGallery.map((p, i) => i === index ? { ...p, kind } : p);
   }
   async setGalleryKind(image: GalleryImage, kind: PhotoKind): Promise<void> {
-    if (this.busy || image.kind === kind) return;
-    await this.run(async () => {
-      const saved = await api.updateArtworkGalleryKind(image.id, kind);
-      this.galleryImages = this.galleryImages.map(i => i.id === image.id ? saved : i);
-    }, this.tr('Tipo di fotografia aggiornato'));
+    if (image.kind === kind || !PHOTO_KINDS.some(item => item.code === kind)) return;
+    await this.updateGalleryMetadata(image, 'kind', kind);
   }
   startGalleryCaptionEdit(image: GalleryImage): void {
-    if (this.busy) return;
+    if (!this.initialized || this.loading || this.busy ||
+        this.galleryArtwork?.id !== image.artwork_id || !this.galleryImages.includes(image)) return;
     this.editingGalleryCaptionId = image.id;
     this.editingGalleryCaption = image.caption ?? '';
+    this.editingGalleryCaptionSnapshot = JSON.stringify(image);
   }
   cancelGalleryCaptionEdit(): void {
     this.editingGalleryCaptionId = null;
     this.editingGalleryCaption = '';
+    this.editingGalleryCaptionSnapshot = null;
   }
   async saveGalleryCaption(image: GalleryImage): Promise<void> {
-    if (this.editingGalleryCaptionId !== image.id || this.galleryArtwork?.id !== image.artwork_id) return;
-    const caption = this.editingGalleryCaption;
-    await this.run(async () => {
-      const saved = await api.updateArtworkGalleryCaption(image.id, caption);
-      if (this.galleryArtwork?.id === saved.artwork_id) {
-        this.galleryImages = this.galleryImages.map(item => item.id === saved.id ? saved : item);
+    if (this.editingGalleryCaptionId !== image.id ||
+        this.editingGalleryCaptionSnapshot !== JSON.stringify(image)) return;
+    await this.updateGalleryMetadata(image, 'caption', this.editingGalleryCaption);
+  }
+  private async updateGalleryMetadata(image: GalleryImage, field: 'caption' | 'kind', value: string): Promise<void> {
+    const artwork = this.galleryArtwork;
+    const images = this.galleryImages;
+    if (!this.initialized || this.loading || this.busy || !artwork ||
+        image.artwork_id !== artwork.id || !images.includes(image)) return;
+    const section = this.section;
+    const snapshot = JSON.stringify(images);
+    const caption = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '') || null;
+    const expected = images.map(item => item === image ? {
+      ...item, ...(field === 'caption' ? { caption } : { kind: value })
+    } : item);
+    const operation = {};
+    this.galleryFileOperation = operation;
+    const current = () => this.galleryFileOperation === operation && this.initialized && !this.loading &&
+      this.section === section && this.galleryArtwork === artwork && this.galleryImages === images &&
+      JSON.stringify(images) === snapshot;
+    const stale = () => this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+    this.busy = true;
+    this.errorMessage = ''; this.notice = '';
+    try {
+      this.change.detectChanges();
+      const before = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      if (JSON.stringify(before) !== snapshot) {
+        this.galleryImages = before;
         this.cancelGalleryCaptionEdit();
+        this.errorMessage = stale();
+        return;
       }
-    }, this.tr('Didascalia aggiornata'));
+      if (field === 'caption' && (this.editingGalleryCaptionId !== image.id ||
+          this.editingGalleryCaption !== value || this.editingGalleryCaptionSnapshot !== JSON.stringify(image))) return;
+      let saved: GalleryImage;
+      try {
+        saved = field === 'caption' ? await api.updateArtworkGalleryCaption(image.id, value) :
+          await api.updateArtworkGalleryKind(image.id, value as PhotoKind);
+      } catch (error) {
+        if (current()) {
+          this.errorMessage = this.error(error);
+          try {
+            const updated = await api.listArtworkGallery(artwork.id);
+            if (current()) {
+              this.galleryImages = updated;
+              if (JSON.stringify(updated) !== snapshot) this.cancelGalleryCaptionEdit();
+            }
+          } catch { /* preserve original error */ }
+        }
+        return;
+      }
+      if (!current()) return;
+      const updated = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      this.galleryImages = updated;
+      this.cancelGalleryCaptionEdit();
+      if (JSON.stringify(saved) !== JSON.stringify(expected[images.indexOf(image)]) ||
+          JSON.stringify(updated) !== JSON.stringify(expected)) {
+        this.errorMessage = stale();
+        return;
+      }
+      this.notice = this.tr(field === 'caption' ? 'Didascalia aggiornata' : 'Tipo di fotografia aggiornato');
+    } catch (error) {
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      if (this.galleryFileOperation === operation) this.galleryFileOperation = null;
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   async moveGalleryPhoto(image: GalleryImage, direction: 'up' | 'down'): Promise<void> {
     const artwork = this.galleryArtwork;
