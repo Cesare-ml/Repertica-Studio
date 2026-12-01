@@ -711,8 +711,30 @@ export class AppComponent implements OnInit {
     });
   }
   async reviewNextBatch(): Promise<void> {
-    if (this.batchState?.phase !== 'review') return;
-    await this.batchAction(() => this.batchSession.reviewNext());
+    const state = this.batchState;
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.metadataImportUnknown || !state || state.phase !== 'review' || this.batchPreview) return;
+    const manifest = state.manifest, index = state.next, imported = state.imported, total = state.packages.length;
+    const entry = state.packages[index];
+    if (!entry) return;
+    const digest = entry.sha256, count = entry.artworks;
+    const matchesView = () => this.initialized && this.section === 'settings' && this.settingsTab === 'export' &&
+      !this.metadataImportUnknown && this.batchState === state && !this.batchPreview && state.phase === 'review' &&
+      state.manifest === manifest && state.next === index && state.imported === imported &&
+      state.packages.length === total && state.packages[index]?.sha256 === digest && state.packages[index]?.artworks === count;
+    const matchesSession = (phase: 'review' | 'confirm') => {
+      const active = this.batchSession.state;
+      return !this.batchSession.busy && active?.phase === phase && active.manifest === manifest &&
+        active.next === index && active.imported === imported && active.packages.length === total &&
+        active.packages[index]?.sha256 === digest && active.packages[index]?.artworks === count;
+    };
+    if (!matchesView() || !matchesSession('review') || this.batchSession.preview) return;
+    await this.batchAction(async () => {
+      this.change.detectChanges();
+      if (!matchesView() || !matchesSession('review') || this.batchSession.preview) return;
+      await this.batchSession.reviewNext();
+      // A late read is not consent. Keep already imported packages, but require a new review.
+      if (!matchesView() && matchesSession('confirm')) this.batchSession.discardReviewed();
+    });
   }
   async confirmReviewedBatch(): Promise<void> {
     const state = this.batchState, preview = this.batchPreview;

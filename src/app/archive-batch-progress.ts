@@ -75,6 +75,13 @@ export class BatchImportSession<P extends {digest: string; artworks: readonly un
       this.progress = next;
     } finally { this.pending = false; }
   }
+  discardReviewed(): void {
+    this.idle();
+    const state = this.progress;
+    if (!state || state.phase !== 'confirm' || !this.candidate) throw Error('batch_phase');
+    this.candidate = null;
+    this.progress = {...state, phase:'review'};
+  }
   async commitReviewed(): Promise<void> {
     this.idle();
     const state = this.progress;
