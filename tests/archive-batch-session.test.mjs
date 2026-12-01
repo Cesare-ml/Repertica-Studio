@@ -101,7 +101,7 @@ test('import confirmation handlers wait, refuse cancellation and reject stale pr
       const state = {phase:name==='resetBatchImport'?'unknown':'confirm',manifest:'manifest',next:0,imported:0,packages:[{sha256:'a',artworks:1}]};
       const batchPreview={digest:'a',artworks:[{}]};
       const host = {busy:false, initialized:true, section:'settings', settingsTab:name==='restoreSelectedBackup'?'backup':'export', batchState:name.includes('Batch')?state:null,
-        batchPreview, metadataImport:{digest:'b',artworks:[{}]}, metadataSource:'source', restoreCandidate:{directory:'synthetic'},
+        batchPreview, metadataImport:{digest:'b',artworks:[{}]}, metadataSource:'source', restoreCandidate:{directory:'synthetic',verified:true},
         tr:x=>x, batchAction:async f=>f(), batchSession:{busy:false,state:structuredClone(state),preview:structuredClone(batchPreview),commitReviewed:async()=>{writes++;},reset:()=>{writes++;}},
         syncBatch(){}, refresh:async()=>{}, loadAllocationPlan:async()=>{}, loadSchedule:async()=>{}, closeGallery(){},
         clearMetadataImport(){cleared++;this.metadataImport=null;this.metadataSource=null;},
@@ -227,7 +227,7 @@ test('restore owns the archive lock across native consent and replacement', asyn
     const handler=new Function('confirmed','api','return ({'+code+'})')(confirmed,api).restoreSelectedBackup;
     const host={busy:false,initialized:true,section:'settings',settingsTab:'backup',batchState:null,
       metadataImportUnknown:false,metadataImport:{digest:'synthetic'},metadataSource:'synthetic',
-      restoreCandidate:{directory:'/synthetic'},error:e=>String(e),change:{detectChanges(){}},
+      restoreCandidate:{directory:'/synthetic',verified:true},error:e=>String(e),change:{detectChanges(){}},
       clearMetadataImport(){this.metadataImport=null;this.metadataSource=null;},
       closeGallery(){},refresh:async()=>{},loadAllocationPlan:async()=>{},loadSchedule:async()=>{}};
     const pending=handler.call(host);
@@ -253,7 +253,7 @@ test('restore owns the archive lock across native consent and replacement', asyn
     await pending;
     assert.equal(host.busy,false,scenario+' lock released');
     assert.equal(writes.length,['accept','restore-error'].includes(scenario)?1:0,scenario+' writes');
-    if(scenario==='accept') assert.equal(host.restoreCandidate,null);
+    if(['accept','restore-error'].includes(scenario)) assert.equal(host.restoreCandidate,null);
     else assert.ok(host.restoreCandidate,scenario+' candidate retained');
     if(scenario==='dialog-error'||scenario==='restore-error') assert.match(host.errorMessage,/failed/);
     if(!['accept','restore-error'].includes(scenario)) assert.equal(host.metadataSource,'synthetic',scenario+' preview retained');
