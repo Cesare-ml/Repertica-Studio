@@ -1668,11 +1668,65 @@ export class AppComponent implements OnInit {
   }
   async moveGalleryPhoto(image: GalleryImage, direction: 'up' | 'down'): Promise<void> {
     const artwork = this.galleryArtwork;
-    if (!artwork || this.busy || image.artwork_id !== artwork.id) return;
-    const moved = await this.run(() => api.moveArtworkGalleryImage(artwork.id, image.id, direction),
-      this.tr('Ordine fotografie aggiornato'));
-    if (moved && this.galleryArtwork?.id === artwork.id) {
-      this.galleryImages = await api.listArtworkGallery(artwork.id);
+    const images = this.galleryImages;
+    if (!this.initialized || this.loading || this.busy || !artwork ||
+        image.artwork_id !== artwork.id || !images.includes(image) ||
+        (direction !== 'up' && direction !== 'down')) return;
+    const index = images.indexOf(image);
+    const neighbor = index + (direction === 'up' ? -1 : 1);
+    if (neighbor < 0 || neighbor >= images.length) return;
+    const section = this.section;
+    const snapshot = JSON.stringify(images);
+    const expected = images.map(item => item.id);
+    [expected[index], expected[neighbor]] = [expected[neighbor], expected[index]];
+    const operation = {};
+    this.galleryFileOperation = operation;
+    const current = () => this.galleryFileOperation === operation && this.initialized && !this.loading &&
+      this.section === section && this.galleryArtwork === artwork && this.galleryImages === images &&
+      JSON.stringify(images) === snapshot;
+    const stale = () => this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+    this.busy = true;
+    this.errorMessage = ''; this.notice = '';
+    try {
+      this.change.detectChanges();
+      // Confirm the displayed neighbor is still current before issuing the relative move.
+      const before = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      if (JSON.stringify(before) !== snapshot) {
+        this.galleryImages = before;
+        this.cancelGalleryCaptionEdit();
+        this.errorMessage = stale();
+        return;
+      }
+      try {
+        await api.moveArtworkGalleryImage(artwork.id, image.id, direction);
+      } catch (error) {
+        // A lost response does not authorize repeating a relative move.
+        if (current()) {
+          this.errorMessage = this.error(error);
+          try {
+            const updated = await api.listArtworkGallery(artwork.id);
+            if (current()) this.galleryImages = updated;
+          } catch { /* preserve original error */ }
+        }
+        return;
+      }
+      if (!current()) return;
+      const updated = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      this.galleryImages = updated;
+      if (JSON.stringify(updated.map(item => item.id)) !== JSON.stringify(expected) ||
+          updated.some((item, position) => item.artwork_id !== artwork.id || item.sort_order !== position + 1)) {
+        this.cancelGalleryCaptionEdit();
+        this.errorMessage = stale();
+        return;
+      }
+      this.notice = this.tr('Ordine fotografie aggiornato');
+    } catch (error) {
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      if (this.galleryFileOperation === operation) this.galleryFileOperation = null;
+      this.busy = false;
       this.change.detectChanges();
     }
   }
