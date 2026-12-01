@@ -990,9 +990,10 @@ mod tests {
             assert!(bids.body["items"][0]["bidderEmail"].as_str().unwrap().ends_with("@example.test"));
             let key = format!("cancel-e2e-{}", URL_SAFE_NO_PAD.encode(Sha256::digest(target.as_bytes()))[..20].to_string());
             let path = format!("/api/artist/auctions/{auction}/bids/{target}/cancellation");
-            let first = call("POST", path.clone(), Some(r#"{"reason":"Prova end-to-end dal Desktop"}"#.into()), Some(key.clone())).await;
+            let cancellation = serde_json::json!({"reason":"participant_request_confirmed","note":"Prova end-to-end dal Desktop"}).to_string();
+            let first = call("POST", path.clone(), Some(cancellation.clone()), Some(key.clone())).await;
             assert!(first.status == 201 || first.status == 200, "status {}", first.status);
-            let replay = call("POST", path, Some(r#"{"reason":"Prova end-to-end dal Desktop"}"#.into()), Some(key)).await;
+            let replay = call("POST", path, Some(cancellation), Some(key)).await;
             assert_eq!(replay.status, 200, "idempotent replay");
             let after = call("GET", format!("/api/artist/auctions/{auction}/bids"), None, None).await;
             let cancelled = after.body["items"].as_array().unwrap().iter().find(|b| b["bidId"] == target.as_str()).unwrap();
