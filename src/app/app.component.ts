@@ -853,18 +853,20 @@ export class AppComponent implements OnInit {
     finally { this.busy = false; this.change.detectChanges(); }
   }
   async confirmMetadataImport(): Promise<void> {
-    if (this.busy || !this.initialized || this.batchState || this.metadataImportUnknown || !this.metadataImport || this.metadataSource === null) return;
-    const source = this.metadataSource, preview = this.metadataImport, section = this.section;
-    const digest = preview.digest;
-    if (!(await confirmed(this.tr('Importare tutti i record in anteprima? Nessun record esistente sarà sostituito.')))) return;
-    if (this.busy || !this.initialized || this.batchState || this.metadataImportUnknown || this.metadataSource !== source || this.metadataImport !== preview || this.section !== section) return;
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown || !this.metadataImport || this.metadataSource === null) return;
+    const source = this.metadataSource, preview = this.metadataImport;
+    const digest = preview.digest, expectedCount = preview.artworks.length;
+    // Keep consent, the single native commit and its readback exclusive.
     this.busy = true;
-    this.clearMetadataImport();
     try {
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Importare tutti i record in anteprima? Nessun record esistente sarà sostituito.')))) return;
+      if (!this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown || this.metadataSource !== source || this.metadataImport !== preview || preview.digest !== digest || preview.artworks.length !== expectedCount) return;
+      this.clearMetadataImport();
       // A rejected IPC or inconsistent acknowledgement can hide a committed write.
       try {
         const count = await api.importArtworkMetadata(source, digest);
-        if (count === preview.artworks.length && Number.isSafeInteger(count) && count > 0) {
+        if (count === expectedCount && Number.isSafeInteger(count) && count > 0) {
           this.metadataImported = count;
         } else {
           this.metadataImportUnknown = true;

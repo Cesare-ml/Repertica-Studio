@@ -99,7 +99,7 @@ test('import confirmation handlers wait, refuse cancellation and reject stale pr
       const confirmed=()=>new Promise(resolve=>{answer=resolve;});
       const api={importArtworkMetadata:async()=>{writes++;return 1;},restoreBackup:async()=>{writes++;return {previousArchive:'synthetic'};}};
       const state = {phase:name==='resetBatchImport'?'unknown':'confirm'};
-      const host = {busy:false, initialized:true, section:'settings', batchState:name.includes('Batch')?state:null,
+      const host = {busy:false, initialized:true, section:'settings', settingsTab:name==='restoreSelectedBackup'?'backup':'export', batchState:name.includes('Batch')?state:null,
         batchPreview:{digest:'a'}, metadataImport:{digest:'b',artworks:[{}]}, metadataSource:'source', restoreCandidate:{directory:'synthetic'},
         tr:x=>x, batchAction:async f=>f(), batchSession:{commitReviewed:async()=>{writes++;},reset:()=>{writes++;}},
         syncBatch(){}, refresh:async()=>{}, loadAllocationPlan:async()=>{}, loadSchedule:async()=>{}, closeGallery(){},
@@ -140,7 +140,7 @@ test('single import requires exact acknowledgement and prevents blind retry afte
       return 1;
     }};
     const handlers=new Function('confirmed','api','return ({'+extract('confirmMetadataImport')+','+extract('acknowledgeMetadataImport')+'})')(()=>Promise.resolve(answer),api);
-    const host={busy:false,initialized:true,section:'settings',batchState:null,metadataImportUnknown:false,
+    const host={busy:false,initialized:true,section:'settings',settingsTab:'export',batchState:null,metadataImportUnknown:false,
       metadataImport:{digest:'synthetic',artworks:[{}]},metadataSource:'source',metadataImported:null,tr:x=>x,
       clearMetadataImport(){this.metadataImport=null;this.metadataSource=null;this.metadataImported=null;},
       refresh:async()=>{refreshes++;if(scenario==='refresh-failed')throw Error('refresh failed');},
@@ -256,5 +256,67 @@ test('restore owns the archive lock across native consent and replacement', asyn
     else assert.ok(host.restoreCandidate,scenario+' candidate retained');
     if(scenario==='dialog-error'||scenario==='restore-error') assert.match(host.errorMessage,/failed/);
     if(!['accept','restore-error'].includes(scenario)) assert.equal(host.metadataSource,'synthetic',scenario+' preview retained');
+  }
+});
+
+test('single import holds the archive lock from native consent through readback', async () => {
+  const {readFileSync} = await import('node:fs');
+  const source = readFileSync(new URL('../src/app/app.component.ts', import.meta.url), 'utf8');
+  const start = source.indexOf('  async confirmMetadataImport(): Promise<void> {');
+  assert.ok(start >= 0);
+  const code = source.slice(start, source.indexOf('\n  }', start)+4).replace('(): Promise<void>', '()');
+  for (const scenario of ['accept','cancel','section','tab','preview','source','digest','count','batch','unknown','uninitialized','busy-entry','wrong-tab-entry','lost','bad-count']) {
+    const dialogs=[], writes=[];
+    let finishWrite, finishRefresh, refreshes=0, clears=0;
+    const confirmed=()=>new Promise(resolve=>dialogs.push(resolve));
+    const api={importArtworkMetadata:(...args)=>{
+      writes.push(args);
+      return new Promise((resolve,reject)=>{finishWrite=()=>scenario==='lost'?reject(Error('lost')):resolve(scenario==='bad-count'?2:1);});
+    }};
+    const handler=new Function('confirmed','api','return ({'+code+'})')(confirmed,api).confirmMetadataImport;
+    const host={busy:scenario==='busy-entry',initialized:true,section:'settings',settingsTab:scenario==='wrong-tab-entry'?'archive':'export',
+      batchState:null,metadataImportUnknown:false,metadataImported:null,metadataImport:{digest:'pinned',artworks:[{}]},metadataSource:'synthetic',
+      tr:x=>x,error:String,change:{detectChanges(){}},
+      clearMetadataImport(){clears++;this.metadataImport=null;this.metadataSource=null;this.metadataImported=null;},
+      refresh:()=>{refreshes++;return new Promise(resolve=>{finishRefresh=resolve;});}};
+    const pending=handler.call(host);
+    const duplicate=handler.call(host);
+    const blocked=['busy-entry','wrong-tab-entry'].includes(scenario);
+    assert.equal(dialogs.length,blocked?0:1,scenario+' exclusive dialog');
+    assert.equal(host.busy,scenario!=='wrong-tab-entry',scenario+' consent lock');
+    assert.equal(writes.length,0);
+    assert.equal(clears,0);
+    await duplicate;
+    if(scenario==='section') host.section='artworks';
+    if(scenario==='tab') host.settingsTab='profile';
+    if(scenario==='preview') host.metadataImport={...host.metadataImport};
+    if(scenario==='source') host.metadataSource='different';
+    if(scenario==='digest') host.metadataImport.digest='different';
+    if(scenario==='count') host.metadataImport.artworks.push({});
+    if(scenario==='batch') host.batchState={phase:'review'};
+    if(scenario==='unknown') host.metadataImportUnknown=true;
+    if(scenario==='uninitialized') host.initialized=false;
+    const dispatch=['accept','lost','bad-count'].includes(scenario);
+    if(!blocked) dialogs[0](scenario!=='cancel');
+    if(dispatch){
+      await Promise.resolve();
+      assert.deepEqual(writes,[['synthetic','pinned']],scenario+' pinned native arguments');
+      assert.equal(host.busy,true);
+      assert.equal(clears,1);
+      await handler.call(host);
+      finishWrite();
+      await Promise.resolve();
+      assert.equal(host.busy,true,scenario+' lock during refresh');
+      assert.equal(refreshes,1);
+      await handler.call(host);
+      finishRefresh();
+    }
+    await pending;
+    assert.equal(host.busy,scenario==='busy-entry',scenario+' released own lock');
+    assert.equal(writes.length,dispatch?1:0,scenario+' no duplicate write');
+    assert.equal(refreshes,dispatch?1:0);
+    assert.equal(clears,dispatch?1:0,scenario+' preserve uncommitted preview');
+    assert.equal(host.metadataImported,scenario==='accept'?1:null);
+    assert.equal(host.metadataImportUnknown,['lost','bad-count','unknown'].includes(scenario));
   }
 });
