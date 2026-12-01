@@ -446,3 +446,127 @@ test('batch unknown acknowledgement cannot reset another session or bypass nativ
     if(scenario==='dialog-error')assert.match(host.batchError,/non riuscita/);
   }
 });
+
+
+test('batch folder picker binds the export view and preserves a prior preview until successful preflight', async () => {
+  const {readFileSync} = await import('node:fs');
+  const source = readFileSync(new URL('../src/app/app.component.ts', import.meta.url), 'utf8');
+  const extract = name => {
+    const start = source.indexOf('  '+(name==='batchAction'?'private ':'')+'async '+name+'(');
+    assert.ok(start >= 0);
+    return source.slice(start,source.indexOf('\n  }',start)+4)
+      .replace('private async','async').replace('action: () => Promise<void>','action').replace('): Promise<void>',')');
+  };
+  for (const scenario of ['accept','cancel','tab-entry','busy-entry','unknown-entry','session-entry','tab-picker','section-picker','preview-picker','unknown-picker','picker-error','preflight-error','tab-preflight','preview-preflight','unknown-preflight']) {
+    const previous={digest:'old',artworks:[{}]};
+    const replacement={digest:'replacement',artworks:[{}]};
+    let state=scenario==='session-entry'?{phase:'review',next:0,imported:0}:null;
+    let pending=false,choose,finish,clears=0,stops=0,resets=0;
+    const dialogs=[],starts=[];
+    const session={
+      get state(){return state;},get preview(){return null;},get busy(){return pending;},
+      start(directory){starts.push(directory);pending=true;return new Promise((resolve,reject)=>{finish=()=>{
+        pending=false;
+        if(scenario==='preflight-error')reject(Error('invalid manifest'));
+        else {state={phase:'review',next:0,imported:0};resolve();}
+      };});},
+      stop(){stops++;state={...state,phase:'stopped'};},
+      reset(){resets++;state=null;}
+    };
+    const host={busy:scenario==='busy-entry',initialized:true,section:'settings',settingsTab:scenario==='tab-entry'?'backup':'export',batchState:null,
+      metadataImportUnknown:scenario==='unknown-entry',metadataImport:previous,metadataSource:'old-source',batchSession:session,batchError:'',tr:x=>x,
+      change:{detectChanges(){}},syncBatch(){this.batchState=session.state;this.batchPreview=null;},
+      clearMetadataImport(){clears++;this.metadataImport=null;this.metadataSource=null;}
+    };
+    const open=(options)=>{dialogs.push(options);return new Promise((resolve,reject)=>{choose=()=>scenario==='picker-error'?reject(Error('picker')):resolve(scenario==='cancel'?null:'/synthetic');});};
+    const handlers=new Function('open','return ({'+extract('chooseBatchFolder')+','+extract('batchAction')+'})')(open);
+    host.batchAction=handlers.batchAction;
+    const task=handlers.chooseBatchFolder.call(host),duplicate=handlers.chooseBatchFolder.call(host);
+    const blocked=['tab-entry','busy-entry','unknown-entry','session-entry'].includes(scenario);
+    assert.equal(dialogs.length,blocked?0:1,scenario);
+    assert.equal(starts.length,0);
+    assert.equal(clears,0);
+    await duplicate;
+    if(scenario==='tab-picker')host.settingsTab='backup';
+    if(scenario==='section-picker')host.section='artworks';
+    if(scenario==='preview-picker')host.metadataImport=replacement;
+    if(scenario==='unknown-picker')host.metadataImportUnknown=true;
+    if(!blocked)choose();
+    const dispatch=['accept','preflight-error','tab-preflight','preview-preflight','unknown-preflight'].includes(scenario);
+    if(dispatch){
+      await Promise.resolve();
+      assert.deepEqual(starts,['/synthetic']);
+      assert.equal(host.busy,true);
+      assert.equal(clears,0,'do not clear preview before preflight');
+      if(scenario==='tab-preflight')host.settingsTab='backup';
+      if(scenario==='preview-preflight')host.metadataImport=replacement;
+      if(scenario==='unknown-preflight')host.metadataImportUnknown=true;
+      finish();
+    }
+    await task;
+    const stalePreflight=scenario.endsWith('-preflight');
+    assert.equal(starts.length,dispatch?1:0,scenario);
+    assert.equal(host.busy,scenario==='busy-entry');
+    assert.equal(clears,scenario==='accept'?1:0);
+    assert.equal(stops,stalePreflight?1:0);
+    assert.equal(resets,stalePreflight?1:0);
+    assert.equal(host.metadataImport,scenario==='accept'?null:scenario.startsWith('preview-')?replacement:previous);
+    if(scenario==='accept')assert.equal(host.batchState.phase,'review');
+    else if(!blocked)assert.equal(host.batchState,null);
+    if(['picker-error','preflight-error'].includes(scenario))assert.match(host.batchError,/non riuscita/);
+  }
+});
+
+test('single file preview ignores obsolete reads and validations and cannot retain an old confirmable file after a current failure', async () => {
+  const {readFileSync} = await import('node:fs');
+  const source = readFileSync(new URL('../src/app/app.component.ts', import.meta.url), 'utf8');
+  const start=source.indexOf('  async chooseMetadataImport(event: Event): Promise<void> {');
+  assert.ok(start>=0);
+  const code=source.slice(start,source.indexOf('\n  }',start)+4).replace('event: Event','event').replace('): Promise<void>',')').replace(' as HTMLInputElement','');
+  for(const scenario of ['accept','no-file','busy-entry','tab-entry','unknown-entry','batch-entry','tab-read','section-read','preview-read','unknown-read','read-error','tab-preview','preview-preview','unknown-preview','preview-error']){
+    const previous={digest:'old',artworks:[{}]},next={digest:'new',artworks:[{},{}]},replacement={digest:'replacement',artworks:[{}]};
+    const file={name:'synthetic.json'},input={value:'file',files:scenario==='no-file'?[]:[file]};
+    let finishRead,finishPreview,clears=0,errors=0;
+    const reads=[],previews=[];
+    const readImportFile=f=>{reads.push(f);return new Promise((resolve,reject)=>{finishRead=()=>scenario==='read-error'?reject(Error('read')):resolve('new-source');});};
+    const api={previewArtworkMetadata:s=>{previews.push(s);return new Promise((resolve,reject)=>{finishPreview=()=>scenario==='preview-error'?reject(Error('preview')):resolve(next);});}};
+    const host={busy:scenario==='busy-entry',initialized:true,section:'settings',settingsTab:scenario==='tab-entry'?'backup':'export',batchState:scenario==='batch-entry'?{}:null,
+      metadataImportUnknown:scenario==='unknown-entry',metadataImport:previous,metadataSource:'old-source',change:{detectChanges(){}},
+      clearMetadataImport(){clears++;this.metadataImport=null;this.metadataSource=null;},
+      showMetadataImportError(){errors++;}
+    };
+    const handler=new Function('readImportFile','api','return ({'+code+'})')(readImportFile,api).chooseMetadataImport;
+    const task=handler.call(host,{target:input}),duplicate=handler.call(host,{target:{value:'file',files:[file]}});
+    const blocked=['no-file','busy-entry','tab-entry','unknown-entry','batch-entry'].includes(scenario);
+    // No-file cancellation does not start anything; a later selection is a distinct action.
+    if(scenario==='no-file'){assert.equal(reads.length,1);finishRead();await Promise.resolve();finishPreview();await duplicate;await task;assert.equal(host.metadataImport,next);continue;}
+    assert.equal(reads.length,blocked?0:1,scenario);
+    assert.equal(clears,0);
+    assert.equal(input.value,'');
+    await duplicate;
+    if(scenario==='tab-read')host.settingsTab='backup';
+    if(scenario==='section-read')host.section='artworks';
+    if(scenario==='preview-read')host.metadataImport=replacement;
+    if(scenario==='unknown-read')host.metadataImportUnknown=true;
+    if(!blocked)finishRead();
+    const dispatch=['accept','tab-preview','preview-preview','unknown-preview','preview-error'].includes(scenario);
+    if(dispatch){
+      await Promise.resolve();
+      assert.deepEqual(previews,['new-source']);
+      assert.equal(host.busy,true);
+      assert.equal(clears,0);
+      if(scenario==='tab-preview')host.settingsTab='backup';
+      if(scenario==='preview-preview')host.metadataImport=replacement;
+      if(scenario==='unknown-preview')host.metadataImportUnknown=true;
+      finishPreview();
+    }
+    await task;
+    const failed=['read-error','preview-error'].includes(scenario);
+    assert.equal(previews.length,dispatch?1:0,scenario);
+    assert.equal(host.busy,scenario==='busy-entry');
+    assert.equal(errors,failed?1:0);
+    assert.equal(clears,scenario==='accept'||failed?1:0);
+    assert.equal(host.metadataImport,scenario==='accept'?next:failed?null:scenario.startsWith('preview-')&&scenario!=='preview-error'?replacement:previous);
+    assert.equal(host.metadataSource,scenario==='accept'?'new-source':failed?null:'old-source');
+  }
+});

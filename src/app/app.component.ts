@@ -766,12 +766,27 @@ export class AppComponent implements OnInit {
     }
   }
   async chooseBatchFolder(): Promise<void> {
-    if (this.batchState || this.metadataImportUnknown) return;
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown || this.batchSession.busy || this.batchSession.state) return;
+    const previous = this.metadataImport, previousSource = this.metadataSource;
+    const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'export' &&
+      !this.batchState && !this.metadataImportUnknown && this.metadataImport === previous && this.metadataSource === previousSource;
     await this.batchAction(async () => {
+      this.change.detectChanges();
+      // Read through a function: start() may change the state after the initial guard.
+      const readSessionState = () => this.batchSession.state;
       const directory = await open({directory:true, multiple:false, title:this.tr('Scegli cartella di migrazione')});
-      if (typeof directory !== 'string') return;
-      this.clearMetadataImport();
+      if (typeof directory !== 'string' || !directory || !current() || this.batchSession.busy || readSessionState()) return;
       await this.batchSession.start(directory);
+      // Preflight is read-only. Discard only this untouched new session if its view became stale.
+      if (!current()) {
+        const started = readSessionState();
+        if (started?.phase === 'review' && started.next === 0 && started.imported === 0) {
+          this.batchSession.stop();
+          this.batchSession.reset();
+        }
+        return;
+      }
+      this.clearMetadataImport();
     });
   }
   async reviewNextBatch(): Promise<void> {
@@ -880,18 +895,27 @@ export class AppComponent implements OnInit {
     const input = event.target as HTMLInputElement;
     const file = input.files?.[0];
     input.value = '';
-    if (!file || this.busy || !this.initialized || this.batchState || this.metadataImportUnknown) return;
-    this.clearMetadataImport();
+    if (!file || this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown) return;
+    const previous = this.metadataImport, previousSource = this.metadataSource;
+    const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'export' &&
+      !this.batchState && !this.metadataImportUnknown && this.metadataImport === previous && this.metadataSource === previousSource;
     this.busy = true;
     try {
+      this.change.detectChanges();
       const source = await readImportFile(file);
+      if (!current()) return;
       const preview = await api.previewArtworkMetadata(source);
-      if (this.section === 'settings') {
-        this.metadataSource = source;
-        this.metadataImport = preview;
+      if (!current()) return;
+      this.clearMetadataImport();
+      this.metadataSource = source;
+      this.metadataImport = preview;
+    } catch (error) {
+      // Do not leave an older file ready to confirm after an explicit replacement failed.
+      if (current()) {
+        this.clearMetadataImport();
+        this.showMetadataImportError(error);
       }
-    } catch (error) { this.showMetadataImportError(error); }
-    finally { this.busy = false; this.change.detectChanges(); }
+    } finally { this.busy = false; this.change.detectChanges(); }
   }
   async confirmMetadataImport(): Promise<void> {
     if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown || !this.metadataImport || this.metadataSource === null) return;
