@@ -1,0 +1,299 @@
+use super::*;
+use crate::{backup, db};
+use std::fs;
+use std::io::{BufRead, BufReader, Cursor, Read, Write};
+use std::net::TcpListener;
+use std::path::Path;
+use std::thread;
+
+fn row(id: i64, owner: i64, title: &str) -> Value {
+    json!({"id":id, "id_utente_proprietario":owner, "titolo":title, "codice_archivio":format!("A-{id}"),
+        "stato":"RISERVATA", "anno_realizzazione":"2025", "larghezza_cm":"25.5", "altezza_cm":50, "firma_presente":true})
+}
+
+fn image() -> Vec<u8> {
+    let mut buffer = Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 3)
+        .write_to(&mut buffer, image::ImageFormat::Png)
+        .unwrap();
+    buffer.into_inner()
+}
+
+fn fixture() -> (tempfile::TempDir, Database) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = db::open(dir.path().join("archive")).unwrap();
+    db.conn.lock().unwrap().execute_batch(TABLE).unwrap();
+    (dir, db)
+}
+
+fn save(db: &Database, value: &Value, owner: i64, cover: Option<&[u8]>) -> Result<Action, String> {
+    let work = Work::read(value, owner).unwrap();
+    apply(db, owner, &work, &work.digest().unwrap(), cover)
+}
+
+#[test]
+fn imported_cover_and_mapping_survive_an_offline_backup_restore() {
+    let (dir, db) = fixture();
+    let remote = row(1, 11, "Paesaggio");
+    let png = image();
+    assert!(matches!(
+        save(&db, &remote, 11, Some(&png)),
+        Ok(Action::New)
+    ));
+    let (path, status, width): (String, String, f64) = db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row("SELECT image_path,status,width_cm FROM artworks", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(status, "reserved");
+    assert_eq!(width, 25.5);
+    assert_eq!(fs::read(db.directory.join(&path)).unwrap(), png);
+    assert!(matches!(
+        save(&db, &remote, 11, Some(&png)),
+        Ok(Action::Same)
+    ));
+    let dest = dir.path().join("backups");
+    fs::create_dir(&dest).unwrap();
+    let snapshot = backup::create_backup_core(&db, &dest).unwrap();
+    backup::inspect_backup_core(Path::new(&snapshot.directory)).unwrap();
+    let restored = db::open(dir.path().join("restored")).unwrap();
+    backup::restore_backup_core(&restored, Path::new(&snapshot.directory)).unwrap();
+    assert_eq!(fs::read(restored.directory.join(&path)).unwrap(), png);
+    assert!(matches!(
+        save(&restored, &remote, 11, None),
+        Ok(Action::Same)
+    ));
+}
+
+#[test]
+fn updates_keep_local_changes_and_disambiguate_accounts_and_codes() {
+    let (_dir, db) = fixture();
+    let mut value = row(1, 11, "First");
+    let png = image();
+    assert!(matches!(save(&db, &value, 11, Some(&png)), Ok(Action::New)));
+    let id: String = db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row("SELECT id FROM artworks", [], |r| r.get(0))
+        .unwrap();
+    value["titolo"] = json!("Second");
+    value["codice_archivio"] = json!("renamed");
+    value["stato"] = json!("VENDUTA");
+    assert!(matches!(
+        save(&db, &value, 11, None),
+        Ok(Action::Update(..))
+    ));
+    let (code, title, status, cover): (String, String, String, Option<String>) = db
+        .conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT code,title,status,image_path FROM artworks WHERE id=?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        (code.as_str(), title.as_str(), status.as_str()),
+        ("renamed", "Second", "archived")
+    );
+    assert!(cover.is_none());
+    assert_eq!(fs::read_dir(db.directory.join("media")).unwrap().count(), 0);
+    db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE artworks SET title='Edited locally', updated_at='local time' WHERE id=?1",
+            [&id],
+        )
+        .unwrap();
+    value["titolo"] = json!("Third");
+    assert!(matches!(save(&db, &value, 11, None), Ok(Action::Conflict)));
+    let mut other = row(1, 18, "Other account");
+    other["codice_archivio"] = json!("renamed");
+    assert!(matches!(save(&db, &other, 18, None), Ok(Action::Conflict)));
+    other["codice_archivio"] = Value::Null;
+    assert!(matches!(save(&db, &other, 18, None), Ok(Action::New)));
+    let conn = db.conn.lock().unwrap();
+    assert_eq!(
+        conn.query_row("SELECT COUNT(*) FROM artworks", [], |r| r
+            .get::<_, usize>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        conn.query_row("SELECT title FROM artworks WHERE id=?1", [id], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "Edited locally"
+    );
+}
+
+#[test]
+fn rejected_or_partially_written_works_can_be_retried_without_orphans() {
+    let (_dir, db) = fixture();
+    let data = row(7, 3, "Artwork");
+    let png = image();
+    assert!(save(&db, &data, 3, Some(b"bad picture")).is_err());
+    db.conn.lock().unwrap().execute_batch("CREATE TRIGGER stop_mapping BEFORE INSERT ON studio_online_downloads BEGIN SELECT RAISE(ABORT,'busy'); END;").unwrap();
+    assert!(save(&db, &data, 3, Some(&png)).is_err());
+    assert_eq!(
+        db.conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM artworks", [], |r| r
+                .get::<_, usize>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(fs::read_dir(db.directory.join("media")).unwrap().count(), 0);
+    db.conn
+        .lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER stop_mapping")
+        .unwrap();
+    assert!(matches!(save(&db, &data, 3, Some(&png)), Ok(Action::New)));
+}
+
+struct Reply {
+    method: &'static str,
+    path: &'static str,
+    status: u16,
+    content: Vec<u8>,
+}
+fn api_server(replies: Vec<Reply>) -> (String, thread::JoinHandle<()>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let base = format!("http://{}/api", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        for reply in replies {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            assert!(first.starts_with(&format!("{} /api/{} ", reply.method, reply.path)));
+            let mut headers = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                headers.push_str(&line.to_lowercase());
+            }
+            if reply.method == "POST" {
+                assert!(!headers.contains("authorization:"));
+                let length: usize = headers
+                    .lines()
+                    .find_map(|s| s.strip_prefix("content-length: "))
+                    .unwrap()
+                    .trim()
+                    .parse()
+                    .unwrap();
+                let mut payload = vec![0; length];
+                reader.read_exact(&mut payload).unwrap();
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&payload).unwrap(),
+                    json!({"email":"artist@example.test","password":"fixture-password"})
+                );
+            } else {
+                assert!(headers.contains("authorization: bearer fixture-session"));
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {} response\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                reply.status,
+                reply.content.len()
+            )
+            .unwrap();
+            stream.write_all(&reply.content).unwrap();
+        }
+    });
+    (base, server)
+}
+fn catalog_replies(rows: &Value) -> Vec<Reply> {
+    vec![
+        Reply {
+            method: "POST",
+            path: "auth/login",
+            status: 200,
+            content: br#"{"accessToken":"fixture-session"}"#.to_vec(),
+        },
+        Reply {
+            method: "GET",
+            path: "auth/user",
+            status: 200,
+            content: br#"{"id":11}"#.to_vec(),
+        },
+        Reply {
+            method: "GET",
+            path: "opere",
+            status: 200,
+            content: serde_json::to_vec(rows).unwrap(),
+        },
+    ]
+}
+fn fetch(db: &Database, replies: Vec<Reply>) -> Result<DownloadReport, String> {
+    crate::auction_online::crypto_provider();
+    let client = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let (base, server) = api_server(replies);
+    let result = tauri::async_runtime::block_on(download(
+        db,
+        &client,
+        &base,
+        "artist@example.test".into(),
+        "fixture-password".into(),
+        |_, _| {},
+    ));
+    server.join().unwrap();
+    result
+}
+#[test]
+fn authenticated_download_recovers_after_interruption_and_skips_foreign_artworks() {
+    let (_dir, db) = fixture();
+    let first = row(1, 11, "One");
+    let mut second = row(2, 11, "Two");
+    second["id_upload_immagine_principale"] = json!(52);
+    let mut foreign = row(3, 19, "Hidden");
+    foreign["id_upload_immagine_principale"] = json!(53);
+    let catalog = json!([first, second, foreign]);
+    let cover = |status, content| Reply {
+        method: "GET",
+        path: "media/52/download?version=current",
+        status,
+        content,
+    };
+    let mut interrupted = catalog_replies(&catalog);
+    interrupted.push(cover(401, vec![]));
+    let partial = fetch(&db, interrupted).unwrap();
+    assert_eq!(partial.added, 1);
+    assert!(partial.incomplete);
+    let mut resumed = catalog_replies(&catalog);
+    resumed.push(cover(200, image()));
+    let complete = fetch(&db, resumed).unwrap();
+    assert_eq!(
+        (complete.added, complete.unchanged, complete.failed),
+        (1, 1, 0)
+    );
+    assert!(!complete.incomplete);
+    let repeat = fetch(&db, catalog_replies(&catalog)).unwrap();
+    assert_eq!((repeat.added, repeat.updated, repeat.unchanged), (0, 0, 2));
+    assert_eq!(
+        db.conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT count(*) FROM artworks", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+}

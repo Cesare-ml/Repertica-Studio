@@ -161,7 +161,7 @@ pub(crate) struct Pkce {
     pub(crate) state: String,
 }
 
-fn crypto_provider() {
+pub(crate) fn crypto_provider() {
     if rustls::crypto::CryptoProvider::get_default().is_none() {
         // Fails only if another provider was installed concurrently, which is equally fine.
         let _ = rustls::crypto::ring::default_provider().install_default();
