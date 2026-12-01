@@ -1891,28 +1891,94 @@ export class AppComponent implements OnInit {
   async makeGalleryPrimary(image: GalleryImage): Promise<void> {
     const artwork = this.galleryArtwork;
     const images = this.galleryImages;
-    const isCurrent = () => !!artwork && this.galleryArtwork === artwork &&
-      image.artwork_id === artwork.id && this.galleryImages === images && images.includes(image);
-    if (!artwork || !(await this.confirmPhotoChange(this.tr('Impostare questa foto come principale? La precedente, se presente, resterà in galleria. La didascalia della foto scelta non verrà trasferita.'), isCurrent))) return;
-    if (this.busy || !isCurrent()) return;
-    const promoted = await this.run(async () => {
-      await api.promoteArtworkGalleryImage(artwork.id, image.id);
-      // Refresh must reload the cover instead of reusing the previous thumbnail.
-      delete this.thumbnails[artwork.id];
-    }, this.tr('Fotografia principale aggiornata'));
-    if (!promoted || !isCurrent()) return;
+    const archive = this.artworks;
+    if (!this.initialized || this.loading || this.busy || !artwork ||
+        image.artwork_id !== artwork.id || !images.includes(image) ||
+        !image.image_path || artwork.image_path === image.image_path) return;
+    const section = this.section;
+    const artworkSnapshot = JSON.stringify(artwork);
+    const gallerySnapshot = JSON.stringify(images);
+    const expected = artwork.image_path ? images.map(item => item === image ?
+      { ...item, image_path: artwork.image_path, caption: null, kind: 'OTHER' } : item) :
+      images.filter(item => item !== image);
+    const operation = {};
+    this.galleryFileOperation = operation;
+    const current = () => this.galleryFileOperation === operation && this.initialized && !this.loading &&
+      this.section === section && this.galleryArtwork === artwork && this.galleryImages === images &&
+      this.artworks === archive && JSON.stringify(artwork) === artworkSnapshot &&
+      JSON.stringify(images) === gallerySnapshot;
+    const stale = () => this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+    this.busy = true;
+    this.errorMessage = ''; this.notice = '';
     try {
-      const updated = await api.listArtworkGallery(artwork.id);
-      if (!isCurrent()) return;
-      this.galleryArtwork = this.artworks.find(item => item.id === artwork.id) ?? artwork;
-      this.galleryPreviews = {};
-      this.cancelGalleryCaptionEdit();
-      this.galleryImages = updated;
-      if (updated.length) await this.loadGalleryPreview(updated[0]);
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Impostare questa foto come principale? La precedente, se presente, resterà in galleria. La didascalia della foto scelta non verrà trasferita.'))) || !current()) return;
+      let [latestArtworks, latestImages] = await Promise.all([
+        api.listArtworks(), api.listArtworkGallery(artwork.id)
+      ]);
+      if (!current()) return;
+      const applyReadback = () => {
+        const latest = latestArtworks.find(item => item.id === artwork.id) ?? null;
+        if (latest?.image_path !== artwork.image_path) delete this.thumbnails[artwork.id];
+        this.artworks = latestArtworks;
+        this.galleryArtwork = latest;
+        this.galleryImages = latest ? latestImages : [];
+        this.galleryPreviews = {};
+        this.cancelGalleryCaptionEdit();
+      };
+      if (JSON.stringify(latestArtworks.find(item => item.id === artwork.id)) !== artworkSnapshot ||
+          JSON.stringify(latestImages) !== gallerySnapshot) {
+        applyReadback();
+        this.errorMessage = stale();
+        return;
+      }
+      // A lost response might still mean the swap was committed. Invalidate the
+      // cached cover before dispatch, and never retry an uncertain write.
+      delete this.thumbnails[artwork.id];
+      let writeFailed = false;
+      let failure = '';
+      try {
+        await api.promoteArtworkGalleryImage(artwork.id, image.id);
+      } catch (error) {
+        writeFailed = true;
+        failure = this.error(error);
+      }
+      if (!current()) return;
+      try {
+        [latestArtworks, latestImages] = await Promise.all([
+          api.listArtworks(), api.listArtworkGallery(artwork.id)
+        ]);
+      } catch (error) {
+        if (current()) this.errorMessage = writeFailed ? failure : this.error(error);
+        return;
+      }
+      if (!current()) return;
+      const latest = latestArtworks.find(item => item.id === artwork.id);
+      const verified = !!latest && latest.image_path === image.image_path &&
+        latest.updated_at !== artwork.updated_at &&
+        JSON.stringify({ ...latest, image_path: artwork.image_path, updated_at: artwork.updated_at }) === artworkSnapshot &&
+        JSON.stringify(latestImages) === JSON.stringify(expected);
+      // Preview failures do not hide an otherwise readable archive.
+      const [cover, firstPreview] = await Promise.all([
+        latest?.image_path ? api.artworkImage(artwork.id).catch(() => null) : Promise.resolve(null),
+        latestImages.length ? api.artworkGalleryImageData(latestImages[0].id).catch(() => null) : Promise.resolve(null)
+      ]);
+      if (!current()) return;
+      applyReadback();
+      if (cover) this.thumbnails[artwork.id] = cover;
+      if (latest && firstPreview && latestImages.length) this.galleryPreviews[latestImages[0].id] = firstPreview;
+      if (writeFailed || !verified) {
+        this.errorMessage = writeFailed ? failure : stale();
+        return;
+      }
+      this.notice = this.tr('Fotografia principale aggiornata');
     } catch (error) {
-      if (isCurrent()) this.errorMessage = this.error(error);
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      if (this.galleryFileOperation === operation) this.galleryFileOperation = null;
+      this.busy = false;
+      this.change.detectChanges();
     }
-    this.change.detectChanges();
   }
   async removeGalleryPhoto(image: GalleryImage): Promise<void> {
     const artwork = this.galleryArtwork;
