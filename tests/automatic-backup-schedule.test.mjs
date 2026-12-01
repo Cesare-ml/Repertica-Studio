@@ -14,6 +14,9 @@ function context(api,open) {
   const methods = source.slice(start,end)
     .replace('private sameScheduleConfig(a: BackupScheduleInput, b: BackupScheduleInput): boolean','sameScheduleConfig(a,b)')
     .replace('private scheduleInput(): BackupScheduleInput | null','scheduleInput()')
+    .replace('private normalizedScheduleConfig(d: BackupScheduleInput): BackupScheduleInput | null','normalizedScheduleConfig(d)')
+    .replace('get scheduleDraftDiffers(): boolean','get scheduleDraftDiffers()')
+    .replace('useSavedBackupSchedule(): void','useSavedBackupSchedule()')
     .replace('get canRunScheduledBackup(): boolean','get canRunScheduledBackup()')
     .replaceAll('(): Promise<void>', '()');
   const ctx = new Function('api','open','return new (class {'+methods+'})()')(api,open);
@@ -106,3 +109,70 @@ for(const scenario of ['normal','dirty-path','dirty-retention','unknown','busy',
     if(['normal','double'].includes(scenario))assert.equal(c.notice,'Backup completato');
   });
 }
+
+const fullReceipt = d => ({...d,last_status:'OK',last_success_at:'2026-12-01T20:00:00',
+  last_attempt_at:'2026-12-01T20:00:00',last_message:null,last_directory:'/backup/copy',next_run_at:'2026-12-02T20:00:00'});
+test('recovery controls distinguish unknown or dirty persisted schedule',()=>{
+  assert.ok(html.includes('(click)="recoverBackupSchedule()" [disabled]="busy || !initialized"'));
+  assert.ok(html.includes('(click)="saveBackupSchedule()" [disabled]="busy || !initialized || !schedule"'));
+  assert.ok(html.includes('*ngIf="scheduleDraftDiffers"'));
+  assert.ok(html.includes('(click)="useSavedBackupSchedule()"'));
+});
+for(const scenario of ['normal','unknown','dirty','edit-during-read','leave-return','error','invalid','invalid-status','invalid-metadata','event','double','wrong-tab','uninitialized','busy']){
+  test('read-only schedule recovery: '+scenario,async()=>{
+    const reply=deferred(); let reads=0,writes=0,runs=0;
+    const c=context({getBackupSchedule:()=>{reads++;return reply.promise;},saveBackupSchedule:()=>{writes++;},runBackupNow:()=>{runs++;}});
+    if(scenario==='unknown')c.schedule=null;
+    if(scenario==='dirty')c.scheduleDraft.destination='/draft';
+    if(scenario==='wrong-tab')c.settingsTab='archive';
+    if(scenario==='uninitialized')c.initialized=false;
+    if(scenario==='busy')c.busy=true;
+    const previous=c.schedule, draft=c.scheduleDraft;
+    const p=c.recoverBackupSchedule();
+    if(['wrong-tab','uninitialized','busy'].includes(scenario)){
+      await p;assert.equal(reads,0);assert.equal(c.busy,scenario==='busy');return;
+    }
+    assert.equal(c.busy,true);
+    if(scenario==='double')await c.recoverBackupSchedule();
+    if(scenario==='leave-return'){c.csvExportContext+=2;c.notice='new view';}
+    if(scenario==='edit-during-read')draft.keep_last=9;
+    const newer=fullReceipt({...config,keep_last:7});
+    if(scenario==='event')c.schedule=newer;
+    const saved=fullReceipt({...config,keep_last:scenario==='dirty'?3:5});
+    if(scenario==='error')reply.reject(Error('lost'));
+    else reply.resolve(scenario==='invalid'?{...saved,keep_last:-1}:scenario==='invalid-status'?{...saved,last_status:'UNKNOWN'}:scenario==='invalid-metadata'?{...saved,last_message:42}:saved);
+    await p;
+    assert.equal(reads,1);assert.equal(writes,0);assert.equal(runs,0);assert.equal(c.busy,false);assert.equal(c.scheduleDraft,draft);
+    assert.equal(draft.keep_last,scenario==='edit-during-read'?9:5);
+    assert.equal(draft.destination,scenario==='dirty'?'/draft':'/backup');
+    if(['error','invalid','invalid-status','invalid-metadata'].includes(scenario)){
+      assert.equal(c.schedule,null);assert.equal(c.canRunScheduledBackup,false);
+      await c.saveBackupSchedule();await c.runBackupNow();assert.equal(writes,0);assert.equal(runs,0);
+    }else if(scenario==='leave-return'){assert.equal(c.schedule,previous);assert.equal(c.notice,'new view');}
+    else if(scenario==='event'){assert.equal(c.schedule,newer);assert.equal(c.canRunScheduledBackup,false);}
+    else {assert.equal(c.schedule,saved);assert.equal(c.scheduleDraftDiffers,['dirty','edit-during-read'].includes(scenario));assert.equal(c.canRunScheduledBackup,!c.scheduleDraftDiffers);}
+  });
+}
+for(const scenario of ['normal','unknown','busy','wrong-tab','uninitialized','invalid']){
+  test('explicit adoption of saved schedule: '+scenario,()=>{
+    const c=context({});c.scheduleDraft.destination='/unsaved';
+    c.schedule=fullReceipt({...config,keep_last:8});
+    if(scenario==='unknown')c.schedule=null;
+    if(scenario==='busy')c.busy=true;
+    if(scenario==='wrong-tab')c.settingsTab='archive';
+    if(scenario==='uninitialized')c.initialized=false;
+    if(scenario==='invalid')c.schedule.keep_last=-1;
+    const draft=c.scheduleDraft, saved=c.schedule;
+    c.useSavedBackupSchedule();
+    assert.equal(c.schedule,saved);
+    if(scenario==='normal'){
+      assert.deepEqual(c.scheduleDraft,{...config,keep_last:8});
+      assert.equal(c.scheduleDraftDiffers,false);assert.equal(c.canRunScheduledBackup,true);
+      assert.notEqual(c.scheduleDraft,saved);
+    }else assert.equal(c.scheduleDraft,draft);
+  });
+}
+test('unknown saved schedule cannot be overwritten by a default draft',async()=>{
+  let writes=0;const c=context({saveBackupSchedule:()=>{writes++;}});c.schedule=null;
+  await c.saveBackupSchedule();assert.equal(writes,0);assert.equal(c.schedule,null);
+});

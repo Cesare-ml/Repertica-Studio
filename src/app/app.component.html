@@ -515,8 +515,15 @@
             <small *ngIf="s.last_status === 'ERROR' && s.last_message">{{ s.last_message }}</small>
             <small *ngIf="s.enabled && s.next_run_at">{{ tr('Prossimo backup') }}: {{ dateTime(s.next_run_at) }}</small>
           </div>
+          <p *ngIf="!schedule" class="backup-note" role="status">{{ tr('Stato del backup automatico non confermato. Rileggi la configurazione prima di salvare o eseguire.') }}</p>
+          <div *ngIf="scheduleDraftDiffers" class="backup-note">
+            <p>{{ tr('Modifiche non salvate. Lo stato sopra si riferisce alla configurazione salvata.') }}</p>
+            <div class="backup-field"><strong>{{ tr('Cartella di destinazione') }} ({{ tr('Backup automatico') }})</strong><code class="path">{{ schedule?.destination || tr('Nessuna cartella selezionata') }}</code></div>
+          </div>
           <div class="backup-actions">
-            <button type="button" class="primary action-glyph action-glyph--confirm" (click)="saveBackupSchedule()" [disabled]="busy || !initialized">{{ tr('Salva backup automatico') }}</button>
+            <button type="button" class="secondary" (click)="recoverBackupSchedule()" [disabled]="busy || !initialized">{{ tr('Rileggi configurazione salvata') }}</button>
+            <button *ngIf="scheduleDraftDiffers" type="button" class="secondary" (click)="useSavedBackupSchedule()" [disabled]="busy || !initialized || !schedule">{{ tr('Usa configurazione salvata') }}</button>
+            <button type="button" class="primary action-glyph action-glyph--confirm" (click)="saveBackupSchedule()" [disabled]="busy || !initialized || !schedule">{{ tr('Salva backup automatico') }}</button>
             <button type="button" class="secondary action-glyph action-glyph--shield" (click)="runBackupNow()" [disabled]="!canRunScheduledBackup">{{ tr('Esegui ora') }}</button>
           </div>
         </div>

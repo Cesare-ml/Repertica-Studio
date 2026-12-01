@@ -1147,7 +1147,10 @@ export class AppComponent implements OnInit {
       a.destination === b.destination && a.keep_last === b.keep_last;
   }
   private scheduleInput(): BackupScheduleInput | null {
-    const d = this.scheduleDraft;
+    return this.normalizedScheduleConfig(this.scheduleDraft);
+  }
+  private normalizedScheduleConfig(d: BackupScheduleInput): BackupScheduleInput | null {
+    if (!d || typeof d !== 'object') return null;
     if (typeof d.enabled !== 'boolean' || !['DAILY', 'WEEKLY', 'MONTHLY'].includes(d.frequency) ||
         typeof d.time_of_day !== 'string' || !/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(d.time_of_day) ||
         !Number.isInteger(d.weekday) || d.weekday < 0 || d.weekday > 6 ||
@@ -1156,7 +1159,45 @@ export class AppComponent implements OnInit {
         (d.destination !== null && typeof d.destination !== 'string')) return null;
     const destination = d.destination?.trim() || null;
     if (d.enabled && !destination) return null;
-    return { ...d, destination };
+    return { enabled: d.enabled, frequency: d.frequency, time_of_day: d.time_of_day,
+      weekday: d.weekday, day_of_month: d.day_of_month, destination, keep_last: d.keep_last };
+  }
+  get scheduleDraftDiffers(): boolean {
+    return !!this.schedule && !this.sameScheduleConfig(this.scheduleDraft, this.schedule);
+  }
+  async recoverBackupSchedule(): Promise<void> {
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup') return;
+    const context = this.csvExportContext, previous = this.schedule;
+    const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'backup' &&
+      this.csvExportContext === context && this.schedule === previous;
+    this.busy = true; this.notice = ''; this.errorMessage = '';
+    try {
+      this.change.detectChanges();
+      const saved = await api.getBackupSchedule();
+      if (!current()) return;
+      const config = this.normalizedScheduleConfig(saved);
+      if (!config || !this.sameScheduleConfig(config, saved) ||
+          ![null, 'OK', 'ERROR'].includes(saved.last_status) ||
+          [saved.last_success_at, saved.last_attempt_at, saved.last_message, saved.last_directory, saved.next_run_at]
+            .some(value => value !== null && typeof value !== 'string')) {
+        throw Error(this.tr('Operazione non riuscita'));
+      }
+      // Reading the persisted state does not apply or discard any unsaved edits.
+      // An automatic-backup event may have delivered newer state during the read.
+      this.schedule = saved;
+    } catch (error) {
+      if (current()) { this.schedule = null; this.errorMessage = this.error(error); }
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
+  }
+  useSavedBackupSchedule(): void {
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup' || !this.schedule) return;
+    const config = this.normalizedScheduleConfig(this.schedule);
+    if (!config || !this.sameScheduleConfig(config, this.schedule)) return;
+    this.scheduleDraft = config;
+    this.notice = ''; this.errorMessage = '';
   }
   get canRunScheduledBackup(): boolean {
     const input = this.scheduleInput();
@@ -1183,7 +1224,7 @@ export class AppComponent implements OnInit {
     }
   }
   async saveBackupSchedule(): Promise<void> {
-    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup') return;
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup' || !this.schedule) return;
     const input = this.scheduleInput(), context = this.csvExportContext;
     if (!input) { this.errorMessage = this.tr('Operazione non riuscita'); this.notice = ''; return; }
     const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'backup' &&
