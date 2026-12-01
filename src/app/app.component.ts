@@ -1002,39 +1002,55 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
   }
   async chooseRestoreFolder(): Promise<void> {
-    if (this.busy || !this.initialized) return;
-    // Hold the archive lock while the native picker and inspection are pending.
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup' || this.batchState || this.metadataImportUnknown) return;
+    let expected = this.restoreCandidate;
+    const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'backup' &&
+      !this.batchState && !this.metadataImportUnknown && this.restoreCandidate === expected;
+    // Keep selection and inspection exclusive; a late response must not authorize a restore.
     this.busy = true;
     try {
       this.change.detectChanges();
       const selection = await open({ directory: true, multiple: false, title: 'Scegli una cartella di backup ReperticaStudio-backup-…' });
-      if (typeof selection !== 'string') return;
+      if (!current() || typeof selection !== 'string' || !selection.trim()) return;
+      // An explicit replacement consumes the old preview, even if inspection fails.
+      this.restoreCandidate = expected = null;
       this.errorMessage = '';
-      this.restoreCandidate = await api.inspectBackup(selection);
+      const candidate = await api.inspectBackup(selection);
+      if (!current()) return;
+      if (candidate?.verified !== true || typeof candidate.directory !== 'string' || !candidate.directory.trim()) {
+        this.errorMessage = this.tr('Operazione non riuscita');
+        return;
+      }
+      this.restoreCandidate = candidate;
     } catch (error) {
-      this.restoreCandidate = null;
-      this.errorMessage = this.error(error);
+      if (current()) {
+        this.restoreCandidate = null;
+        this.errorMessage = this.error(error);
+      }
     } finally {
       this.busy = false;
       this.change.detectChanges();
     }
   }
   async restoreSelectedBackup(): Promise<void> {
-    if (this.busy || !this.initialized || this.section !== 'settings' || this.batchState || !this.restoreCandidate || this.metadataImportUnknown) return;
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup' || this.batchState || !this.restoreCandidate || this.metadataImportUnknown) return;
     const candidate = this.restoreCandidate, preview = this.metadataImport, source = this.metadataSource;
-    const tab = this.settingsTab;
+    const directory = candidate.directory;
+    if (candidate.verified !== true || typeof directory !== 'string' || !directory.trim()) return;
     this.busy = true;
     try {
       this.change.detectChanges();
       if (!(await confirmed('RIPRISTINO ARCHIVIO\n\nL’archivio locale attuale verrà sostituito con quello del backup. Una copia completa dell’archivio precedente verrà conservata accanto alla cartella dati.\n\nContinuare?'))) return;
       // Hold the lock across consent and restore; reject a changed view or import state.
-      if (!this.initialized || this.section !== 'settings' || this.settingsTab !== tab || this.batchState || this.metadataImportUnknown || this.restoreCandidate !== candidate || this.metadataImport !== preview || this.metadataSource !== source) return;
+      if (!this.initialized || this.section !== 'settings' || this.settingsTab !== 'backup' || this.batchState || this.metadataImportUnknown || this.restoreCandidate !== candidate || candidate.directory !== directory || candidate.verified !== true || this.metadataImport !== preview || this.metadataSource !== source) return;
       if (preview != null || source != null) this.clearMetadataImport();
       this.errorMessage = ''; this.notice = '';
-      this.lastRestore = await api.restoreBackup(candidate.directory);
+      // IPC failure may hide a completed swap. Never leave the old consent ready to retry.
+      this.restoreCandidate = null;
+      this.lastRestore = null;
+      this.lastRestore = await api.restoreBackup(directory);
       this.thumbnails = {};
       this.closeGallery();
-      this.restoreCandidate = null;
       await this.refresh();
       await this.loadAllocationPlan();
       await this.loadSchedule();

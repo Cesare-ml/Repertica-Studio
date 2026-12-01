@@ -80,20 +80,22 @@ function handler(source, start, end, signature, name, api, blankComposer) {
 
 test('restore owns busy state and rechecks the inspected candidate after native confirmation', async () => {
   const source = readFileSync(new URL('app.component.ts', appDir), 'utf8');
-  for (const scenario of ['cancel', 'reject', 'accept', 'changed', 'busy-at-entry', 'double', 'preview-changed', 'source-changed', 'clear-preview', 'ipc-error']) {
+  for (const scenario of ['cancel', 'reject', 'accept', 'changed', 'busy-at-entry', 'double', 'preview-changed', 'source-changed', 'clear-preview', 'ipc-error', 'directory-changed', 'verification-changed', 'wrong-tab']) {
     let answer, reject, prompts = 0, cleared = 0;
     const calls = [];
     globalThis.window = { confirm: () => { prompts++; return new Promise((resolve, fail) => { answer = resolve; reject = fail; }); } };
     const restore = handler(source, '  async restoreSelectedBackup()', '\n  bytes(', '(): Promise<void>', 'restoreSelectedBackup',
       { restoreBackup: async path => {
         assert.equal(ctx.busy, true, scenario + ': lock during IPC');
+        assert.equal(ctx.restoreCandidate, null, scenario + ': consume preview before write');
+        assert.equal(ctx.lastRestore, null, scenario + ': clear previous receipt before write');
         calls.push(path);
         if (scenario === 'ipc-error') throw new Error('restore failed');
         return { previousArchive: 'previous' };
       } });
     const ctx = { busy: scenario === 'busy-at-entry', initialized: true, section: 'settings', settingsTab: 'backup',
       batchState: null, metadataImportUnknown: false, metadataImport: null, metadataSource: null,
-      restoreCandidate: { directory: 'backup-A' }, closeGallery() {},
+      restoreCandidate: { directory: 'backup-A', verified: true }, lastRestore: { previousArchive: 'old-receipt' }, closeGallery() {},
       clearMetadataImport() { cleared++; this.metadataImport = null; this.metadataSource = null; },
       refresh: async () => {}, loadAllocationPlan: async () => {}, loadSchedule: async () => {},
       error: String, change: { detectChanges() {} } };
@@ -115,7 +117,10 @@ test('restore owns busy state and rechecks the inspected candidate after native 
       }
       assert.equal(prompts, 1, scenario);
       assert.equal(typeof answer, 'function', scenario);
-      if (scenario === 'changed') ctx.restoreCandidate = { directory: 'backup-B' };
+      if (scenario === 'changed') ctx.restoreCandidate = { directory: 'backup-B', verified: true };
+      if (scenario === 'directory-changed') ctx.restoreCandidate.directory = 'backup-B';
+      if (scenario === 'verification-changed') ctx.restoreCandidate.verified = false;
+      if (scenario === 'wrong-tab') ctx.settingsTab = 'export';
       if (scenario === 'preview-changed') ctx.metadataImport = { digest: 'new' };
       if (scenario === 'source-changed') ctx.metadataSource = 'new-source';
       if (scenario === 'double') {
@@ -139,8 +144,12 @@ test('restore owns busy state and rechecks the inspected candidate after native 
         assert.equal(ctx.metadataSource, null);
       }
       if (scenario === 'ipc-error') {
-        assert.equal(ctx.restoreCandidate.directory, 'backup-A');
+        assert.equal(ctx.restoreCandidate, null);
+        assert.equal(ctx.lastRestore, null);
         assert.match(ctx.errorMessage, /restore failed/);
+        await restore.call(ctx);
+        assert.equal(prompts, 1, 'uncertain response requires a fresh inspection');
+        assert.deepEqual(calls, ['backup-A']);
       } else if (invoked) {
         assert.equal(ctx.restoreCandidate, null, scenario);
         assert.equal(ctx.lastRestore.previousArchive, 'previous', scenario);
@@ -508,3 +517,54 @@ for(const scenario of ["navigation-dialog","navigation-before","before-gallery-d
     await exercisePhotoConfirmation(readFileSync(new URL('app.component.ts',appDir),'utf8'),confirmed,'removeGalleryPhoto',scenario,assert);
   });
 }
+
+test('restore picker discards obsolete inspections and never exposes an unverified replacement', async () => {
+  const source = readFileSync(new URL('app.component.ts', appDir), 'utf8');
+  const first = source.indexOf('  async chooseRestoreFolder()'), last = source.indexOf('  async restoreSelectedBackup()', first);
+  assert.ok(first >= 0 && last > first);
+  const method = source.slice(first, last).replace('(): Promise<void>', '()').trim();
+  for (const scenario of ['accept','cancel','double','wrong-tab','batch','unknown','busy','late-picker','late-inspect','replacement','bad-result','inspect-error','picker-error','late-error']) {
+    let pick, rejectPick, resolveInspection, rejectInspection, picks = 0;
+    const reads = [], previous = {directory:'backup-A', verified:true}, verified = {directory:'canonical-B', verified:true};
+    const newer = {directory:'backup-C', verified:true};
+    const ctx = {busy:scenario==='busy',initialized:true,section:'settings',settingsTab:scenario==='wrong-tab'?'export':'backup',
+      batchState:scenario==='batch'?{}:null,metadataImportUnknown:scenario==='unknown',restoreCandidate:previous,errorMessage:'old',
+      error:String,tr:x=>x,change:{detectChanges(){}}};
+    const open = () => {picks++;return new Promise((resolve,reject)=>{pick=resolve;rejectPick=reject;});};
+    const api = {inspectBackup: path => {reads.push(path);return new Promise((resolve,reject)=>{resolveInspection=resolve;rejectInspection=reject;});}};
+    const choose = new Function('open','api','return ({'+method+'}).chooseRestoreFolder')(open,api);
+    const pending = choose.call(ctx);
+    if (['wrong-tab','batch','unknown','busy'].includes(scenario)) {
+      if(pick)pick(null);
+      await pending;
+      assert.equal(picks,0,scenario);
+      assert.equal(ctx.restoreCandidate,previous,scenario);
+      continue;
+    }
+    assert.equal(picks,1,scenario);
+    assert.equal(ctx.busy,true,scenario);
+    if(scenario==='double'){await choose.call(ctx);assert.equal(picks,1);}
+    if(scenario==='late-picker')ctx.settingsTab='export';
+    if(scenario==='picker-error')rejectPick(new Error('picker failed'));
+    else pick(scenario==='cancel'?null:'backup-B');
+    await Promise.resolve();
+    if(['cancel','late-picker','picker-error'].includes(scenario)){
+      if(resolveInspection)resolveInspection(verified);
+      await pending;
+      assert.deepEqual(reads,[],scenario);
+      assert.equal(ctx.restoreCandidate,scenario==='picker-error'?null:previous,scenario);
+    }else{
+      assert.deepEqual(reads,['backup-B'],scenario);
+      assert.equal(ctx.restoreCandidate,null,'old preview is consumed during inspection');
+      if(scenario==='late-inspect'||scenario==='late-error')ctx.section='artworks';
+      if(scenario==='replacement')ctx.restoreCandidate=newer;
+      if(scenario==='inspect-error'||scenario==='late-error')rejectInspection(new Error('inspection failed'));
+      else resolveInspection(scenario==='bad-result'?{directory:'backup-B',verified:false}:verified);
+      await pending;
+      assert.equal(ctx.restoreCandidate,['accept','double'].includes(scenario)?verified:scenario==='replacement'?newer:null,scenario);
+      if(scenario==='late-error')assert.equal(ctx.errorMessage,'',scenario);
+      if(scenario==='inspect-error')assert.match(ctx.errorMessage,/inspection failed/);
+    }
+    assert.equal(ctx.busy,false,scenario);
+  }
+});
