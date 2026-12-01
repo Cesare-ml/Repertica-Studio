@@ -2247,21 +2247,71 @@ export class AppComponent implements OnInit {
   async removeGalleryPhoto(image: GalleryImage): Promise<void> {
     const artwork = this.galleryArtwork;
     const images = this.galleryImages;
-    const isCurrent = () => !!artwork && this.galleryArtwork === artwork &&
-      image.artwork_id === artwork.id && this.galleryImages === images && images.includes(image);
-    if (!artwork || !(await this.confirmPhotoChange(this.tr('Eliminare questa fotografia aggiuntiva?'), isCurrent))) return;
-    if (this.busy || !isCurrent()) return;
-    if (!(await this.run(() => api.deleteArtworkGalleryImage(image.id), this.tr('Fotografia eliminata'))) || !isCurrent()) return;
+    if (!this.initialized || this.loading || this.busy || !artwork ||
+        image.artwork_id !== artwork.id || !images.includes(image)) return;
+    const section = this.section;
+    const snapshot = JSON.stringify(images);
+    const expected = JSON.stringify(images.filter(item => item !== image));
+    const operation = {};
+    this.galleryFileOperation = operation;
+    const current = () => this.galleryFileOperation === operation && this.initialized && !this.loading &&
+      this.section === section && this.galleryArtwork === artwork && this.galleryImages === images &&
+      JSON.stringify(images) === snapshot;
+    const stale = () => this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+    this.busy = true;
+    this.errorMessage = ''; this.notice = '';
     try {
-      const updated = await api.listArtworkGallery(artwork.id);
-      if (!isCurrent()) return;
-      delete this.galleryPreviews[image.id];
-      if (this.editingGalleryCaptionId === image.id) this.cancelGalleryCaptionEdit();
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Eliminare questa fotografia aggiuntiva?'))) || !current()) return;
+      const before = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      if (JSON.stringify(before) !== snapshot) {
+        this.galleryImages = before;
+        this.galleryPreviews = {};
+        this.cancelGalleryCaptionEdit();
+        this.errorMessage = stale();
+        return;
+      }
+      // The write may have succeeded even if its IPC response was lost.
+      // Keep the lock through readback and never repeat the deletion.
+      let writeFailed = false;
+      let failure = '';
+      try {
+        await api.deleteArtworkGalleryImage(image.id);
+      } catch (error) {
+        writeFailed = true;
+        failure = this.error(error);
+      }
+      if (!current()) return;
+      let updated;
+      try {
+        updated = await api.listArtworkGallery(artwork.id);
+      } catch (error) {
+        if (current()) this.errorMessage = writeFailed ? failure : this.error(error);
+        return;
+      }
+      if (!current()) return;
+      const verified = JSON.stringify(updated) === expected;
       this.galleryImages = updated;
+      if (verified) {
+        delete this.galleryPreviews[image.id];
+        if (this.editingGalleryCaptionId === image.id) this.cancelGalleryCaptionEdit();
+      } else {
+        this.galleryPreviews = {};
+        this.cancelGalleryCaptionEdit();
+      }
+      if (writeFailed || !verified) {
+        this.errorMessage = writeFailed ? failure : stale();
+        return;
+      }
+      this.notice = this.tr('Fotografia eliminata');
     } catch (error) {
-      if (isCurrent()) this.errorMessage = this.error(error);
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      if (this.galleryFileOperation === operation) this.galleryFileOperation = null;
+      this.busy = false;
+      this.change.detectChanges();
     }
-    this.change.detectChanges();
   }
   initials(c: Collector): string {
     return ((c.first_name.slice(0, 1) + (c.last_name ?? '').slice(0, 1)) || c.name.slice(0, 1)).toUpperCase();

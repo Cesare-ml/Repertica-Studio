@@ -332,10 +332,14 @@ async function exercisePhotoConfirmation(source, confirmed, action, scenario, as
   };
   const collector=action==='deleteCollectorImage';
   const promote=action==='makeGalleryPrimary';
+  const remove=action==='removeGalleryPhoto';
+  const guarded=promote||remove;
   const artwork={id:'art-A',image_path:scenario==='no-cover'?null:'media/old',updated_at:'r1'}, otherArtwork={id:'art-B'}, draft={id:'collector-A'};
   const image={id:'photo-A',artwork_id:artwork.id,collector_id:draft.id,image_path:'media/photo-A',caption:'old',kind:'DETAIL',created_at:'t',sort_order:1};
   const next={...artwork,image_path:image.image_path,updated_at:'r2'};
-  const expected=artwork.image_path?[{...image,image_path:artwork.image_path,caption:null,kind:'OTHER'}]:[];
+  const survivor={...image,id:'photo-C',image_path:'media/photo-C',caption:'keep',sort_order:3};
+  const original=remove?[image,survivor]:[image];
+  const expected=remove?[survivor]:artwork.image_path?[{...image,image_path:artwork.image_path,caption:null,kind:'OTHER'}]:[];
   const otherImage={id:'photo-B',artwork_id:otherArtwork.id,collector_id:'collector-B'};
   const calls=[], reads=[];
   let answer, reject, prompts=0, written=false, releaseRead;
@@ -356,18 +360,19 @@ async function exercisePhotoConfirmation(source, confirmed, action, scenario, as
     promoteArtworkGalleryImage:mutate,deleteArtworkGalleryImage:mutate,deleteCollectorImage:mutate,
     listArtworkGallery:async id=>{
       reads.push(id);
-      if(!promote){if(scenario==='switched-during-read')switchEditor();return [];}
+      if(!guarded){if(scenario==='switched-during-read')switchEditor();return [];}
       assert.equal(ctx.busy,true);
       if(reads.length===1){
         if(scenario==='before-error')throw new Error('before failed');
         if(scenario==='navigation-before')navigate();
-        return scenario==='before-gallery-drift'?[{...image,caption:'external'}]:[{...image}];
+        return scenario==='before-gallery-drift'?original.map(x=>({...x,caption:'external'})):original.map(x=>({...x}));
       }
       if(scenario==='double-read')await new Promise(r=>releaseRead=r);
       if(scenario==='switched-during-read')switchEditor();
       if(scenario==='read-navigation')navigate();
       if(scenario==='read-error')throw new Error('read failed');
-      return written?(scenario==='wrong-caption'?expected.map(x=>({...x,caption:'unexpected'})):expected):[image];
+      return written?(scenario==='wrong-caption'?expected.map(x=>({...x,caption:'unexpected'})):
+        scenario==='wrong-survivors'?[]:scenario==='ignored-delete'?original:expected):original;
     },
     listArtworks:async()=>{
       assert.equal(ctx.busy,true);
@@ -383,7 +388,7 @@ async function exercisePhotoConfirmation(source, confirmed, action, scenario, as
   const ctx={
     busy:false,initialized:scenario!=='uninitialized',loading:scenario==='initial-loading',section:'artworks',
     galleryFileOperation:null,libraryPicker:null,metadataImport:{},metadataSource:'synthetic',metadataImportError:'',metadataImported:null,
-    galleryArtwork:artwork,galleryImages:[image],galleryPreviews:{'photo-A':'original'},
+    galleryArtwork:artwork,galleryImages:original,galleryPreviews:remove?{'photo-A':'original','photo-C':'survivor'}:{'photo-A':'original'},
     collectorDialog:true,collectorDraft:draft,collectorImages:[image],collectorPreviews:{'photo-A':'original'},
     artworks:[artwork],thumbnails:{'art-A':'cover'},editingGalleryCaptionId:image.id,
     change:{detectChanges(){}},tr:x=>x,error:String,cancelGalleryCaptionEdit(){this.editingGalleryCaptionId=null;},
@@ -394,7 +399,7 @@ async function exercisePhotoConfirmation(source, confirmed, action, scenario, as
     ctx.confirmPhotoChange=get('  private async confirmPhotoChange(', '\n  async makeGalleryPrimary(', 'private async confirmPhotoChange(message: string, isCurrent: () => boolean): Promise<boolean>', 'async confirmPhotoChange(message, isCurrent)', 'confirmPhotoChange',api);
   }
   const navigate=()=>{ctx.navigate('overview');ctx.navigate('artworks');};
-  if(promote){
+  if(guarded){
     const extract=name=>source.match(new RegExp('^  (?:private )?(?:async )?'+name+'\\([\\s\\S]*?^  }','m'))?.[0];
     ctx.navigate=new Function('return ({'+extract('navigate').replace('section: Section','section').replace(': void','')+'}).navigate')();
     if(extract('clearMetadataImport'))ctx.clearMetadataImport=new Function('return ({'+extract('clearMetadataImport').replace('private ','').replace(': void','')+'}).clearMetadataImport')();
@@ -430,9 +435,9 @@ async function exercisePhotoConfirmation(source, confirmed, action, scenario, as
     await pending;
     const invoked=['accept','double','switched-during-ipc','switched-during-read','ipc-error','no-cover','double-read',
       'write-response-lost','write-navigation','read-navigation','read-error','wrong-cover','wrong-caption','wrong-revision',
-      'preview-navigation','preview-error'].includes(scenario);
+      'preview-navigation','preview-error','wrong-survivors','ignored-delete'].includes(scenario);
     assert.deepEqual(calls,invoked?[action==='makeGalleryPrimary'?['art-A','photo-A']:['photo-A']]:[],scenario);
-    assert.deepEqual(reads,promote?
+    assert.deepEqual(reads,guarded?
       (['navigation-before','before-artwork-drift','before-gallery-drift','before-error','switched-during-ipc','write-navigation'].includes(scenario)?['art-A']:
         invoked?['art-A','art-A']:[]):
       (['accept','double','switched-during-read'].includes(scenario)?[collector?'collector-A':'art-A']:[]),scenario);
@@ -451,6 +456,27 @@ async function exercisePhotoConfirmation(source, confirmed, action, scenario, as
       if(scenario.startsWith('wrong-')||scenario.endsWith('-drift'))assert.match(ctx.errorMessage,/scheda è cambiata/);
       if(['navigation-dialog','navigation-before','write-navigation','read-navigation','preview-navigation'].includes(scenario)){
         assert.equal(ctx.galleryArtwork,artwork);assert.deepEqual(ctx.galleryImages,[image]);
+      }
+    }
+    if(remove){
+      const success=['accept','double','double-read'].includes(scenario);
+      assert.equal(ctx.notice||'',success?'Fotografia eliminata':'',scenario);
+      assert.equal(ctx.galleryFileOperation,null);
+      if(success||scenario==='write-response-lost'){
+        assert.deepEqual(ctx.galleryImages,expected);
+        assert.equal(ctx.editingGalleryCaptionId,null);
+        assert.deepEqual(ctx.galleryPreviews,{'photo-C':'survivor'});
+        assert.equal(ctx.galleryArtwork,artwork);
+      }
+      if(['ipc-error','write-response-lost'].includes(scenario))assert.match(ctx.errorMessage,/write failed/);
+      if(scenario==='read-error')assert.match(ctx.errorMessage,/read failed/);
+      if(scenario==='before-error')assert.match(ctx.errorMessage,/before failed/);
+      if(scenario.startsWith('wrong-')||scenario.endsWith('-drift')||scenario==='ignored-delete'){
+        assert.match(ctx.errorMessage,/scheda è cambiata/);
+        assert.deepEqual(ctx.galleryPreviews,{});
+      }
+      if(['navigation-dialog','navigation-before','write-navigation','read-navigation'].includes(scenario)){
+        assert.equal(ctx.galleryArtwork,artwork);assert.deepEqual(ctx.galleryImages,original);
       }
     }
     if(scenario.startsWith('switched')){
@@ -474,5 +500,11 @@ for(const action of ['makeGalleryPrimary','removeGalleryPhoto','deleteCollectorI
 for(const scenario of ["no-cover","navigation-dialog","navigation-before","before-artwork-drift","before-gallery-drift","before-error","double-read","write-response-lost","write-navigation","read-navigation","read-error","wrong-cover","wrong-caption","wrong-revision","preview-navigation","preview-error","initial-loading","uninitialized","stale-row","already-primary"]){
   test('primary photo readback: '+scenario,async()=>{
     await exercisePhotoConfirmation(readFileSync(new URL('app.component.ts',appDir),'utf8'),confirmed,'makeGalleryPrimary',scenario,assert);
+  });
+}
+
+for(const scenario of ["navigation-dialog","navigation-before","before-gallery-drift","before-error","double-read","write-response-lost","write-navigation","read-navigation","read-error","wrong-caption","wrong-survivors","ignored-delete","initial-loading","uninitialized","stale-row"]){
+  test('gallery deletion readback: '+scenario,async()=>{
+    await exercisePhotoConfirmation(readFileSync(new URL('app.component.ts',appDir),'utf8'),confirmed,'removeGalleryPhoto',scenario,assert);
   });
 }
