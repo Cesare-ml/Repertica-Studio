@@ -215,21 +215,25 @@ test('restore owns the archive lock across native consent and replacement', asyn
   const start = source.indexOf('  async restoreSelectedBackup(): Promise<void> {');
   assert.ok(start >= 0);
   const code = source.slice(start, source.indexOf('\n  }', start)+4).replace('(): Promise<void>', '()');
-  for (const scenario of ['accept','cancel','navigation','tab','candidate','batch','unknown','uninitialized','dialog-error','restore-error']) {
-    const dialogs=[], writes=[];
+  for (const scenario of ['accept','cancel','navigation','tab','candidate','batch','unknown','uninitialized','dialog-error','restore-error','readback-error','restore-and-readback-error']) {
+    const dialogs=[], writes=[], reads=[];
     const confirmed=()=>new Promise((resolve,reject)=>dialogs.push({resolve,reject}));
-    let finish;
+    let finish, finishRefresh;
     const api={restoreBackup:directory=>{
       writes.push(directory);
-      if(scenario==='restore-error') throw Error('restore failed');
+      if(['restore-error','restore-and-readback-error'].includes(scenario)) throw Error('restore failed');
       return new Promise(resolve=>{finish=resolve;});
     }};
     const handler=new Function('confirmed','api','return ({'+code+'})')(confirmed,api).restoreSelectedBackup;
     const host={busy:false,initialized:true,section:'settings',settingsTab:'backup',batchState:null,
       metadataImportUnknown:false,metadataImport:{digest:'synthetic'},metadataSource:'synthetic',
-      restoreCandidate:{directory:'/synthetic',verified:true},error:e=>String(e),change:{detectChanges(){}},
+      restoreCandidate:{directory:'/synthetic',verified:true},error:e=>String(e),tr:x=>x,change:{detectChanges(){}},
+      selectedArtworkIds:new Set(['old-art']),selectedCollectorIds:new Set(['old-collector']),selectedCertificateIds:new Set(['old-cert']),
+      certificateRequest:0,receiptAttachmentLoadVersion:0,thumbnails:{old:'stale'},collectorThumbs:{old:'stale'},
       clearMetadataImport(){this.metadataImport=null;this.metadataSource=null;},
-      closeGallery(){},refresh:async()=>{},loadAllocationPlan:async()=>{},loadSchedule:async()=>{}};
+      closeGallery(){reads.push('close');},
+      async refresh(){reads.push('archive');assert.equal(this.busy,true);assert.equal(this.selectedArtworkIds.size,0);assert.equal(this.selectedCollectorIds.size,0);assert.equal(this.selectedCertificateIds.size,0);assert.deepEqual(this.thumbnails,{});assert.deepEqual(this.collectorThumbs,{});await new Promise(resolve=>{finishRefresh=resolve;});if(scenario.endsWith('readback-error'))this.errorMessage='archive read failed';},
+      async loadAllocationPlan(){reads.push('allocation');assert.equal(this.busy,true);},async loadSchedule(){reads.push('schedule');assert.equal(this.busy,true);}};
     const pending=handler.call(host);
     const duplicate=handler.call(host);
     assert.equal(dialogs.length,1,scenario+' exclusive dialog');
@@ -244,19 +248,33 @@ test('restore owns the archive lock across native consent and replacement', asyn
     if(scenario==='uninitialized') host.initialized=false;
     if(scenario==='dialog-error') dialogs[0].reject(Error('dialog failed'));
     else dialogs[0].resolve(scenario!=='cancel');
-    if(scenario==='accept'){
+    const submitted=['accept','restore-error','readback-error','restore-and-readback-error'].includes(scenario);
+    if(['accept','readback-error'].includes(scenario)){
       await Promise.resolve();
       assert.equal(host.busy,true,'lock during native restore');
       assert.deepEqual(writes,['/synthetic']);
       finish({previousArchive:'/previous'});
     }
+    if(submitted){
+      await Promise.resolve();
+      assert.equal(host.busy,true,'lock during archive readback');
+      assert.deepEqual(reads,['close','archive']);
+      await handler.call(host);
+      assert.equal(dialogs.length,1,'no repeat consent during readback');
+      assert.deepEqual(writes,['/synthetic']);
+      finishRefresh();
+    }
     await pending;
     assert.equal(host.busy,false,scenario+' lock released');
-    assert.equal(writes.length,['accept','restore-error'].includes(scenario)?1:0,scenario+' writes');
-    if(['accept','restore-error'].includes(scenario)) assert.equal(host.restoreCandidate,null);
+    assert.equal(writes.length,submitted?1:0,scenario+' writes');
+    if(submitted) assert.equal(host.restoreCandidate,null);
     else assert.ok(host.restoreCandidate,scenario+' candidate retained');
-    if(scenario==='dialog-error'||scenario==='restore-error') assert.match(host.errorMessage,/failed/);
-    if(!['accept','restore-error'].includes(scenario)) assert.equal(host.metadataSource,'synthetic',scenario+' preview retained');
+    assert.deepEqual(reads,submitted?['close','archive','allocation','schedule']:[]);
+    if(scenario==='dialog-error') assert.match(host.errorMessage,/dialog failed/);
+    if(['restore-error','restore-and-readback-error'].includes(scenario)) assert.match(host.errorMessage,/restore failed/);
+    if(scenario.endsWith('readback-error')){assert.match(host.errorMessage,/archive read failed/);assert.match(host.errorMessage,/Rilettura archivio non riuscita/);assert.equal(host.initialized,false);assert.equal(host.notice,'');}
+    if(scenario==='accept'){assert.equal(host.errorMessage,'');assert.match(host.notice,/previous/);}
+    if(!submitted) assert.equal(host.metadataSource,'synthetic',scenario+' preview retained');
   }
 });
 
