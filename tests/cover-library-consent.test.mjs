@@ -8,10 +8,12 @@ const compile = api => {
   const opening = source.match(/^  openLibraryPicker\([\s\S]*?^  }/m);
   const picked = source.match(/^  async onLibraryPicked\([\s\S]*?^  }/m);
   const navigate = source.match(/^  navigate\([\s\S]*?^  }/m);
-  assert.ok(opening && picked && navigate);
+  const clearMetadata = source.match(/^  clearMetadataImport\([\s\S]*?^  }/m);
+  assert.ok(opening && picked && navigate && clearMetadata);
   const methods = opening[0].replace(/purpose: [^,]+, artworkId\?: string/, 'purpose, artworkId').replace(': void', '') + ',' +
     picked[0].replace('item: MediaItem', 'item').replace(': Promise<void>', '') + ',' +
-    navigate[0].replace('section: Section', 'section').replace(': void', '');
+    navigate[0].replace('section: Section', 'section').replace(': void', '') + ',' +
+    clearMetadata[0].replace(': void', '');
   return new Function('confirmed', 'api', 'return ({' + methods + '})')(confirmed, api);
 };
 
@@ -26,6 +28,7 @@ test('library cover replacement binds picker, artwork and selected revision to c
     let release;
     const ctx={busy:false,loading:scenario==='loading-open',initialized:scenario!=='uninitialized-open',
       artworkDialog:true,artworkDraft:{id:scenario==='invalid-open'?'b':'a'},section:'artworks',artworks:[artwork],
+      metadataImport:{preview:true},metadataSource:'synthetic.json',metadataImportError:'old',metadataImported:1,
       libraryPicker:null,thumbnails:{a:'old'},errorMessage:'',notice:'',
       tr:String,error:String,fileName:p=>p.split('/').pop(),change:{detectChanges(){}},
       async refresh(){assert.equal(this.busy,true);calls.push('refresh');this.artworks=[{...artwork}];
@@ -58,7 +61,10 @@ test('library cover replacement binds picker, artwork and selected revision to c
       if(scenario==='stale-open')ctx.artworks=[{...artwork}];
       if(scenario==='changed-cover')artwork.image_path='media/different.png';
       if(scenario==='reopened')ctx.artworkDraft={id:'a'};
-      if(scenario==='navigation'){ctx.navigate('overview');ctx.navigate('artworks');}
+      if(scenario==='navigation'){
+        ctx.navigate('overview');ctx.navigate('artworks');
+        assert.deepEqual([ctx.metadataImport,ctx.metadataSource,ctx.metadataImportError,ctx.metadataImported], [null,null,'',null]);
+      }
       if(scenario==='stale-event')ctx.openLibraryPicker('existing-cover','a');
       if(scenario==='closed')ctx.libraryPicker=null;
       if(scenario==='busy')ctx.busy=true;
