@@ -98,10 +98,11 @@ test('import confirmation handlers wait, refuse cancellation and reject stale pr
       let answer, writes=0, cleared=0;
       const confirmed=()=>new Promise(resolve=>{answer=resolve;});
       const api={importArtworkMetadata:async()=>{writes++;return 1;},restoreBackup:async()=>{writes++;return {previousArchive:'synthetic'};}};
-      const state = {phase:name==='resetBatchImport'?'unknown':'confirm'};
+      const state = {phase:name==='resetBatchImport'?'unknown':'confirm',manifest:'manifest',next:0,imported:0,packages:[{sha256:'a',artworks:1}]};
+      const batchPreview={digest:'a',artworks:[{}]};
       const host = {busy:false, initialized:true, section:'settings', settingsTab:name==='restoreSelectedBackup'?'backup':'export', batchState:name.includes('Batch')?state:null,
-        batchPreview:{digest:'a'}, metadataImport:{digest:'b',artworks:[{}]}, metadataSource:'source', restoreCandidate:{directory:'synthetic'},
-        tr:x=>x, batchAction:async f=>f(), batchSession:{commitReviewed:async()=>{writes++;},reset:()=>{writes++;}},
+        batchPreview, metadataImport:{digest:'b',artworks:[{}]}, metadataSource:'source', restoreCandidate:{directory:'synthetic'},
+        tr:x=>x, batchAction:async f=>f(), batchSession:{busy:false,state:structuredClone(state),preview:structuredClone(batchPreview),commitReviewed:async()=>{writes++;},reset:()=>{writes++;}},
         syncBatch(){}, refresh:async()=>{}, loadAllocationPlan:async()=>{}, loadSchedule:async()=>{}, closeGallery(){},
         clearMetadataImport(){cleared++;this.metadataImport=null;this.metadataSource=null;},
         change:{detectChanges(){}}, showMetadataImportError(e){throw e;}, error:e=>String(e)};
@@ -318,5 +319,130 @@ test('single import holds the archive lock from native consent through readback'
     assert.equal(clears,dispatch?1:0,scenario+' preserve uncommitted preview');
     assert.equal(host.metadataImported,scenario==='accept'?1:null);
     assert.equal(host.metadataImportUnknown,['lost','bad-count','unknown'].includes(scenario));
+  }
+});
+
+
+test('batch consent exclusively pins the visible and session package through readback', async () => {
+  const {readFileSync} = await import('node:fs');
+  const source = readFileSync(new URL('../src/app/app.component.ts', import.meta.url), 'utf8');
+  const start = source.indexOf('  async confirmReviewedBatch(): Promise<void> {');
+  assert.ok(start >= 0);
+  const code = source.slice(start,source.indexOf('\n  }',start)+4).replace('(): Promise<void>','()');
+  for(const scenario of ['accept','cancel','section','tab','state','preview','digest','count','manifest','index','entry','session-drift','candidate-drift','session-busy','uninitialized','unknown','busy-entry','wrong-tab-entry','mismatch-entry','dialog-error','lost','refresh-error']){
+    const digest='a'.repeat(64), manifest='b'.repeat(64);
+    const state={phase:'confirm',manifest,next:0,imported:0,packages:[{sha256:digest,artworks:1}]};
+    const preview={digest,artworks:[{}]};
+    let active=structuredClone(state), candidate=structuredClone(preview), sessionBusy=false;
+    const dialogs=[];
+    let writes=0,refreshes=0,syncs=0,finishWrite,finishRefresh;
+    const session={
+      get busy(){return sessionBusy;},get state(){return structuredClone(active);},get preview(){return structuredClone(candidate);},
+      commitReviewed(){writes++;sessionBusy=true;return new Promise(resolve=>{finishWrite=()=>{
+        active={...active,phase:scenario==='lost'?'unknown':'complete',next:scenario==='lost'?0:1,imported:scenario==='lost'?0:1};
+        candidate=null;sessionBusy=false;resolve();
+      };});}
+    };
+    const host={busy:scenario==='busy-entry',initialized:true,section:'settings',settingsTab:scenario==='wrong-tab-entry'?'archive':'export',
+      metadataImportUnknown:false,batchState:state,batchPreview:preview,batchSession:session,batchError:'previous',tr:x=>x,change:{detectChanges(){}},
+      syncBatch(){syncs++;this.batchState=session.state;this.batchPreview=session.preview;},
+      refresh(){refreshes++;return new Promise((resolve,reject)=>{finishRefresh=()=>scenario==='refresh-error'?reject(Error('refresh')):resolve();});}
+    };
+    if(scenario==='mismatch-entry') candidate.digest='different';
+    const confirmed=()=>new Promise((resolve,reject)=>dialogs.push({resolve,reject}));
+    const handler=new Function('confirmed','return ({'+code+'})')(confirmed).confirmReviewedBatch;
+    const pending=handler.call(host), duplicate=handler.call(host);
+    const blocked=['busy-entry','wrong-tab-entry','mismatch-entry'].includes(scenario);
+    assert.equal(dialogs.length,blocked?0:1,scenario+' exclusive dialog');
+    assert.equal(host.busy,!blocked||scenario==='busy-entry',scenario+' consent lock');
+    assert.equal(writes,0);await duplicate;
+    if(scenario==='section')host.section='artworks';
+    if(scenario==='tab')host.settingsTab='backup';
+    if(scenario==='state')host.batchState=structuredClone(state);
+    if(scenario==='preview')host.batchPreview=structuredClone(preview);
+    if(scenario==='digest')preview.digest='different';
+    if(scenario==='count')preview.artworks.push({});
+    if(scenario==='manifest')state.manifest='different';
+    if(scenario==='index')state.next=1;
+    if(scenario==='entry')state.packages[0].sha256='different';
+    if(scenario==='session-drift')active.manifest='different';
+    if(scenario==='candidate-drift')candidate.digest='different';
+    if(scenario==='session-busy')sessionBusy=true;
+    if(scenario==='uninitialized')host.initialized=false;
+    if(scenario==='unknown')host.metadataImportUnknown=true;
+    if(!blocked){
+      if(scenario==='dialog-error')dialogs[0].reject(Error('dialog'));
+      else dialogs[0].resolve(scenario!=='cancel');
+    }
+    const dispatch=['accept','lost','refresh-error'].includes(scenario);
+    if(dispatch){
+      await Promise.resolve();
+      assert.equal(writes,1,scenario+' one commit');
+      assert.equal(host.busy,true);
+      await handler.call(host);
+      finishWrite();
+      await Promise.resolve();
+      assert.equal(host.busy,true,scenario+' lock during readback');
+      assert.equal(refreshes,1);
+      assert.equal(syncs,1);
+      await handler.call(host);
+      finishRefresh();
+    }
+    await pending;
+    assert.equal(host.busy,scenario==='busy-entry',scenario+' release own lock');
+    assert.equal(writes,dispatch?1:0,scenario+' no repeat');
+    assert.equal(refreshes,dispatch?1:0);
+    assert.equal(syncs,dispatch?1:0);
+    if(dispatch){
+      assert.equal(host.batchState.phase,scenario==='lost'?'unknown':'complete');
+      assert.equal(host.batchState.imported,scenario==='lost'?0:1);
+      assert.equal(host.batchPreview,null);
+    }else if(scenario!=='state') assert.equal(host.batchState,state);
+    if(['dialog-error','refresh-error'].includes(scenario))assert.match(host.batchError,/non riuscita/);
+  }
+});
+
+test('batch unknown acknowledgement cannot reset another session or bypass native consent', async () => {
+  const {readFileSync} = await import('node:fs');
+  const source = readFileSync(new URL('../src/app/app.component.ts', import.meta.url), 'utf8');
+  const start=source.indexOf('  async resetBatchImport(): Promise<void> {');
+  assert.ok(start>=0);
+  const code=source.slice(start,source.indexOf('\n  }',start)+4).replace('(): Promise<void>','()');
+  for(const scenario of ['accept','cancel','section','tab','state','manifest','index','phase','live-drift','session-busy','uninitialized','unknown','busy-entry','wrong-tab-entry','dialog-error','complete','stopped']){
+    const state={phase:['complete','stopped'].includes(scenario)?scenario:'unknown',manifest:'m',next:0,imported:0,packages:[{sha256:'a',artworks:1}]};
+    let active=structuredClone(state),sessionBusy=false,syncs=0;
+    const dialogs=[],resets=[];
+    const session={get state(){return structuredClone(active);},get busy(){return sessionBusy;},reset(ack){resets.push(ack);active=null;}};
+    const host={busy:scenario==='busy-entry',initialized:true,section:'settings',settingsTab:scenario==='wrong-tab-entry'?'backup':'export',metadataImportUnknown:false,
+      batchState:state,batchSession:session,batchError:'previous',tr:x=>x,change:{detectChanges(){}},syncBatch(){syncs++;this.batchState=session.state;}};
+    const confirmed=()=>new Promise((resolve,reject)=>dialogs.push({resolve,reject}));
+    const handler=new Function('confirmed','return ({'+code+'})')(confirmed).resetBatchImport;
+    const pending=handler.call(host),duplicate=handler.call(host);
+    const immediate=['complete','stopped'].includes(scenario),blocked=['busy-entry','wrong-tab-entry'].includes(scenario);
+    assert.equal(dialogs.length,immediate||blocked?0:1,scenario+' one acknowledgement');
+    assert.equal(host.busy,!immediate&&!blocked||scenario==='busy-entry',scenario+' consent lock');
+    await duplicate;
+    if(scenario==='section')host.section='artworks';
+    if(scenario==='tab')host.settingsTab='backup';
+    if(scenario==='state')host.batchState=structuredClone(state);
+    if(scenario==='manifest')state.manifest='different';
+    if(scenario==='index')state.next=1;
+    if(scenario==='phase')state.phase='complete';
+    if(scenario==='live-drift')active.manifest='different';
+    if(scenario==='session-busy')sessionBusy=true;
+    if(scenario==='uninitialized')host.initialized=false;
+    if(scenario==='unknown')host.metadataImportUnknown=true;
+    if(!immediate&&!blocked){
+      assert.equal(resets.length,0);
+      if(scenario==='dialog-error')dialogs[0].reject(Error('dialog'));
+      else dialogs[0].resolve(scenario!=='cancel');
+    }
+    await pending;
+    assert.deepEqual(resets,immediate?[false]:scenario==='accept'?[true]:[],scenario+' reset only after valid consent');
+    assert.equal(syncs,immediate||scenario==='accept'?1:0);
+    assert.equal(host.busy,scenario==='busy-entry');
+    if(immediate||scenario==='accept')assert.equal(host.batchState,null);
+    else assert.ok(host.batchState);
+    if(scenario==='dialog-error')assert.match(host.batchError,/non riuscita/);
   }
 });

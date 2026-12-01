@@ -779,16 +779,39 @@ export class AppComponent implements OnInit {
     await this.batchAction(() => this.batchSession.reviewNext());
   }
   async confirmReviewedBatch(): Promise<void> {
-    if (this.busy || !this.initialized || this.batchState?.phase !== 'confirm') return;
-    const state = this.batchState, preview = this.batchPreview, section = this.section;
-    if (!preview || !(await confirmed(this.tr('Importare solo il pacchetto in anteprima? I pacchetti già importati non saranno annullati.')))) return;
-    if (this.busy || !this.initialized || this.batchState !== state || this.batchPreview !== preview || this.section !== section) return;
-    await this.batchAction(async () => {
+    const state = this.batchState, preview = this.batchPreview;
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.metadataImportUnknown || !state || state.phase !== 'confirm' || !preview) return;
+    const manifest = state.manifest, index = state.next, imported = state.imported, total = state.packages.length;
+    const digest = preview.digest, count = preview.artworks.length;
+    // The displayed consent must refer to the current native-session candidate.
+    const matchesReview = () => {
+      const active = this.batchSession.state, candidate = this.batchSession.preview;
+      return this.initialized && this.section === 'settings' && this.settingsTab === 'export' && !this.metadataImportUnknown &&
+        !this.batchSession.busy && this.batchState === state && this.batchPreview === preview &&
+        state.phase === 'confirm' && state.manifest === manifest && state.next === index && state.imported === imported &&
+        state.packages.length === total && state.packages[index]?.sha256 === digest && state.packages[index]?.artworks === count &&
+        preview.digest === digest && preview.artworks.length === count &&
+        active?.phase === 'confirm' && active.manifest === manifest && active.next === index && active.imported === imported &&
+        active.packages.length === total && active.packages[index]?.sha256 === digest && active.packages[index]?.artworks === count &&
+        candidate?.digest === digest && candidate.artworks.length === count;
+    };
+    if (!matchesReview()) return;
+    // Own the archive lock across native consent, commit and readback.
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Importare solo il pacchetto in anteprima? I pacchetti già importati non saranno annullati.'))) || !matchesReview()) return;
+      this.batchError = '';
       await this.batchSession.commitReviewed();
       // Refresh even after a lost IPC response: the database may have changed.
       this.syncBatch();
       await this.refresh();
-    });
+    } catch {
+      this.batchError = this.tr('Verifica del pacchetto non riuscita. Controlla la cartella e l’archivio.');
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   stopBatchImport(): void {
     if (this.busy || !['review','confirm'].includes(this.batchState?.phase ?? '')) return;
@@ -797,15 +820,33 @@ export class AppComponent implements OnInit {
     this.syncBatch();
   }
   async resetBatchImport(): Promise<void> {
-    if (this.busy || !this.batchState) return;
-    const state = this.batchState, section = this.section;
-    const phase = state.phase;
+    const state = this.batchState;
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.metadataImportUnknown || !state) return;
+    const phase = state.phase, manifest = state.manifest, index = state.next, imported = state.imported, total = state.packages.length;
     if (!['complete','stopped','unknown'].includes(phase)) return;
-    if (phase === 'unknown' && !(await confirmed(this.tr('Ho controllato manualmente l’archivio e non ripeterò alla cieca il pacchetto incerto.')))) return;
-    if (this.busy || this.batchState !== state || this.section !== section) return;
-    this.batchSession.reset(phase === 'unknown');
-    this.batchError = '';
-    this.syncBatch();
+    const matchesSession = () => {
+      const active = this.batchSession.state;
+      return this.initialized && this.section === 'settings' && this.settingsTab === 'export' && !this.metadataImportUnknown &&
+        !this.batchSession.busy && this.batchState === state && state.phase === phase && state.manifest === manifest &&
+        state.next === index && state.imported === imported && state.packages.length === total &&
+        active?.phase === phase && active.manifest === manifest && active.next === index &&
+        active.imported === imported && active.packages.length === total;
+    };
+    if (!matchesSession()) return;
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (phase === 'unknown' && !(await confirmed(this.tr('Ho controllato manualmente l’archivio e non ripeterò alla cieca il pacchetto incerto.')))) return;
+      if (!matchesSession()) return;
+      this.batchSession.reset(phase === 'unknown');
+      this.batchError = '';
+      this.syncBatch();
+    } catch {
+      this.batchError = this.tr('Verifica del pacchetto non riuscita. Controlla la cartella e l’archivio.');
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
 
   metadataImport: ArtworkMetadataPreview | null = null;
