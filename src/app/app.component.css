@@ -2,7 +2,7 @@
 .shell{display:grid;grid-template-columns:248px minmax(0,1fr);min-height:100vh}
 .sidebar{display:flex;flex-direction:column;background:#f1f0eb;border-right:1px solid #e2e0d8;padding:33px 18px 22px;position:sticky;top:0;height:100vh}
 .brand{display:flex;align-items:center;gap:11px;padding:0 11px 43px}
-.brand-mark{display:grid;place-items:center;width:39px;height:39px;background:#263f3c;color:#fff;border-radius:11px;font:600 25px Georgia,serif;transform:rotate(-3deg)}
+.brand-mark{display:block;width:39px;height:39px;flex:none}
 .brand strong{font-family:Georgia,'Times New Roman',serif;font-size:24px;letter-spacing:-.8px;font-weight:500;display:block;line-height:1}
 .brand span{display:block;letter-spacing:3.1px;font-size:9px;margin-top:7px;color:#6c7b76;font-weight:700}
 .side-caption,.eyebrow{font-size:10px;letter-spacing:1.7px;font-weight:800;color:#8d938d;margin:0 0 12px}
