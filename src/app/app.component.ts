@@ -693,12 +693,14 @@ export class AppComponent implements OnInit {
       !this.batchState && !this.metadataImportUnknown && this.metadataImport === previous && this.metadataSource === previousSource;
     await this.batchAction(async () => {
       this.change.detectChanges();
+      // Read through a function: start() may change the state after the initial guard.
+      const readSessionState = () => this.batchSession.state;
       const directory = await open({directory:true, multiple:false, title:this.tr('Scegli cartella di migrazione')});
-      if (typeof directory !== 'string' || !directory || !current() || this.batchSession.busy || this.batchSession.state) return;
+      if (typeof directory !== 'string' || !directory || !current() || this.batchSession.busy || readSessionState()) return;
       await this.batchSession.start(directory);
       // Preflight is read-only. Discard only this untouched new session if its view became stale.
       if (!current()) {
-        const started = this.batchSession.state;
+        const started = readSessionState();
         if (started?.phase === 'review' && started.next === 0 && started.imported === 0) {
           this.batchSession.stop();
           this.batchSession.reset();
