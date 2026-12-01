@@ -303,7 +303,7 @@ export class AppComponent implements OnInit {
   photoEditor: { mediaId: string; label: string; source: PreviewData; done: () => Promise<void> | void } | null = null;
   /** Pictures imported while the artwork dialog is open: unused ones are moved to the trash afterwards. */
   private readonly sessionImports = new Set<string>();
-  libraryPicker: { purpose: 'new-cover' | 'new-gallery' | 'existing-cover' | 'existing-gallery'; artworkId?: string } | null = null;
+  libraryPicker: { purpose: 'new-cover' | 'new-gallery' | 'existing-cover' | 'existing-gallery'; artworkId?: string; coverCurrent?: () => boolean } | null = null;
   rawByArtwork: Record<string, RawFile> = {};
   mediaOpenId: string | null = null;
   readonly rawExtensions = ['cr2', 'cr3', 'crw', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'dng', 'orf', 'rw2', 'raf', 'pef', 'srw', '3fr',
@@ -473,6 +473,7 @@ export class AppComponent implements OnInit {
     this.navigate('mail');
   }
   navigate(section: Section): void {
+    if (section !== this.section && this.libraryPicker?.purpose === 'existing-cover') this.libraryPicker = null;
     if (section !== 'settings') this.clearMetadataImport();
     this.section = section;
     this.mediaOpenId = null;
@@ -1338,11 +1339,67 @@ export class AppComponent implements OnInit {
     });
   }
   openLibraryPicker(purpose: 'new-cover' | 'new-gallery' | 'existing-cover' | 'existing-gallery', artworkId?: string): void {
+    if (this.busy) return;
+    if (purpose === 'existing-cover') {
+      const artwork = this.artworks.find(a => a.id === artworkId);
+      if (!this.initialized || this.loading || !this.artworkDialog ||
+          !artwork || this.artworkDraft.id !== artworkId) return;
+      const section = this.section;
+      const draft = this.artworkDraft;
+      const artworks = this.artworks;
+      const snapshot = JSON.stringify(artwork);
+      const coverCurrent = () => this.initialized && !this.loading && this.artworkDialog &&
+        this.section === section && this.artworkDraft === draft && draft.id === artworkId &&
+        this.artworks === artworks && artworks.includes(artwork) && JSON.stringify(artwork) === snapshot;
+      this.libraryPicker = { purpose, artworkId, coverCurrent };
+      return;
+    }
     this.libraryPicker = { purpose, artworkId };
   }
-  async onLibraryPicked(item: MediaItem): Promise<void> {
-    const picker = this.libraryPicker;
-    if (!picker) return;
+  async onLibraryPicked(item: MediaItem, picker = this.libraryPicker): Promise<void> {
+    if (!picker || picker !== this.libraryPicker || this.busy) return;
+    if (picker.purpose === 'existing-cover') {
+      const current = () => this.libraryPicker === picker && picker.coverCurrent?.() === true;
+      if (!current()) { this.libraryPicker = null; this.change.detectChanges(); return; }
+      const artwork = this.artworks.find(a => a.id === picker.artworkId);
+      if (!artwork || item.state !== 'ACTIVE') return;
+      const mediaId = item.id;
+      const revision = item.current_revision_id;
+      const imagePath = item.image_path;
+      const name = item.original_name;
+      this.busy = true;
+      try {
+        this.change.detectChanges();
+        if (artwork.image_path && (!(await confirmed(this.tr('Cambia copertina…') + ': ' +
+            artwork.title + '\n' + this.fileName(artwork.image_path) + ' → ' + name + '?')) || !current())) return;
+        this.errorMessage = ''; this.notice = '';
+        const detail = await api.mediaDetail(mediaId);
+        if (!current()) return;
+        if (detail.item.id !== mediaId || detail.item.state !== 'ACTIVE' ||
+            detail.item.current_revision_id !== revision || detail.item.image_path !== imagePath ||
+            detail.item.original_name !== name) {
+          this.errorMessage = this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+          return;
+        }
+        delete this.thumbnails[artwork.id];
+        try {
+          await api.artworkSetCoverFromMedia(artwork.id, mediaId);
+        } catch (error) {
+          try { await this.refresh(); } catch { /* preserve original error */ }
+          this.errorMessage = this.error(error);
+          return;
+        }
+        await this.refresh();
+        if (!this.errorMessage) this.notice = this.tr('Copertina aggiornata');
+      } catch (error) {
+        this.errorMessage = this.error(error);
+      } finally {
+        if (this.libraryPicker === picker) this.libraryPicker = null;
+        this.busy = false;
+        this.change.detectChanges();
+      }
+      return;
+    }
     this.libraryPicker = null;
     const label = item.title || item.original_name;
     try {
@@ -1354,11 +1411,7 @@ export class AppComponent implements OnInit {
         }
       } else if (picker.artworkId) {
         const artworkId = picker.artworkId;
-        if (picker.purpose === 'existing-cover') {
-          if (await this.run(() => api.artworkSetCoverFromMedia(artworkId, item.id), this.tr('Copertina aggiornata'))) {
-            delete this.thumbnails[artworkId]; await this.refresh();
-          }
-        } else if (await this.run(() => api.artworkAddGalleryFromMedia(artworkId, item.id, this.galleryCaption || null, this.galleryKind), this.tr('Fotografia aggiunta alla galleria'))) {
+        if (await this.run(() => api.artworkAddGalleryFromMedia(artworkId, item.id, this.galleryCaption || null, this.galleryKind), this.tr('Fotografia aggiunta alla galleria'))) {
           this.galleryImages = await api.listArtworkGallery(artworkId);
           this.galleryCaption = '';
         }
