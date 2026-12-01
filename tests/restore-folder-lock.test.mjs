@@ -67,7 +67,7 @@ for (const scenario of ['picker-return','picker-return-error','inspect-return','
     const previous = {directory:'backup-old',verified:true}, candidate = {directory:'backup-new',verified:true};
     const ctx = {busy:false,initialized:true,section:'settings',settingsTab:'backup',csvExportContext:0,
       batchState:null,metadataImportUnknown:false,metadataImport:null,metadataSource:null,restoreCandidate:previous,
-      lastRestore:{previousArchive:'previous'}, errorMessage:'old error',notice:'old notice',tr:x=>x,error:String,
+      selectedArtworkIds:new Set(['old-art']), selectedCollectorIds:new Set(['old-collector']), selectedCertificateIds:new Set(['old-cert']), certificateRequest:0, receiptAttachmentLoadVersion:0, tr:x=>x, lastRestore:{previousArchive:'previous'}, errorMessage:'old error',notice:'old notice',error:String,
       change:{detectChanges(){}}, closeGallery(){}, refresh:async()=>{},loadAllocationPlan:async()=>{},loadSchedule:async()=>{}};
     const reads=[],writes=[];
     const api={inspectBackup(path){reads.push(path);return inspection.promise;},
@@ -115,5 +115,56 @@ for (const scenario of ['picker-return','picker-return-error','inspect-return','
       if(scenario==='submitted-return-error')assert.equal(ctx.errorMessage,'Error: uncertain restore');
     }
     assert.equal(ctx.busy,false);
+  });
+}
+
+for (const scenario of ['success','uncertain','malformed','refresh-reported','allocation-rejected','schedule-reported','uncertain-and-read-error']) {
+  test('restore readback: '+scenario, async () => {
+    const reads=[], writes=[];
+    const ctx={busy:false,initialized:true,section:'settings',settingsTab:'backup',csvExportContext:0,
+      batchState:null,metadataImportUnknown:false,metadataImport:null,metadataSource:null,
+      restoreCandidate:{directory:'backup-A',verified:true},lastRestore:{previousArchive:'old'},
+      thumbnails:{same:'old'},collectorThumbs:{same:'old'},selectedArtworkIds:new Set(['same']),
+      selectedCollectorIds:new Set(['same']),selectedCertificateIds:new Set(['same']),
+      certificateRequest:3,receiptAttachmentLoadVersion:4,selectedReceiptSale:{id:'old'},
+      notice:'old success',errorMessage:'',tr:x=>x,error:String,change:{detectChanges(){}},
+      closeGallery(){reads.push('close');},
+      async refresh(){
+        reads.push('archive'); assert.equal(this.busy,true);
+        assert.deepEqual(this.thumbnails,{}); assert.deepEqual(this.collectorThumbs,{});
+        assert.equal(this.selectedArtworkIds.size,0); assert.equal(this.selectedCollectorIds.size,0);
+        assert.equal(this.selectedCertificateIds.size,0); assert.equal(this.certificateRequest,4);
+        assert.equal(this.receiptAttachmentLoadVersion,5); assert.equal(this.selectedReceiptSale,null);
+        if(scenario==='refresh-reported'||scenario==='uncertain-and-read-error')this.errorMessage='archive read failed';
+      },
+      async loadAllocationPlan(){reads.push('allocation');if(scenario==='allocation-rejected')throw Error('allocation read failed');},
+      async loadSchedule(){reads.push('schedule');if(scenario==='schedule-reported')this.errorMessage='schedule read failed';}
+    };
+    const api={async restoreBackup(path){
+      writes.push(path);
+      if(scenario.startsWith('uncertain'))throw Error('restore IPC lost');
+      return scenario==='malformed'?{}:{previousArchive:'saved-before-restore'};
+    }};
+    const restore=handler('restoreSelectedBackup','\n  bytes(',null,api,async()=>true);
+    await restore.call(ctx);
+    assert.deepEqual(writes,['backup-A']);
+    assert.deepEqual(reads,['close','archive','allocation','schedule']);
+    assert.equal(ctx.restoreCandidate,null);
+    assert.equal(ctx.busy,false);
+    if(scenario==='success'){
+      assert.match(ctx.notice,/saved-before-restore/);
+      assert.equal(ctx.errorMessage,'');
+    }else{
+      assert.equal(ctx.notice,''); assert.ok(ctx.errorMessage);
+      if(scenario.startsWith('uncertain'))assert.match(ctx.errorMessage,/restore IPC lost/);
+      if(scenario==='malformed')assert.equal(ctx.lastRestore,null);
+      if(scenario.includes('reported')||scenario.includes('rejected')||scenario.includes('read-error')){
+        assert.match(ctx.errorMessage,/Rilettura archivio non riuscita/);
+        assert.match(ctx.errorMessage,/read failed/);
+        assert.equal(ctx.initialized,false);
+      }
+    }
+    await restore.call(ctx);
+    assert.deepEqual(writes,['backup-A']);
   });
 }

@@ -95,7 +95,7 @@ test('restore owns busy state and rechecks the inspected candidate after native 
       } });
     const ctx = { busy: scenario === 'busy-at-entry', initialized: true, section: 'settings', settingsTab: 'backup',
       batchState: null, metadataImportUnknown: false, metadataImport: null, metadataSource: null,
-      restoreCandidate: { directory: 'backup-A', verified: true }, lastRestore: { previousArchive: 'old-receipt' }, closeGallery() {},
+      selectedArtworkIds:new Set(['old-art']), selectedCollectorIds:new Set(['old-collector']), selectedCertificateIds:new Set(['old-cert']), certificateRequest:0, receiptAttachmentLoadVersion:0, tr:x=>x, restoreCandidate: { directory: 'backup-A', verified: true }, lastRestore: { previousArchive: 'old-receipt' }, closeGallery() {},
       clearMetadataImport() { cleared++; this.metadataImport = null; this.metadataSource = null; },
       refresh: async () => {}, loadAllocationPlan: async () => {}, loadSchedule: async () => {},
       error: String, change: { detectChanges() {} } };

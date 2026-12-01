@@ -1078,13 +1078,58 @@ export class AppComponent implements OnInit {
       this.restoreCandidate = null;
       this.lastRestore = null;
       submitted = true;
-      this.lastRestore = await api.restoreBackup(directory);
+      let restoreError = '';
+      try {
+        this.lastRestore = await api.restoreBackup(directory);
+        if (!this.lastRestore || typeof this.lastRestore.previousArchive !== 'string' || !this.lastRestore.previousArchive.trim()) {
+          this.lastRestore = null;
+          restoreError = this.tr('Esito del ripristino non confermato');
+        }
+      } catch (error) {
+        restoreError = this.error(error);
+      }
+      // A rejected IPC can follow a completed swap. Invalidate old cached data
+      // before readback, even when the response was lost. Never retry the write.
       this.thumbnails = {};
+      this.collectorThumbs = {};
+      this.collectorImages = [];
+      this.collectorPreviews = {};
+      this.selectedArtworkIds.clear();
+      this.selectedCollectorIds.clear();
+      this.selectedCertificateIds.clear();
+      this.expandedCollectorId = null;
+      this.artworkCollectorFilter = 'all';
+      this.viewerIndex = null;
+      this.viewerArtworks = [];
+      this.certificateRequest++;
+      this.selectedCertificate = null;
+      this.selectedSnapshot = null;
+      this.certificatePreview = false;
+      this.certificateImage = null;
+      this.receiptAttachmentLoadVersion++;
+      this.selectedReceiptSale = null;
+      this.receiptAttachments = {};
+      this.receiptAttachmentsLoading = false;
+      this.receiptPreview = null;
+      this.mediaAudit = null;
+      this.schedule = null;
       this.closeGallery();
-      await this.refresh();
-      await this.loadAllocationPlan();
-      await this.loadSchedule();
-      this.notice = 'Archivio ripristinato e verificato. Copia precedente: ' + this.lastRestore.previousArchive;
+      const readErrors = [];
+      // Some loaders report failures through errorMessage instead of rejecting.
+      for (const read of [() => this.refresh(), () => this.loadAllocationPlan(), () => this.loadSchedule()]) {
+        this.errorMessage = '';
+        try { await read(); }
+        catch (error) { this.errorMessage = this.error(error); }
+        if (this.errorMessage) readErrors.push(this.errorMessage);
+      }
+      this.errorMessage = restoreError;
+      this.notice = '';
+      if (readErrors.length) {
+        this.errorMessage = [restoreError, this.tr('Rilettura archivio non riuscita dopo il ripristino. Riavvia Repertica Studio prima di proseguire.'), ...readErrors].filter(Boolean).join(' — ');
+        this.initialized = false;
+      } else if (!restoreError && this.lastRestore) {
+        this.notice = this.tr('Archivio ripristinato e verificato. Copia precedente:') + ' ' + this.lastRestore.previousArchive;
+      }
     } catch (error) {
       // Ignore an obsolete consent-dialog error, but never hide uncertainty after submission.
       if (submitted || (this.csvExportContext === context && this.section === 'settings' && this.settingsTab === 'backup')) {
