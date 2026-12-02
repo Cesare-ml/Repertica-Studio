@@ -55,12 +55,14 @@ export const validHours = (n: number | null | undefined): n is number => valid(n
 export const validHourlyRate = (n: number | null | undefined): n is number =>
   typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= MAX_HOURLY_RATE_CENTS;
 const present = <T>(value: T | null | undefined): value is T => value !== null && value !== undefined;
+const validFixed = (value: number | null | undefined): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_PRICE_CENTS;
 
 /** Hours × value of one hour, or null when either is invalid or the total is absurd. */
 export function timePriceCents(hours: number | null | undefined, hourlyRateCents: number | null | undefined): number | null {
   if (!validHours(hours) || !validHourlyRate(hourlyRateCents)) return null;
-  const cents = Math.round(hours * hourlyRateCents);
-  return cents <= MAX_PRICE_CENTS ? cents : null;
+  const cents = hours * hourlyRateCents;
+  return Number.isFinite(cents) && cents <= MAX_PRICE_CENTS ? Math.round(cents) : null;
 }
 
 /** What each hour is worth at a price set by hand. */
@@ -78,10 +80,11 @@ export function hourlyRateFor(rules: PriceRules, ownRateCents: number | null | u
 
 export function priceOf(width: number | null | undefined, height: number | null | undefined, rules: PriceRules,
   ownCoefficient: number | null | undefined, fixedPriceCents: number | null | undefined, labor?: Partial<ArtworkLabor>): Price {
-  const own = valid(ownCoefficient) ? ownCoefficient : null;
+  const own = ownCoefficient ?? null;
   const coefficient = own ?? rules.artistCoefficient;
-  if (typeof fixedPriceCents === 'number' && Number.isFinite(fixedPriceCents) && fixedPriceCents >= 0) {
-    return { cents: Math.round(fixedPriceCents), source: 'fixed', coefficient };
+  // An explicitly stored but invalid value must not fall through to another method.
+  if (present(fixedPriceCents)) {
+    return { cents: validFixed(fixedPriceCents) ? fixedPriceCents : null, source: 'fixed', coefficient };
   }
   let timeMissing: Price['timeMissing'];
   if (own === null && (labor?.price_method ?? rules.defaultMethod ?? 'coefficient') === 'time') {
@@ -94,9 +97,10 @@ export function priceOf(width: number | null | undefined, height: number | null 
   }
   const source: PriceSource = own !== null ? 'own' : 'artist';
   const result: Price = { cents: null, source, coefficient, ...(timeMissing ? { timeMissing } : {}) };
-  if (!valid(width) || !valid(height)) return result;
+  if (!valid(width) || !valid(height) || !valid(coefficient)
+    || !Number.isSafeInteger(rules.rateCm2Cents) || rules.rateCm2Cents < 0 || rules.rateCm2Cents > 100_000) return result;
   const cents = width * height * rules.rateCm2Cents * coefficient;
-  return { ...result, cents: Number.isFinite(cents) && cents <= MAX_PRICE_CENTS ? Math.round(cents) : null };
+  return { ...result, cents: Number.isFinite(cents) && cents >= 0 && cents <= MAX_PRICE_CENTS ? Math.round(cents) : null };
 }
 
 /** Which way of setting the price an artwork currently uses. */
@@ -127,8 +131,8 @@ export function priceFieldsFor(mode: PriceMode, ownCoefficient: number | null, f
       : { error: 'Inserisci un coefficiente maggiore di zero oppure scegli un altro modo di calcolare il prezzo' };
   }
   if (mode === 'fixed') {
-    return typeof fixedPriceCents === 'number' && Number.isFinite(fixedPriceCents) && fixedPriceCents >= 0 && fixedPriceCents <= MAX_PRICE_CENTS
-      ? { artist_coefficient_override: null, fixed_price_cents: Math.round(fixedPriceCents), price_method: null }
+    return validFixed(fixedPriceCents)
+      ? { artist_coefficient_override: null, fixed_price_cents: fixedPriceCents, price_method: null }
       : { error: 'Inserisci il prezzo fisso oppure scegli un altro modo di calcolare il prezzo' };
   }
   const price_method: PriceMethod | null = mode === 'time' ? 'time' : mode === 'artist' ? 'coefficient'
@@ -149,4 +153,22 @@ export function laborInputError(mode: PriceMode, labor: Pick<ArtworkLabor, 'work
     return 'Indica il valore di un’ora di lavoro, nell’opera o nelle impostazioni';
   }
   return null;
+}
+
+/** The selected editor mode is authoritative, even with missing or malformed input. */
+export function draftPriceFor(mode: PriceMode, width: number | null | undefined, height: number | null | undefined,
+  rules: PriceRules, ownCoefficient: number | null, fixedPriceCents: number | null, labor?: Partial<ArtworkLabor>): Price {
+  const fields = priceFieldsFor(mode, ownCoefficient, fixedPriceCents, labor?.price_method ?? null, rules.defaultMethod ?? 'coefficient');
+  if ('error' in fields) {
+    return { cents: null, source: mode === 'fixed' ? 'fixed' : 'own', coefficient: ownCoefficient ?? rules.artistCoefficient };
+  }
+  return priceOf(width, height, rules, fields.artist_coefficient_override, fields.fixed_price_cents,
+    { ...labor, price_method: fields.price_method });
+}
+
+/** Validate euro input before rounding, including negative sub-cent amounts. */
+export function fixedPriceCentsFromEuros(value: number | null | undefined): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > MAX_PRICE_CENTS / 100) return null;
+  const cents = Math.round(value * 100);
+  return validFixed(cents) ? cents : null;
 }

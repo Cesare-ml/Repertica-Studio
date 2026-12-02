@@ -26,7 +26,7 @@ import { buildSaleIndexes, filterArtworks, filterCollectors } from './archive-fi
 import type { ArtworkOrder, CollectorFilter } from './archive-filters';
 import { PHOTO_KINDS } from './models';
 import { MenuState, SUPPORTS, TECHNIQUES, menuStateFor, valueFor } from './artwork-options';
-import { EXAMPLE_SIZES, MAX_HOURLY_RATE_CENTS, examplePriceCents, hourlyRateFor, laborInputError, priceFieldsFor, priceModeOf, priceOf, validHours, valuePerHourCents } from './pricing';
+import { EXAMPLE_SIZES, MAX_HOURLY_RATE_CENTS, draftPriceFor, examplePriceCents, fixedPriceCentsFromEuros, hourlyRateFor, laborInputError, priceFieldsFor, priceModeOf, priceOf, validHours, valuePerHourCents } from './pricing';
 import type { PriceMethod, PriceMode, PriceRules } from './pricing';
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
 import { badgeText, notificationContent } from './mail-sync';
@@ -925,18 +925,11 @@ export class AppComponent implements OnInit {
     return { rateCm2Cents: this.settings.base_price_cm2_cents, artistCoefficient: this.settings.artist_coefficient,
       hourlyRateCents: this.settings.hourly_rate_cents, defaultMethod: this.settings.price_method };
   }
-  /** Method the price of the artwork in the form would be saved with (null: the studio's default). */
-  private get draftMethod(): PriceMethod | null {
-    if (this.priceMode === 'time') return 'time';
-    if (this.priceMode === 'artist' || this.priceMode === 'coefficient') return 'coefficient';
-    return this.artworkDraft.price_method === this.settings.price_method ? this.artworkDraft.price_method : null;
-  }
   /** Price of the artwork in the form, recalculated as the measures, coefficient or fixed price change. */
   get draftPrice() {
     const d = this.artworkDraft;
-    const fixed = this.priceMode === 'fixed' ? d.fixed_price_cents : null;
-    const own = this.priceMode === 'coefficient' ? d.artist_coefficient_override : null;
-    return priceOf(d.width_cm, d.height_cm, this.priceRules, own, fixed, { ...d, price_method: this.draftMethod });
+    return draftPriceFor(this.priceMode, d.width_cm, d.height_cm, this.priceRules,
+      d.artist_coefficient_override, d.fixed_price_cents, d);
   }
   get hourlyOverrideEur(): number | null { return this.artworkDraft.hourly_rate_override_cents === null ? null : this.artworkDraft.hourly_rate_override_cents / 100; }
   setHourlyOverrideEur(value: number | null): void {
@@ -952,7 +945,7 @@ export class AppComponent implements OnInit {
   hoursText(hours: number): string { return hours.toLocaleString(this.language, { maximumFractionDigits: 2 }) + ' h'; }
   get fixedPriceEur(): number | null { return this.artworkDraft.fixed_price_cents === null ? null : this.artworkDraft.fixed_price_cents / 100; }
   setFixedPriceEur(value: number | null): void {
-    this.artworkDraft.fixed_price_cents = value === null || value === undefined || !Number.isFinite(value) ? null : Math.round(value * 100);
+    this.artworkDraft.fixed_price_cents = fixedPriceCentsFromEuros(value);
   }
   setPriceMode(mode: PriceMode): void {
     const d = this.artworkDraft;

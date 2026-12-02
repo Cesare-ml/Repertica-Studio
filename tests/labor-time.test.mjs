@@ -84,6 +84,6 @@ test('working time can be hidden: the form and the archive notes depend on the s
   assert.match(html, /name="hourly-rate-override"/);
   const component = get('src/app/app.component.ts');
   assert.match(component, /if \(!this\.settings\.labor_time_enabled\) return '';/);
-  const rulesGetter = component.slice(component.indexOf('get priceRules()'), component.indexOf('private get draftMethod'));
+  const rulesGetter = component.slice(component.indexOf('get priceRules()'), component.indexOf('get draftPrice()'));
   assert.doesNotMatch(rulesGetter, /labor_time_enabled/, 'hiding never changes a price');
 });
