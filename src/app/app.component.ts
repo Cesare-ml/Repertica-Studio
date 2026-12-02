@@ -2901,31 +2901,86 @@ export class AppComponent implements OnInit {
     if (await this.run(() => api.recordSale(input), 'Vendita registrata e stato dell’opera aggiornato')) this.saleDialog = false;
   }
   async deleteSale(sale: Sale): Promise<void> {
-    if (this.busy || this.loading || !this.initialized || this.section !== 'sales' ||
-        this.selectedReceiptSale || !this.sales.includes(sale)) return;
+    if (this.busy || this.loading || !this.initialized || this.archiveRecoveryError ||
+        this.section !== 'sales' || this.saleDialog || this.selectedReceiptSale || !this.sales.includes(sale)) return;
     if (this.receipts.some(receipt => receipt.sale_id === sale.id)) {
       this.errorMessage = this.tr('La vendita ha incassi registrati: elimina prima gli incassi (e i relativi allegati)');
       return;
     }
-    const sales = this.sales;
-    const receipts = this.receipts;
-    const plan = this.installmentsBySale[sale.id];
-    const snapshot = JSON.stringify([sale, plan]);
+    const sales = this.sales, receipts = this.receipts, installments = this.installments;
+    const artworks = this.artworks, collectors = this.collectors, certificates = this.certificates;
+    const saleId = sale.id, artworkId = sale.artwork_id, collectorId = sale.collector_id;
+    const balance = this.balancesBySale[saleId];
+    const artwork = artworks.find(item => item.id === artworkId);
+    const unique = (items: readonly { id: string }[]) =>
+      items.every(item => !!item.id) && new Set(items.map(item => item.id)).size === items.length;
+    if (!saleId || !artworkId || !collectorId || !unique(sales) || !unique(artworks) ||
+        !unique(collectors) || !unique(receipts) || !unique(installments) || !unique(certificates) ||
+        sales.filter(item => item.artwork_id === artworkId).length !== 1 ||
+        !artwork || artwork.status !== 'sold' || !artwork.updated_at ||
+        !collectors.some(item => item.id === collectorId) ||
+        !Number.isSafeInteger(sale.amount_cents) || sale.amount_cents <= 0 ||
+        !balance || balance.sale_id !== saleId || balance.sale_cents !== sale.amount_cents ||
+        balance.received_cents !== 0 || balance.outstanding_cents !== sale.amount_cents) return;
+    const context = this.csvExportContext, version = this.receiptAttachmentLoadVersion;
+    const rows = (items: readonly unknown[]) => JSON.stringify(items.map(item => JSON.stringify(item)).sort());
+    const planRows = (items: readonly Installment[]) => rows(items.map(item =>
+      [item.id, item.sale_id, item.position, item.due_date, item.amount_cents, item.notes]));
+    const allSales = rows(sales), allArtworks = rows(artworks), allCollectors = rows(collectors);
+    const allReceipts = rows(receipts), allCertificates = rows(certificates), allPlans = planRows(installments);
+    const balanceSnapshot = JSON.stringify(balance);
+    const expectedSales = rows(sales.filter(item => item.id !== saleId));
+    const expectedPlans = planRows(installments.filter(item => item.sale_id !== saleId));
+    const expectedOtherArtworks = rows(artworks.filter(item => item.id !== artworkId));
+    const oldRevision = artwork.updated_at;
+    const expectedArtwork = JSON.stringify({ ...artwork, status: 'available', updated_at: '' });
+    const viewCurrent = () => this.section === 'sales' && this.csvExportContext === context &&
+      this.receiptAttachmentLoadVersion === version && !this.saleDialog && !this.selectedReceiptSale;
+    const current = () => this.initialized && !this.loading && !this.archiveRecoveryError && viewCurrent() &&
+      this.sales === sales && this.artworks === artworks && this.collectors === collectors &&
+      this.receipts === receipts && this.installments === installments && this.certificates === certificates &&
+      this.balancesBySale[saleId] === balance && JSON.stringify(balance) === balanceSnapshot &&
+      rows(sales) === allSales && rows(artworks) === allArtworks && rows(collectors) === allCollectors &&
+      rows(receipts) === allReceipts && rows(certificates) === allCertificates && planRows(installments) === allPlans;
+    const uncertain = this.tr('Esito dell’annullamento vendita non verificabile. Riavvia Repertica Studio e controlla la vendita e l’opera prima di riprovare.');
+    let submitted = false;
     this.busy = true;
     try {
       this.change.detectChanges();
       const prompt = this.tr('Annullare questa vendita? L’opera tornerà disponibile e l’eventuale piano rateale sarà eliminato.');
-      if (!(await confirmed(prompt + '\n' + sale.artwork_title))) return;
-      if (!this.initialized || this.loading || this.section !== 'sales' || this.selectedReceiptSale ||
-          this.sales !== sales || !sales.includes(sale) || this.receipts !== receipts ||
-          receipts.some(receipt => receipt.sale_id === sale.id) ||
-          this.installmentsBySale[sale.id] !== plan || JSON.stringify([sale, plan]) !== snapshot) return;
+      if (!(await confirmed(prompt + '\n' + sale.artwork_title)) || !current()) return;
       this.errorMessage = ''; this.notice = '';
-      await api.deleteSale(sale.id);
+      submitted = true;
+      let writeError = '';
+      try { await api.deleteSale(saleId); }
+      catch (error) { writeError = this.error(error) || uncertain; }
+      // A transport error may follow a committed transaction. Never resend it automatically.
+      try { await this.refresh(); }
+      catch (error) { this.errorMessage = this.error(error) || uncertain; }
+      const updated = this.artworks.filter(item => item.id === artworkId);
+      const verified = this.sales !== sales && this.artworks !== artworks && this.collectors !== collectors &&
+        this.receipts !== receipts && this.installments !== installments && this.certificates !== certificates &&
+        rows(this.sales) === expectedSales && planRows(this.installments) === expectedPlans &&
+        rows(this.receipts) === allReceipts && rows(this.collectors) === allCollectors &&
+        rows(this.certificates) === allCertificates && !Object.prototype.hasOwnProperty.call(this.balancesBySale, saleId) &&
+        rows(this.artworks.filter(item => item.id !== artworkId)) === expectedOtherArtworks &&
+        updated.length === 1 && updated[0].status === 'available' && !!updated[0].updated_at &&
+        updated[0].updated_at !== oldRevision &&
+        JSON.stringify({ ...updated[0], updated_at: '' }) === expectedArtwork;
+      if (writeError || this.errorMessage || !verified) {
+        this.initialized = false;
+        this.archiveRecoveryError = [uncertain, writeError, this.errorMessage].filter(Boolean).join(' — ');
+        this.errorMessage = this.archiveRecoveryError;
+        return;
+      }
       this.notice = this.tr('Vendita eliminata');
-      await this.refresh();
     } catch (error) {
-      this.errorMessage = this.error(error);
+      if (submitted) {
+        this.initialized = false;
+        this.notice = '';
+        this.archiveRecoveryError = [uncertain, this.errorMessage, this.error(error)].filter(Boolean).join(' — ');
+        this.errorMessage = this.archiveRecoveryError;
+      } else if (viewCurrent()) this.errorMessage = this.error(error);
     } finally {
       this.busy = false;
       this.change.detectChanges();
