@@ -1154,22 +1154,22 @@
 
 <div class="overlay" *ngIf="expenseDialog" role="dialog" aria-modal="true" aria-labelledby="expense-title">
   <div class="dialog"><div class="dialog-top"><h2 id="expense-title">{{ tr(expenseDraft.id ? 'Modifica spesa' : 'Nuova spesa') }}</h2>
-    <button type="button" class="close" (click)="expenseDialog=false" [attr.aria-label]="tr('Chiudi')">×</button></div>
+    <button type="button" class="close" (click)="expenseDialog=false" [disabled]="busy" [attr.aria-label]="tr('Chiudi')">×</button></div>
     <div class="form-grid">
-      <label><span>{{ tr('Data spesa') }}</span><input type="date" [(ngModel)]="expenseDraft.expense_date"></label>
-      <label><span>{{ tr('Importo spesa (€)') }}</span><input type="number" min="0.01" step="0.01" [(ngModel)]="expenseDraft.amount_eur"></label>
-      <label class="full"><span>{{ tr('Categoria') }}</span><select [(ngModel)]="expenseDraft.category">
+      <label><span>{{ tr('Data spesa') }}</span><input type="date" [(ngModel)]="expenseDraft.expense_date" [disabled]="busy"></label>
+      <label><span>{{ tr('Importo spesa (€)') }}</span><input type="number" min="0.01" step="0.01" [(ngModel)]="expenseDraft.amount_eur" [disabled]="busy"></label>
+      <label class="full"><span>{{ tr('Categoria') }}</span><select [(ngModel)]="expenseDraft.category" [disabled]="busy">
         <option *ngFor="let cat of expenseCategoryOptions" [value]="cat.code">{{ categoryLabel(cat.code) }}</option></select></label>
-      <label class="full"><span>{{ tr('Descrizione') }}</span><input maxlength="1500" [(ngModel)]="expenseDraft.description" [placeholder]="tr('Materiali o servizio acquistato')"></label>
-      <label class="full"><span>{{ tr('Fondo') }}</span><select [(ngModel)]="expenseDraft.fund">
+      <label class="full"><span>{{ tr('Descrizione') }}</span><input maxlength="1500" [(ngModel)]="expenseDraft.description" [disabled]="busy" [placeholder]="tr('Materiali o servizio acquistato')"></label>
+      <label class="full"><span>{{ tr('Fondo') }}</span><select [(ngModel)]="expenseDraft.fund" [disabled]="busy">
         <option [ngValue]="null">{{ tr('Nessun fondo') }}</option>
         <option *ngFor="let part of expenseFunds" [ngValue]="part.id">{{ partName(part.id, part.name) }}</option></select></label>
-      <label class="full"><span>{{ tr('Fornitore') }}</span><input maxlength="400" [(ngModel)]="expenseDraft.supplier"></label>
-      <label class="full"><span>{{ tr('Link acquisto') }}</span><input type="url" maxlength="2000" [(ngModel)]="expenseDraft.purchase_url" placeholder="https://..."></label>
-      <label class="full"><span>{{ tr('Note') }}</span><textarea rows="3" [(ngModel)]="expenseDraft.notes"></textarea></label>
+      <label class="full"><span>{{ tr('Fornitore') }}</span><input maxlength="400" [(ngModel)]="expenseDraft.supplier" [disabled]="busy"></label>
+      <label class="full"><span>{{ tr('Link acquisto') }}</span><input type="url" maxlength="2000" [(ngModel)]="expenseDraft.purchase_url" [disabled]="busy" placeholder="https://..."></label>
+      <label class="full"><span>{{ tr('Note') }}</span><textarea rows="3" [(ngModel)]="expenseDraft.notes" [disabled]="busy"></textarea></label>
     </div>
-    <div class="dialog-bottom"><button type="button" class="secondary" (click)="expenseDialog=false">{{ tr('Annulla') }}</button>
-      <button type="button" class="primary action-glyph action-glyph--confirm" (click)="saveExpense()" [disabled]="busy || !expenseDraft.description.trim() || !expenseDraft.amount_eur">{{ tr('Salva spesa') }}</button></div>
+    <div class="dialog-bottom"><button type="button" class="secondary" (click)="expenseDialog=false" [disabled]="busy">{{ tr('Annulla') }}</button>
+      <button type="button" class="primary action-glyph action-glyph--confirm" (click)="saveExpense()" [disabled]="busy || loading || !initialized || !expenseDraft.description.trim() || !expenseDraft.amount_eur">{{ tr('Salva spesa') }}</button></div>
   </div>
 </div>
 

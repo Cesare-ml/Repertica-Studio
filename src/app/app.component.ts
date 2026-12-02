@@ -251,6 +251,8 @@ export class AppComponent implements OnInit {
   techniqueMenu: MenuState = { choice: '', other: '' };
   supportMenu: MenuState = { choice: '', other: '' };
   expenseDialog = false;
+  private expenseDialogContext = -1;
+  private expenseEditSnapshot: string | null = null;
   readonly expenseCategories = [
     {code:'painting-materials',label:'Materiali pittura'},
     {code:'shipping',label:'Spedizioni e imballaggi'},
@@ -1439,6 +1441,9 @@ export class AppComponent implements OnInit {
     this.applyLanguage(this.languageChoice === 'system' ? this.systemLanguage : chooseLanguage(this.languageChoice));
   }
   newExpense(): void {
+    if (this.busy || this.loading || !this.initialized || this.archiveRecoveryError || this.expenseDialog) return;
+    this.expenseDialogContext = this.csvExportContext;
+    this.expenseEditSnapshot = null;
     this.expenseDraft={id:undefined,expense_date:today(),category:'painting-materials',description:'',amount_eur:null,
       fund:this.allocationPlan.parts.find(p=>p.pays_expenses)?.id ?? null,supplier:null,purchase_url:null,notes:null};
     this.expenseDialog=true;
@@ -1449,24 +1454,101 @@ export class AppComponent implements OnInit {
       ? this.expenseCategories : [...this.expenseCategories, { code, label: code }];
   }
   repeatExpense(e: Expense): void {
+    if (this.busy || this.loading || !this.initialized || this.archiveRecoveryError || this.expenseDialog) return;
+    if (!this.expenses.includes(e)) return;
+    this.expenseDialogContext = this.csvExportContext;
+    this.expenseEditSnapshot = null;
     this.expenseDraft = repeatExpenseDraft(e, today(), this.allocationPlan.parts);
     this.expenseDialog = true;
   }
   editExpense(e: Expense): void {
+    if (this.busy || this.loading || !this.initialized || this.archiveRecoveryError || this.expenseDialog) return;
+    if (!this.expenses.includes(e)) return;
+    this.expenseDialogContext = this.csvExportContext;
+    this.expenseEditSnapshot = JSON.stringify(e);
     this.expenseDraft={id:e.id,expense_date:e.expense_date,category:e.category,description:e.description,
       amount_eur:e.amount_cents/100,fund:e.fund,supplier:e.supplier,purchase_url:e.purchase_url,notes:e.notes};
     this.expenseDialog=true;
   }
   async saveExpense(): Promise<void> {
-    const value=this.expenseDraft.amount_eur;
-    if (value===null || !Number.isFinite(value) || value<=0) { this.errorMessage=this.tr('Importo spesa (€)'); return; }
-    const input: ExpenseInput={
-      id:this.expenseDraft.id,expense_date:this.expenseDraft.expense_date,
-      description:this.expenseDraft.description,category:this.expenseDraft.category,
-      amount_cents:Math.round(value*100),fund:this.expenseDraft.fund,supplier:this.expenseDraft.supplier,
-      purchase_url:this.expenseDraft.purchase_url,notes:this.expenseDraft.notes
+    if (this.busy || this.loading || !this.initialized || this.archiveRecoveryError || !this.expenseDialog) return;
+    const draft = this.expenseDraft;
+    const previous = draft.id ? this.expenses.find(e => e.id === draft.id) : undefined;
+    if (this.expenseDialogContext !== this.csvExportContext ||
+        (draft.id ? !previous || JSON.stringify(previous) !== this.expenseEditSnapshot : this.expenseEditSnapshot !== null)) {
+      this.errorMessage = this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+      return;
+    }
+    const value = draft.amount_eur;
+    const cents = typeof value === 'number' ? Math.round(value * 100) : NaN;
+    if (typeof value !== 'number' || !Number.isSafeInteger(cents) || cents <= 0 ||
+        cents > 100_000_000_000 || Math.abs(value * 100 - cents) > 0.00002) {
+      this.errorMessage = this.tr('Importo spesa (€)'); return;
+    }
+    const day = Date.parse(draft.expense_date);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.expense_date) || !Number.isFinite(day) ||
+        new Date(day).toISOString().slice(0, 10) !== draft.expense_date ||
+        !draft.category.trim() || [...draft.category].length > 120 ||
+        !draft.description.trim() || [...draft.description].length > 1500 ||
+        (draft.supplier !== null && [...draft.supplier].length > 400) ||
+        (draft.purchase_url !== null && [...draft.purchase_url].length > 2000) ||
+        (draft.purchase_url?.trim() && !/^https?:\/\//.test(draft.purchase_url.trim())) ||
+        (draft.notes !== null && [...draft.notes].length > 20000) ||
+        (draft.fund !== null && !this.allocationPlan.parts.some(p => p.id === draft.fund && p.pays_expenses))) {
+      this.errorMessage = this.tr('Dati spesa non validi'); return;
+    }
+    const input: ExpenseInput = {
+      id: draft.id, expense_date: draft.expense_date, category: draft.category.trim(),
+      description: draft.description.trim(), amount_cents: cents, fund: draft.fund,
+      supplier: draft.supplier?.trim() || null, purchase_url: draft.purchase_url?.trim() || null,
+      notes: draft.notes?.trim() || null
     };
-    if (await this.run(()=>api.saveExpense(input),this.tr('Salva spesa'))) this.expenseDialog=false;
+    const previousIds = new Set(this.expenses.map(e => e.id));
+    const uncertain = this.tr('Esito del salvataggio spesa non verificabile. Riavvia Repertica Studio e controlla le spese registrate prima di riprovare.');
+    this.busy = true; this.errorMessage = ''; this.notice = '';
+    try {
+      let saved: Expense | undefined;
+      let writeError = '';
+      try { saved = await api.saveExpense(input); }
+      catch (error) { writeError = this.error(error) || uncertain; }
+      // A failed IPC can have committed. Read back once, never resubmit.
+      try { await this.refresh(); }
+      catch (error) { this.errorMessage = this.error(error) || uncertain; }
+      const persisted = saved ? this.expenses.filter(e => e.id === saved?.id) : [];
+      const matches = saved && typeof saved.id === 'string' && !!saved.id &&
+        (input.id ? saved.id === input.id : !previousIds.has(saved.id)) &&
+        saved.expense_date === input.expense_date && saved.category === input.category &&
+        saved.description === input.description && saved.amount_cents === input.amount_cents &&
+        saved.fund === input.fund && saved.supplier === input.supplier &&
+        saved.purchase_url === input.purchase_url && saved.notes === input.notes &&
+        persisted.length === 1 && persisted[0].expense_date === saved.expense_date &&
+        persisted[0].category === saved.category && persisted[0].description === saved.description &&
+        persisted[0].amount_cents === saved.amount_cents && persisted[0].fund === saved.fund &&
+        persisted[0].supplier === saved.supplier && persisted[0].purchase_url === saved.purchase_url &&
+        persisted[0].notes === saved.notes && persisted[0].created_at === saved.created_at &&
+        persisted[0].updated_at === saved.updated_at &&
+        (!previous || saved.created_at === previous.created_at);
+      if (writeError || this.errorMessage || !matches) {
+        this.initialized = false;
+        this.archiveRecoveryError = [uncertain, writeError, this.errorMessage].filter(Boolean).join(' — ');
+        this.errorMessage = this.archiveRecoveryError;
+        return;
+      }
+      this.notice = this.tr('Salva spesa');
+      if (this.expenseDraft === draft) {
+        this.expenseDialog = false;
+        this.expenseEditSnapshot = null;
+        this.expenseDialogContext = -1;
+      }
+    } catch (error) {
+      this.notice = '';
+      this.initialized = false;
+      this.archiveRecoveryError = [uncertain, this.error(error)].filter(Boolean).join(' — ');
+      this.errorMessage = this.archiveRecoveryError;
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   async deleteExpense(e: Expense): Promise<void> {
     if (this.busy || this.loading || !this.initialized || this.section !== 'finance' ||
