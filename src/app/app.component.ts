@@ -3019,6 +3019,7 @@ export class AppComponent implements OnInit {
       }
     } catch (error) {
       if (version === this.receiptAttachmentLoadVersion && this.selectedReceiptSale?.id === saleId) {
+        this.receiptAttachments = {};
         this.errorMessage = this.error(error);
       }
     } finally {
@@ -3028,59 +3029,121 @@ export class AppComponent implements OnInit {
       }
     }
   }
+  private receiptFileContext(receipt: SaleReceipt, file: ReceiptAttachment | null): (() => boolean) | null {
+    const sale = this.selectedReceiptSale, version = this.receiptAttachmentLoadVersion, context = this.csvExportContext;
+    const snapshot = JSON.stringify([receipt, file]);
+    const current = () => this.initialized && !this.archiveRecoveryError && !this.loading &&
+      !this.receiptAttachmentsLoading && !!sale && this.selectedReceiptSale === sale &&
+      sale.id === receipt.sale_id && this.receiptAttachmentLoadVersion === version &&
+      this.csvExportContext === context && this.receipts.includes(receipt) &&
+      this.receiptAttachments[receipt.id] === file && (!file || file.receipt_id === receipt.id) &&
+      JSON.stringify([receipt, file]) === snapshot;
+    return current() ? current : null;
+  }
   async attachReceiptFile(receipt: SaleReceipt): Promise<void> {
-    if (this.busy || this.receiptAttachmentsLoading || !this.initialized) return;
+    if (this.busy) return;
+    const current = this.receiptFileContext(receipt, null);
+    if (!current) return;
+    this.busy = true;
+    let submitted = false;
     try {
+      this.change.detectChanges();
       const selected = await open({
         directory: false, multiple: false, title: this.tr('Allega documento'),
         filters: [{ name: 'PDF / JPEG / PNG / WebP', extensions: ['pdf', 'jpg', 'jpeg', 'png', 'webp'] }]
       });
-      if (typeof selected !== 'string' || this.selectedReceiptSale?.id !== receipt.sale_id) return;
-      const success = await this.run(
-        () => api.attachReceiptFile(receipt.id, selected), this.tr('Documento allegato'));
-      if (success) await this.loadReceiptAttachments(receipt.sale_id);
+      if (typeof selected !== 'string' || !selected.trim() || !current()) return;
+      const existing = await api.getReceiptAttachment(receipt.id);
+      if (!current()) return;
+      if (existing !== null) {
+        if (existing?.receipt_id === receipt.id) this.receiptAttachments[receipt.id] = existing;
+        else delete this.receiptAttachments[receipt.id];
+        return;
+      }
+      this.errorMessage = ''; this.notice = '';
+      submitted = true;
+      const result = await api.attachReceiptFile(receipt.id, selected);
+      const persisted = await api.getReceiptAttachment(receipt.id);
+      if (!result || result.receipt_id !== receipt.id || !persisted ||
+          JSON.stringify(result) !== JSON.stringify(persisted)) {
+        throw new Error(this.tr('Formato documento non valido'));
+      }
+      if (current()) {
+        this.receiptAttachments[receipt.id] = persisted;
+        this.receiptPreview = null;
+        this.notice = this.tr('Documento allegato');
+      }
     } catch (error) {
-      this.errorMessage = this.error(error);
+      if (submitted) {
+        // A lost IPC response can hide a committed attachment. Never retry automatically.
+        if (current()) {
+          delete this.receiptAttachments[receipt.id];
+          this.receiptPreview = null;
+          this.notice = '';
+          this.errorMessage = this.error(error);
+          await this.loadReceiptAttachments(receipt.sale_id);
+        }
+      } else if (current()) this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
     }
-    this.change.detectChanges();
   }
   async viewReceiptImage(receipt: SaleReceipt, file: ReceiptAttachment): Promise<void> {
-    if (this.busy || this.receiptAttachmentsLoading || !file.mime_type.startsWith('image/')) return;
+    if (this.busy || !file.mime_type.startsWith('image/')) return;
+    const current = this.receiptFileContext(receipt, file);
+    if (!current) return;
     this.busy = true;
     this.errorMessage = '';
     try {
+      this.change.detectChanges();
+      const before = await api.getReceiptAttachment(receipt.id);
+      if (!current() || JSON.stringify(before) !== JSON.stringify(file)) return;
       const data = await api.receiptAttachmentData(receipt.id);
       if (!data.startsWith(`data:${file.mime_type};base64,`)) {
         throw new Error(this.tr('Formato documento non valido'));
       }
-      if (this.selectedReceiptSale?.id === receipt.sale_id) {
+      if (!current()) return;
+      const after = await api.getReceiptAttachment(receipt.id);
+      if (current() && JSON.stringify(after) === JSON.stringify(file)) {
         this.receiptPreview = { name: file.original_name, src: data };
       }
     } catch (error) {
-      this.errorMessage = this.error(error);
+      if (current()) this.errorMessage = this.error(error);
     } finally {
       this.busy = false;
       this.change.detectChanges();
     }
   }
   async exportReceiptFile(receipt: SaleReceipt, file: ReceiptAttachment): Promise<void> {
-    if (this.busy || this.receiptAttachmentsLoading || !this.initialized) return;
+    if (this.busy) return;
+    const current = this.receiptFileContext(receipt, file);
+    if (!current) return;
     const ext = file.mime_type === 'application/pdf' ? 'pdf' :
       file.mime_type === 'image/jpeg' ? 'jpg' :
       file.mime_type === 'image/png' ? 'png' : 'webp';
+    this.busy = true;
+    let submitted = false;
     try {
+      this.change.detectChanges();
       const destination = await save({
         title: this.tr('Esporta documento'),
         defaultPath: `ReperticaStudio-incasso-${receipt.id.slice(0, 8)}.${ext}`,
         filters: [{ name: 'PDF / JPEG / PNG / WebP', extensions: [ext] }]
       });
-      if (typeof destination !== 'string') return;
-      await this.run(
-        () => api.exportReceiptAttachment(receipt.id, destination), this.tr('Documento esportato'));
+      if (typeof destination !== 'string' || !destination.trim() || !current()) return;
+      const persisted = await api.getReceiptAttachment(receipt.id);
+      if (!current() || JSON.stringify(persisted) !== JSON.stringify(file)) return;
+      this.errorMessage = ''; this.notice = '';
+      submitted = true;
+      await api.exportReceiptAttachment(receipt.id, destination);
+      if (current()) this.notice = this.tr('Documento esportato');
     } catch (error) {
-      this.errorMessage = this.error(error);
+      if (submitted || current()) this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
     }
-    this.change.detectChanges();
   }
   async removeReceiptFile(receipt: SaleReceipt): Promise<void> {
     await this.confirmReceiptRemoval(receipt, true);

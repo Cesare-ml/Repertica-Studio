@@ -1094,7 +1094,7 @@
               </div>
             </ng-container>
             <ng-template #receiptNoFile>
-              <button class="small secondary" type="button" [disabled]="busy"
+              <button class="small secondary" type="button" [disabled]="busy || loading || !initialized || receiptAttachments[receipt.id] !== null"
                 (click)="attachReceiptFile(receipt)">{{ tr('Allega documento') }}</button>
             </ng-template>
           </ng-container>
