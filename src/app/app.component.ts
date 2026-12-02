@@ -1551,39 +1551,62 @@ export class AppComponent implements OnInit {
     }
   }
   async deleteExpense(e: Expense): Promise<void> {
-    if (this.busy || this.loading || !this.initialized || this.section !== 'finance' ||
-        this.expenseDialog || !this.visibleExpenses.includes(e)) return;
+    if (this.busy || this.loading || !this.initialized || this.archiveRecoveryError || this.section !== 'finance' ||
+        this.expenseDialog || !this.visibleExpenses.includes(e) || !e.id ||
+        this.expenses.filter(item => item.id === e.id).length !== 1) return;
     const expenses = this.expenses;
     const snapshot = JSON.stringify(e);
     const id = e.id;
+    const context = this.csvExportContext;
+    const otherIds = new Set(expenses.filter(item => item.id !== id).map(item => item.id));
     const year = this.financeYear;
     const search = this.expenseSearch;
     const category = this.expenseCategoryFilter;
     const fund = this.expenseFundFilter;
     const from = this.expenseFrom;
     const to = this.expenseTo;
-    const current = () => this.initialized && !this.loading && this.section === 'finance' &&
+    const current = () => this.initialized && !this.loading && !this.archiveRecoveryError &&
+      this.csvExportContext === context && this.section === 'finance' &&
       !this.expenseDialog && this.expenses === expenses && this.financeYear === year &&
       this.expenseSearch === search && this.expenseCategoryFilter === category &&
       this.expenseFundFilter === fund && this.expenseFrom === from && this.expenseTo === to &&
-      this.visibleExpenses.includes(e) && JSON.stringify(e) === snapshot;
+      this.visibleExpenses.includes(e) && expenses.filter(item => item.id === id).length === 1 &&
+      JSON.stringify(e) === snapshot;
+    const uncertain = this.tr('Esito dell’eliminazione spesa non verificabile. Riavvia Repertica Studio e controlla le spese registrate prima di riprovare.');
+    let submitted = false;
     this.busy = true;
     try {
       this.change.detectChanges();
       if (!(await confirmed(this.tr('Elimina') + ': ' + e.description + ' (' +
           this.date(e.expense_date) + ', ' + this.euros(e.amount_cents) + ')?')) || !current()) return;
       this.errorMessage = ''; this.notice = '';
-      try {
-        await api.deleteExpense(id);
-      } catch (error) {
-        try { await this.refresh(); } catch { /* preserve the original error */ }
-        this.errorMessage = this.tr(this.error(error));
+      submitted = true;
+      let writeError = '';
+      try { await api.deleteExpense(id); }
+      catch (error) { writeError = this.error(error) || uncertain; }
+      // A lost response can follow a committed deletion. Never send the delete again.
+      try { await this.refresh(); }
+      catch (error) { this.errorMessage = this.error(error) || uncertain; }
+      const remainingIds = new Set(this.expenses.map(item => item.id));
+      const verified = this.expenses !== expenses && !remainingIds.has(id) &&
+        remainingIds.size === this.expenses.length &&
+        [...otherIds].every(otherId => remainingIds.has(otherId));
+      if (writeError || this.errorMessage || !verified) {
+        this.initialized = false;
+        this.archiveRecoveryError = [uncertain, writeError, this.errorMessage].filter(Boolean).join(' — ');
+        this.errorMessage = this.archiveRecoveryError;
         return;
       }
-      await this.refresh();
-      if (!this.errorMessage) this.notice = this.tr('Elimina');
+      this.notice = this.tr('Elimina');
     } catch (error) {
-      this.errorMessage = this.tr(this.error(error));
+      if (submitted) {
+        this.initialized = false;
+        this.notice = '';
+        this.archiveRecoveryError = [uncertain, this.errorMessage, this.error(error)].filter(Boolean).join(' — ');
+        this.errorMessage = this.archiveRecoveryError;
+      } else {
+        this.errorMessage = this.tr(this.error(error));
+      }
     } finally {
       this.busy = false;
       this.change.detectChanges();
