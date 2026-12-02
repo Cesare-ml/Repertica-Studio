@@ -46,11 +46,16 @@ export class BatchImportSession<P extends {digest: string; artworks: readonly un
   private progress: BatchProgress | null = null;
   private candidate: P | null = null;
   private pending = false;
+  private uncertainCodes: string[] = [];
   private readonly transport: BatchTransport<P>;
   constructor(transport: BatchTransport<P>) { this.transport = transport; }
   get busy(): boolean { return this.pending; }
   get state(): BatchProgress | null { return structuredClone(this.progress); }
   get preview(): P | null { return structuredClone(this.candidate); }
+  // Source checklist only: never evidence of a committed or absent record.
+  get uncertainArtworkCodes(): readonly string[] {
+    return this.progress?.phase === 'unknown' ? [...this.uncertainCodes] : [];
+  }
   private idle(): void { if (this.pending) throw Error('batch_busy'); }
   async start(directory: string): Promise<void> {
     this.idle();
@@ -88,6 +93,9 @@ export class BatchImportSession<P extends {digest: string; artworks: readonly un
     if (!state || !this.candidate) throw Error('batch_phase');
     const committing = confirmBatch(state);
     const digest = this.candidate.digest;
+    const sourceCodes = this.candidate.artworks.flatMap(artwork =>
+      typeof artwork === 'object' && artwork !== null && 'code' in artwork &&
+      typeof artwork.code === 'string' && artwork.code.length > 0 ? [artwork.code] : []);
     this.pending = true;
     this.progress = committing;
     this.candidate = null;
@@ -98,7 +106,10 @@ export class BatchImportSession<P extends {digest: string; artworks: readonly un
       // IPC rejection can mean a lost response after a successful write.
       // Never infer rollback, never retry and never count unconfirmed rows.
       this.progress = settleBatch(committing,{kind:'unknown'});
-    } finally { this.pending = false; }
+    } finally {
+      this.uncertainCodes = this.progress?.phase === 'unknown' ? sourceCodes : [];
+      this.pending = false;
+    }
   }
   stop(): void {
     this.idle();
@@ -115,5 +126,6 @@ export class BatchImportSession<P extends {digest: string; artworks: readonly un
     this.progress = null;
     this.candidate = null;
     this.directory = '';
+    this.uncertainCodes = [];
   }
 }

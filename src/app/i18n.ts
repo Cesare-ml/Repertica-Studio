@@ -20,6 +20,9 @@ export function translateLabel(key: string, language: AppLanguage,
   return own(dictionaries[selected]) ?? own(dictionaries.en) ?? key;
 }
 const EN: Record<string,string> = {
+  "Codici opera da controllare nel pacchetto incerto:": "Artwork codes to check in the uncertain package:",
+  "Questi codici provengono dall’anteprima, non provano l’importazione. Verifica anche collezionisti, vendite, incassi, rate e fotografie. Non ripetere il pacchetto in caso di dubbio.": "These codes come from the preview; they do not prove an import. Also check collectors, sales, receipts, installments and photos. Do not retry the package if in doubt.",
+  "Non riutilizzare la cartella parzialmente importata: conserva l’originale e verifica le relazioni prima di preparare una nuova cartella con i soli pacchetti interamente assenti.": "Do not reuse the partially imported folder: keep the original and check relationships before preparing a new folder containing only entirely absent packages.",
   "Codice opera duplicato nel pacchetto o già presente nell’archivio.": "Artwork code duplicated in the package or already present in the archive.",
   "Conflitto tra pacchetti: codice opera o collezionista duplicato.": "Conflict across packages: duplicate artwork code or collector.",
   "Pacchetto:": "Package:",
@@ -1294,6 +1297,9 @@ const EN: Record<string,string> = {
   "Caricamento dal server…": "Loading from the server…",
 };
 const ES:Record<string,string> = {
+  "Codici opera da controllare nel pacchetto incerto:": "Códigos de obra que debes comprobar en el paquete incierto:",
+  "Questi codici provengono dall’anteprima, non provano l’importazione. Verifica anche collezionisti, vendite, incassi, rate e fotografie. Non ripetere il pacchetto in caso di dubbio.": "Estos códigos proceden de la vista previa y no demuestran la importación. Comprueba también coleccionistas, ventas, cobros, cuotas y fotos. No repitas el paquete en caso de duda.",
+  "Non riutilizzare la cartella parzialmente importata: conserva l’originale e verifica le relazioni prima di preparare una nuova cartella con i soli pacchetti interamente assenti.": "No reutilices la carpeta importada parcialmente: conserva la original y comprueba las relaciones antes de preparar una carpeta nueva con solo los paquetes completamente ausentes.",
   "Codice opera duplicato nel pacchetto o già presente nell’archivio.": "Código de obra duplicado en el paquete o ya presente en el archivo.",
   "Conflitto tra pacchetti: codice opera o collezionista duplicato.": "Conflicto entre paquetes: código de obra o coleccionista duplicado.",
   "Pacchetto:": "Paquete:",
@@ -2275,6 +2281,9 @@ const ES:Record<string,string> = {
   "Caricamento dal server…": "Cargando desde el servidor…",
 };
 const FR:Record<string,string> = {
+  "Codici opera da controllare nel pacchetto incerto:": "Codes d’œuvre à vérifier dans le lot incertain :",
+  "Questi codici provengono dall’anteprima, non provano l’importazione. Verifica anche collezionisti, vendite, incassi, rate e fotografie. Non ripetere il pacchetto in caso di dubbio.": "Ces codes proviennent de l’aperçu et ne prouvent pas l’importation. Vérifiez aussi les collectionneurs, ventes, encaissements, échéances et photos. Ne relancez pas le lot en cas de doute.",
+  "Non riutilizzare la cartella parzialmente importata: conserva l’originale e verifica le relazioni prima di preparare una nuova cartella con i soli pacchetti interamente assenti.": "Ne réutilisez pas le dossier partiellement importé : conservez l’original et vérifiez les relations avant de préparer un nouveau dossier avec uniquement les lots entièrement absents.",
   "Codice opera duplicato nel pacchetto o già presente nell’archivio.": "Code d’œuvre en double dans le lot ou déjà présent dans les archives.",
   "Conflitto tra pacchetti: codice opera o collezionista duplicato.": "Conflit entre lots : code d’œuvre ou collectionneur en double.",
   "Pacchetto:": "Lot :",
@@ -3259,6 +3268,9 @@ const FR:Record<string,string> = {
   "Caricamento dal server…": "Chargement depuis le serveur…",
 };
 const DE:Record<string,string> = {
+  "Codici opera da controllare nel pacchetto incerto:": "Zu prüfende Werkcodes im Paket mit ungewissem Ergebnis:",
+  "Questi codici provengono dall’anteprima, non provano l’importazione. Verifica anche collezionisti, vendite, incassi, rate e fotografie. Non ripetere il pacchetto in caso di dubbio.": "Diese Codes stammen aus der Vorschau und belegen keinen Import. Prüfen Sie auch Sammler, Verkäufe, Zahlungseingänge, Raten und Fotos. Wiederholen Sie das Paket im Zweifel nicht.",
+  "Non riutilizzare la cartella parzialmente importata: conserva l’originale e verifica le relazioni prima di preparare una nuova cartella con i soli pacchetti interamente assenti.": "Verwenden Sie den teilweise importierten Ordner nicht erneut: Bewahren Sie das Original auf und prüfen Sie die Beziehungen, bevor Sie einen neuen Ordner nur mit vollständig fehlenden Paketen vorbereiten.",
   "Codice opera duplicato nel pacchetto o già presente nell’archivio.": "Werkcode im Paket doppelt oder bereits im Archiv vorhanden.",
   "Conflitto tra pacchetti: codice opera o collezionista duplicato.": "Konflikt zwischen Paketen: doppelter Werkcode oder Sammler.",
   "Pacchetto:": "Paket:",

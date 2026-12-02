@@ -777,6 +777,7 @@ export class AppComponent implements OnInit {
   batchState: BatchProgress | null = null;
   batchPreview: ArtworkMetadataPreview | null = null;
   batchError = '';
+  get uncertainBatchCodes(): readonly string[] { return this.batchSession.uncertainArtworkCodes; }
 
   private syncBatch(): void {
     this.batchState = this.batchSession.state;

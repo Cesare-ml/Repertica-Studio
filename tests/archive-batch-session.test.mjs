@@ -663,3 +663,47 @@ test('next batch review requires the current export view and discards late previ
     if(scenario==='review-conflict')assert.match(host.batchError,/Riga: 2$/);
   }
 });
+
+test('uncertain recovery checklist exposes only submitted source codes and clears on reset',async()=>{
+  for(const kind of ['lost','wrong-count','success']){
+    const t=transport();let writes=0, finish;
+    t.review=async(_d,_m,i)=>({digest:i?b:a,artworks:i?[{code:'ART-2',title:'private',email:'private'},{code:'ART-3',amount:123}]:[{code:'ART-1'}]});
+    t.commit=async(_d,_m,i)=>{writes++;return i?await new Promise((resolve,reject)=>{finish={resolve,reject};}):1;};
+    const s=new BatchImportSession(t);await s.start('/chosen');
+    assert.deepEqual(s.uncertainArtworkCodes,[]);
+    await s.reviewNext();await s.commitReviewed();await s.reviewNext();
+    const exposed=s.preview;exposed.artworks[0].code='MUTATED';
+    assert.deepEqual(s.uncertainArtworkCodes,[]);
+    const pending=s.commitReviewed();
+    assert.deepEqual(s.uncertainArtworkCodes,[]);
+    if(kind==='lost')finish.reject(Error('lost'));
+    else finish.resolve(kind==='wrong-count'?1:2);
+    await pending;
+    const uncertain=kind!=='success';
+    assert.equal(s.state.phase,uncertain?'unknown':'complete');
+    assert.equal(s.state.imported,uncertain?1:3);
+    assert.deepEqual(s.uncertainArtworkCodes,uncertain?['ART-2','ART-3']:[]);
+    assert.equal(s.preview,null);
+    if(uncertain){
+      s.uncertainArtworkCodes.push('MUTATED');
+      assert.deepEqual(s.uncertainArtworkCodes,['ART-2','ART-3']);
+      await assert.rejects(s.commitReviewed(),/batch_phase/);
+      assert.throws(()=>s.reset(),/batch_phase/);
+    }
+    assert.equal(writes,2);
+    s.reset(uncertain);assert.deepEqual(s.uncertainArtworkCodes,[]);
+    await s.start('/new');assert.deepEqual(s.uncertainArtworkCodes,[]);
+  }
+});
+
+test('recovery checklist is shown only for unknown outcome with localized caution',async()=>{
+  const {readFileSync}=await import('node:fs');
+  const read=path=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
+  const html=read('src/app/app.component.html'), ui=read('src/app/app.component.ts'), i18n=read('src/app/i18n.ts');
+  assert.match(html,/<div \*ngIf="batch.phase === 'unknown'">[\s\S]*?\*ngFor="let code of uncertainBatchCodes"/);
+  assert.match(ui,/get uncertainBatchCodes\(\): readonly string\[\] \{ return this.batchSession.uncertainArtworkCodes; \}/);
+  for(const key of ["Codici opera da controllare nel pacchetto incerto:","Questi codici provengono dall’anteprima, non provano l’importazione. Verifica anche collezionisti, vendite, incassi, rate e fotografie. Non ripetere il pacchetto in caso di dubbio.","Non riutilizzare la cartella parzialmente importata: conserva l’originale e verifica le relazioni prima di preparare una nuova cartella con i soli pacchetti interamente assenti."]){
+    assert.ok(html.includes(key));
+    assert.equal(i18n.split(JSON.stringify(key)+':').length-1,4,key);
+  }
+});

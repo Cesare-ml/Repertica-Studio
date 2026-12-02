@@ -584,7 +584,14 @@
               <p *ngIf="batch.phase === 'review' || batch.phase === 'confirm' || batch.phase === 'committing'">{{ tr('Pacchetto corrente:') }} {{ batch.next + 1 }} / {{ batch.packages.length }}</p>
               <p role="status" *ngIf="batch.phase === 'complete'">{{ tr('Importazione della cartella completata.') }}</p>
               <p role="status" *ngIf="batch.phase === 'stopped'">{{ tr('Importazione interrotta. Le opere confermate restano nell’archivio.') }}</p>
-              <p role="alert" *ngIf="batch.phase === 'unknown'">{{ tr('Esito incerto: il pacchetto potrebbe essere già stato importato. Controlla l’archivio prima di proseguire.') }}</p>
+              <div *ngIf="batch.phase === 'unknown'">
+                <p role="alert">{{ tr('Esito incerto: il pacchetto potrebbe essere già stato importato. Controlla l’archivio prima di proseguire.') }}</p>
+                <p>{{ tr('Pacchetto corrente:') }} {{ batch.next + 1 }} / {{ batch.packages.length }}</p>
+                <p *ngIf="uncertainBatchCodes.length">{{ tr('Codici opera da controllare nel pacchetto incerto:') }}</p>
+                <ul *ngIf="uncertainBatchCodes.length" style="max-height: 12rem; overflow: auto"><li *ngFor="let code of uncertainBatchCodes">{{ code }}</li></ul>
+                <p class="hint">{{ tr('Questi codici provengono dall’anteprima, non provano l’importazione. Verifica anche collezionisti, vendite, incassi, rate e fotografie. Non ripetere il pacchetto in caso di dubbio.') }}</p>
+              </div>
+              <p class="hint" *ngIf="batch.phase === 'unknown' || (batch.phase === 'stopped' && batch.next > 0)">{{ tr('Non riutilizzare la cartella parzialmente importata: conserva l’originale e verifica le relazioni prima di preparare una nuova cartella con i soli pacchetti interamente assenti.') }}</p>
               <button type="button" class="primary" *ngIf="batch.phase === 'review'" (click)="reviewNextBatch()" [disabled]="busy">{{ tr('Verifica il prossimo pacchetto') }}</button>
               <button type="button" class="secondary" *ngIf="batch.phase === 'review' || batch.phase === 'confirm'" (click)="stopBatchImport()" [disabled]="busy">{{ tr('Interrompi importazione') }}</button>
               <button type="button" class="secondary" *ngIf="batch.phase === 'complete' || batch.phase === 'stopped' || batch.phase === 'unknown'" (click)="resetBatchImport()" [disabled]="busy">{{ tr('Chiudi sessione di importazione') }}</button>
