@@ -1,9 +1,9 @@
 /**
- * User-facing metadata for the twelve local SQLite CSV registers.
+ * User-facing metadata for the eighteen local SQLite CSV registers.
  * Filename suggestions are stable and translated by UI messages, not by the
  * OS locale: importing these CSVs back is intentionally NOT supported.
  */
-export type CsvRegisterKind = 'artworks' | 'gallery' | 'collectors' | 'collector_photos' | 'raw_files' | 'certificates' | 'sales' | 'balances' | 'receipts' | 'expenses' | 'allocations' | 'installments';
+export type CsvRegisterKind = 'artworks' | 'gallery' | 'collectors' | 'collector_photos' | 'raw_files' | 'certificates' | 'sales' | 'balances' | 'receipts' | 'expenses' | 'expense_monthly_categories' | 'allocations' | 'allocation_parts' | 'installments' | 'media_items' | 'media_revisions' | 'media_tags' | 'media_collections';
 
 export interface CsvRegisterOption {
   title: string;
@@ -13,7 +13,7 @@ export interface CsvRegisterOption {
 
 export const csvRegisterOptions: Record<CsvRegisterKind, CsvRegisterOption> = {
   artworks: {
-    title: 'Esporta opere CSV',
+    title: 'Esporta opere CSV (con acquirenti)',
     filename: 'opere',
     success: 'Registro opere esportato in CSV locale.'
   },
@@ -67,9 +67,39 @@ export const csvRegisterOptions: Record<CsvRegisterKind, CsvRegisterOption> = {
     filename: 'ripartizioni',
     success: 'Ripartizioni esportate in CSV locale.'
   },
+  allocation_parts: {
+    title: 'Esporta configurazione ripartizioni CSV',
+    filename: 'configurazioneripartizioni',
+    success: 'Configurazione ripartizioni esportata in CSV locale.'
+  },
+  media_items: {
+    title: 'Esporta catalogo immagini CSV',
+    filename: 'immagini',
+    success: 'Catalogo immagini esportato in CSV locale.'
+  },
+  media_revisions: {
+    title: 'Esporta versioni immagini CSV',
+    filename: 'versioni',
+    success: 'Versioni immagini esportate in CSV locale.'
+  },
+  media_tags: {
+    title: 'Esporta tag immagini CSV',
+    filename: 'tagimmagini',
+    success: 'Tag immagini esportati in CSV locale.'
+  },
+  media_collections: {
+    title: 'Esporta raccolte immagini CSV',
+    filename: 'raccolteimmagini',
+    success: 'Raccolte immagini esportate in CSV locale.'
+  },
   expenses: {
     title: 'Esporta spese CSV',
     filename: 'spese',
     success: 'Spese esportate in CSV locale.'
+  },
+  expense_monthly_categories: {
+    title: 'Esporta spese mensili per categoria CSV',
+    filename: 'spesemensilicategorie',
+    success: 'Spese mensili per categoria esportate in CSV locale.'
   }
 };
