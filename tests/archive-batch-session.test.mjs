@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {BatchImportSession} from '../src/app/archive-batch-progress.ts';
+import {batchImportErrorMessage} from '../src/app/artwork-metadata-import.ts';
 const m='c'.repeat(64), a='a'.repeat(64), b='b'.repeat(64);
 const plan=()=>({manifest_digest:m,packages:[{sha256:a,artworks:1},{sha256:b,artworks:2}]});
 const preview=i=>({digest:i?b:a,artworks:Array.from({length:i?2:1},()=>({code:'synthetic'}))});
@@ -475,7 +476,7 @@ test('batch folder picker binds the export view and preserves a prior preview un
     return source.slice(start,source.indexOf('\n  }',start)+4)
       .replace('private async','async').replace('action: () => Promise<void>','action').replace('): Promise<void>',')');
   };
-  for (const scenario of ['accept','cancel','tab-entry','busy-entry','unknown-entry','session-entry','tab-picker','section-picker','preview-picker','unknown-picker','picker-error','preflight-error','tab-preflight','preview-preflight','unknown-preflight']) {
+  for (const scenario of ['accept','cancel','tab-entry','busy-entry','unknown-entry','session-entry','tab-picker','section-picker','preview-picker','unknown-picker','picker-error','preflight-error','preflight-conflict','tab-preflight','preview-preflight','unknown-preflight']) {
     const previous={digest:'old',artworks:[{}]};
     const replacement={digest:'replacement',artworks:[{}]};
     let state=scenario==='session-entry'?{phase:'review',next:0,imported:0}:null;
@@ -486,6 +487,7 @@ test('batch folder picker binds the export view and preserves a prior preview un
       start(directory){starts.push(directory);pending=true;return new Promise((resolve,reject)=>{finish=()=>{
         pending=false;
         if(scenario==='preflight-error')reject(Error('invalid manifest'));
+        else if(scenario==='preflight-conflict')reject('batch_artwork_conflict:2:1');
         else {state={phase:'review',next:0,imported:0};resolve();}
       };});},
       stop(){stops++;state={...state,phase:'stopped'};},
@@ -497,7 +499,7 @@ test('batch folder picker binds the export view and preserves a prior preview un
       clearMetadataImport(){clears++;this.metadataImport=null;this.metadataSource=null;}
     };
     const open=(options)=>{dialogs.push(options);return new Promise((resolve,reject)=>{choose=()=>scenario==='picker-error'?reject(Error('picker')):resolve(scenario==='cancel'?null:'/synthetic');});};
-    const handlers=new Function('open','return ({'+extract('chooseBatchFolder')+','+extract('batchAction')+'})')(open);
+    const handlers=new Function('open','batchImportErrorMessage','return ({'+extract('chooseBatchFolder')+','+extract('batchAction')+'})')(open,batchImportErrorMessage);
     host.batchAction=handlers.batchAction;
     const task=handlers.chooseBatchFolder.call(host),duplicate=handlers.chooseBatchFolder.call(host);
     const blocked=['tab-entry','busy-entry','unknown-entry','session-entry'].includes(scenario);
@@ -510,7 +512,7 @@ test('batch folder picker binds the export view and preserves a prior preview un
     if(scenario==='preview-picker')host.metadataImport=replacement;
     if(scenario==='unknown-picker')host.metadataImportUnknown=true;
     if(!blocked)choose();
-    const dispatch=['accept','preflight-error','tab-preflight','preview-preflight','unknown-preflight'].includes(scenario);
+    const dispatch=['accept','preflight-error','preflight-conflict','tab-preflight','preview-preflight','unknown-preflight'].includes(scenario);
     if(dispatch){
       await Promise.resolve();
       assert.deepEqual(starts,['/synthetic']);
@@ -532,6 +534,7 @@ test('batch folder picker binds the export view and preserves a prior preview un
     if(scenario==='accept')assert.equal(host.batchState.phase,'review');
     else if(!blocked)assert.equal(host.batchState,null);
     if(['picker-error','preflight-error'].includes(scenario))assert.match(host.batchError,/non riuscita/);
+    if(scenario==='preflight-conflict')assert.match(host.batchError,/Pacchetto: 2 · Riga: 1$/);
   }
 });
 
@@ -618,14 +621,14 @@ test('next batch review requires the current export view and discards late previ
       .replace('private async','async').replace('action: () => Promise<void>','action')
       .replace('): Promise<void>',')').replace("(phase: 'review' | 'confirm')","(phase)");
   };
-  const handlers = new Function('return ({'+extract('reviewNextBatch')+','+extract('batchAction')+'})')();
-  for (const scenario of ['accept','busy','uninitialized','wrong-tab','wrong-section','unknown','preview','session-busy','live-drift','ui-drift','change-before-read','late-tab','late-view','late-unknown','read-error']) {
+  const handlers = new Function('batchImportErrorMessage','return ({'+extract('reviewNextBatch')+','+extract('batchAction')+'})')(batchImportErrorMessage);
+  for (const scenario of ['accept','busy','uninitialized','wrong-tab','wrong-section','unknown','preview','session-busy','live-drift','ui-drift','change-before-read','late-tab','late-view','late-unknown','read-error','review-conflict']) {
     const t = transport();
     const s = new BatchImportSession(t);
     await s.start('/chosen'); await s.reviewNext(); await s.commitReviewed();
     let finish, reads = 0, writes = 0;
     t.review = () => { reads++; return new Promise((resolve,reject) => {
-      finish = () => scenario==='read-error' ? reject(Error('review')) : resolve(preview(1));
+      finish = () => scenario==='read-error' ? reject(Error('review')) : scenario==='review-conflict' ? reject('duplicate:2') : resolve(preview(1));
     }); };
     t.commit = async () => { writes++; return 2; };
     const displayed = s.state;
@@ -641,7 +644,7 @@ test('next batch review requires the current export view and discards late previ
     if(scenario==='session-busy')unrelated=s.reviewNext();
     const task=handlers.reviewNextBatch.call(host);
     const duplicate=handlers.reviewNextBatch.call(host);
-    const dispatched=['accept','late-tab','late-view','late-unknown','read-error'].includes(scenario);
+    const dispatched=['accept','late-tab','late-view','late-unknown','read-error','review-conflict'].includes(scenario);
     assert.equal(reads,dispatched||unrelated?1:0,scenario);
     await duplicate;
     if(scenario==='late-tab')host.settingsTab='backup';
@@ -657,5 +660,6 @@ test('next batch review requires the current export view and discards late previ
     assert.equal(Boolean(s.preview),scenario==='accept'||Boolean(unrelated),scenario);
     assert.equal(host.busy,scenario==='busy',scenario);
     if(scenario==='read-error')assert.match(host.batchError,/non riuscita/);
+    if(scenario==='review-conflict')assert.match(host.batchError,/Riga: 2$/);
   }
 });
