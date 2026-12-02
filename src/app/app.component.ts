@@ -2958,23 +2958,77 @@ export class AppComponent implements OnInit {
   }
   async removePlan(sale: Sale): Promise<void> {
     const plan = this.installmentsBySale[sale.id];
-    if (this.busy || !this.initialized || this.selectedReceiptSale !== sale ||
-        this.planEditing || !plan?.length) return;
-    const section = this.section;
-    const snapshot = JSON.stringify(plan);
+    const balance = this.balancesBySale[sale.id];
+    if (this.busy || this.loading || !this.initialized || this.archiveRecoveryError ||
+        this.section !== 'sales' || this.selectedReceiptSale !== sale ||
+        this.planEditing || !plan?.length || !sale.id || !balance ||
+        balance.sale_id !== sale.id || balance.sale_cents !== sale.amount_cents ||
+        this.sales.filter(item => item.id === sale.id && item.amount_cents === sale.amount_cents).length !== 1 ||
+        this.sales.filter(item => item.id === sale.id).length !== 1) return;
+    const context = this.csvExportContext, attachmentVersion = this.receiptAttachmentLoadVersion;
+    const installments = this.installments, receipts = this.receipts, sales = this.sales;
+    const planSnapshot = JSON.stringify(plan);
+    const saleSnapshot = JSON.stringify(sale);
+    const balanceSnapshot = JSON.stringify(balance);
+    const receiptSnapshot = JSON.stringify(receipts.map(item => JSON.stringify(item)).sort());
+    const allPlansSnapshot = JSON.stringify(installments.map(item => JSON.stringify(item)).sort());
+    const targetIds = new Set(plan.map(item => item.id));
+    if (targetIds.size !== plan.length || plan.some(item => !item.id || item.sale_id !== sale.id) ||
+        new Set(installments.map(item => item.id)).size !== installments.length ||
+        new Set(receipts.map(item => item.id)).size !== receipts.length ||
+        JSON.stringify(installments.filter(item => item.sale_id === sale.id)) !== planSnapshot) return;
+    // Derived status/paid fields may legitimately change with the date; preserve the stored plan fields.
+    const otherPlans = JSON.stringify(installments.filter(item => item.sale_id !== sale.id)
+      .map(item => JSON.stringify([item.id, item.sale_id, item.position, item.due_date, item.amount_cents, item.notes])).sort());
+    const current = () => this.initialized && !this.loading && !this.archiveRecoveryError &&
+      this.section === 'sales' && this.csvExportContext === context &&
+      this.receiptAttachmentLoadVersion === attachmentVersion && this.selectedReceiptSale === sale &&
+      !this.planEditing && this.installmentsBySale[sale.id] === plan &&
+      this.installments === installments && this.receipts === receipts && this.sales === sales &&
+      this.balancesBySale[sale.id] === balance && JSON.stringify(sale) === saleSnapshot &&
+      JSON.stringify(plan) === planSnapshot && JSON.stringify(balance) === balanceSnapshot &&
+      JSON.stringify(receipts.map(item => JSON.stringify(item)).sort()) === receiptSnapshot &&
+      JSON.stringify(installments.map(item => JSON.stringify(item)).sort()) === allPlansSnapshot;
+    const uncertain = this.tr('Esito della rimozione piano rateale non verificabile. Riavvia Repertica Studio e controlla rate e incassi prima di riprovare.');
+    let submitted = false;
     this.busy = true;
     try {
       this.change.detectChanges();
-      if (!(await confirmed(this.tr('Rimuovere il piano rateale? Gli incassi registrati non vengono modificati.')))) return;
-      // Consent belongs to the displayed sale and plan, not to a later selection or refresh.
-      if (!this.initialized || this.section !== section || this.selectedReceiptSale !== sale ||
-          this.planEditing || this.installmentsBySale[sale.id] !== plan || JSON.stringify(plan) !== snapshot) return;
+      if (!(await confirmed(this.tr('Rimuovere il piano rateale? Gli incassi registrati non vengono modificati.'))) ||
+          !current()) return;
       this.errorMessage = ''; this.notice = '';
-      await api.saveSaleInstallments(sale.id, []);
+      submitted = true;
+      let writeError = '';
+      try { await api.saveSaleInstallments(sale.id, []); }
+      catch (error) { writeError = this.error(error) || uncertain; }
+      // A lost response can follow a committed removal; never repeat the write.
+      try { await this.refresh(); }
+      catch (error) { this.errorMessage = this.error(error) || uncertain; }
+      const persistedSales = this.sales.filter(item => item.id === sale.id);
+      const verified = this.installments !== installments && this.receipts !== receipts &&
+        this.sales !== sales && !this.installmentsBySale[sale.id]?.length &&
+        !this.installments.some(item => item.sale_id === sale.id || targetIds.has(item.id)) &&
+        JSON.stringify(this.installments.map(item =>
+          JSON.stringify([item.id, item.sale_id, item.position, item.due_date, item.amount_cents, item.notes])).sort()) === otherPlans &&
+        JSON.stringify(this.receipts.map(item => JSON.stringify(item)).sort()) === receiptSnapshot &&
+        persistedSales.length === 1 && JSON.stringify(persistedSales[0]) === saleSnapshot &&
+        JSON.stringify(this.balancesBySale[sale.id]) === balanceSnapshot;
+      if (writeError || this.errorMessage || !verified) {
+        this.initialized = false;
+        this.archiveRecoveryError = [uncertain, writeError, this.errorMessage].filter(Boolean).join(' — ');
+        this.errorMessage = this.archiveRecoveryError;
+        return;
+      }
       this.notice = this.tr('Piano rateale rimosso');
-      await this.refresh();
     } catch (error) {
-      this.errorMessage = this.error(error);
+      if (submitted) {
+        this.initialized = false;
+        this.notice = '';
+        this.archiveRecoveryError = [uncertain, this.errorMessage, this.error(error)].filter(Boolean).join(' — ');
+        this.errorMessage = this.archiveRecoveryError;
+      } else {
+        this.errorMessage = this.error(error);
+      }
     } finally {
       this.busy = false;
       this.change.detectChanges();
