@@ -201,7 +201,7 @@
           <td class="money">{{ euros(balanceForSale(s).received_cents) }}</td>
           <td class="money">{{ euros(balanceForSale(s).outstanding_cents) }}</td>
           <td class="actions"><button class="small action-glyph action-glyph--sales" type="button" (click)="openSaleReceipts(s)">{{ tr('Gestisci incassi') }}</button>
-            <button class="small danger-text action-glyph action-glyph--delete" type="button" (click)="deleteSale(s)">{{ tr('Annulla vendita') }}</button></td></tr></tbody></table>
+            <button class="small danger-text action-glyph action-glyph--delete" type="button" [disabled]="busy || loading" (click)="deleteSale(s)">{{ tr('Annulla vendita') }}</button></td></tr></tbody></table>
         <div class="empty-state" *ngIf="!sales.length"><strong>{{ tr('Nessuna vendita ancora registrata.') }}</strong><p>{{ tr('Per registrare una vendita servono un’opera disponibile e un collezionista. Gli incassi si aggiungono dopo, anche in più rate.') }}</p></div></div>
     </section>
 
@@ -959,7 +959,7 @@
           </ng-container>
         </td>
         <td class="actions"><button class="small danger-text action-glyph action-glyph--delete" type="button"
-          [disabled]="busy || receiptAttachmentsLoading || !!receiptAttachments[receipt.id]"
+          [disabled]="busy || loading || receiptAttachmentsLoading || receiptAttachments[receipt.id] !== null"
           (click)="deleteSaleReceipt(receipt)">{{ tr('Elimina incasso') }}</button></td>
       </tr></tbody></table>
     </div>
