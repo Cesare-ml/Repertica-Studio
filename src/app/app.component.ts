@@ -3134,33 +3134,108 @@ export class AppComponent implements OnInit {
   private async confirmReceiptRemoval(receipt: SaleReceipt, documentOnly: boolean): Promise<void> {
     const sale = this.selectedReceiptSale;
     const file = this.receiptAttachments[receipt.id];
-    // An unknown attachment is not evidence that the receipt has no attachment.
+    const balance = sale && this.balancesBySale[sale.id];
+    // Unknown or unrelated attachment metadata never authorizes removal.
     if (this.busy || this.loading || this.receiptAttachmentsLoading || !this.initialized ||
-        !sale || sale.id !== receipt.sale_id || !this.receipts.includes(receipt) ||
-        (documentOnly ? !file : file !== null)) return;
-    const section = this.section;
-    const version = this.receiptAttachmentLoadVersion;
-    const snapshot = JSON.stringify([receipt, file]);
+        this.archiveRecoveryError || this.section !== 'sales' || !sale || !receipt.id ||
+        sale.id !== receipt.sale_id || !this.receipts.includes(receipt) ||
+        this.receipts.filter(item => item.id === receipt.id).length !== 1 ||
+        (documentOnly ? !file || file.receipt_id !== receipt.id : file !== null) ||
+        !balance || balance.sale_id !== sale.id || balance.sale_cents !== sale.amount_cents ||
+        !Number.isSafeInteger(receipt.amount_cents) || receipt.amount_cents <= 0 ||
+        !Number.isSafeInteger(balance.received_cents) || balance.received_cents < receipt.amount_cents ||
+        !Number.isSafeInteger(balance.outstanding_cents) || balance.outstanding_cents < 0 ||
+        balance.received_cents + balance.outstanding_cents !== balance.sale_cents) return;
+    const sales = this.sales, receipts = this.receipts, installments = this.installments;
+    const matchingSales = sales.filter(item => item.id === sale.id);
+    if (matchingSales.length !== 1 || matchingSales[0].amount_cents !== sale.amount_cents ||
+        new Set(receipts.map(item => item.id)).size !== receipts.length) return;
+    const section = this.section, version = this.receiptAttachmentLoadVersion, context = this.csvExportContext;
+    const id = receipt.id, saleId = sale.id;
+    const snapshot = JSON.stringify([receipt, file, sale, balance]);
+    const fileSnapshot = JSON.stringify(file);
+    const saleSnapshot = JSON.stringify(matchingSales[0]);
+    const receiptSnapshot = JSON.stringify(receipts.map(item => JSON.stringify(item)).sort());
+    const expectedReceipts = JSON.stringify(receipts.filter(item => documentOnly || item.id !== id)
+      .map(item => JSON.stringify(item)).sort());
+    const planSnapshot = JSON.stringify(installments.map(item =>
+      JSON.stringify([item.id, item.sale_id, item.position, item.due_date, item.amount_cents, item.notes])).sort());
+    const expectedReceived = balance.received_cents - (documentOnly ? 0 : receipt.amount_cents);
+    const viewCurrent = () => this.section === section && this.csvExportContext === context &&
+      this.selectedReceiptSale === sale && this.receiptAttachmentLoadVersion === version;
+    const current = () => this.initialized && !this.archiveRecoveryError && !this.loading &&
+      !this.receiptAttachmentsLoading && viewCurrent() && this.sales === sales &&
+      this.receipts === receipts && this.installments === installments &&
+      this.balancesBySale[saleId] === balance && this.receiptAttachments[id] === file &&
+      this.receipts.includes(receipt) && JSON.stringify([receipt, file, sale, balance]) === snapshot &&
+      JSON.stringify(sales.filter(item => item.id === saleId)) === '[' + saleSnapshot + ']' &&
+      JSON.stringify(receipts.map(item => JSON.stringify(item)).sort()) === receiptSnapshot &&
+      JSON.stringify(installments.map(item =>
+        JSON.stringify([item.id, item.sale_id, item.position, item.due_date, item.amount_cents, item.notes])).sort()) === planSnapshot;
+    const uncertain = this.tr('Esito della rimozione incasso o allegato non verificabile. Riavvia Repertica Studio e controlla gli incassi e i documenti prima di riprovare.');
+    let submitted = false;
     this.busy = true;
     try {
       this.change.detectChanges();
-      if (!(await confirmed(this.tr(documentOnly ? 'Confermi rimozione dell’allegato?' : 'Confermi eliminazione incasso?')))) return;
-      if (!this.initialized || this.loading || this.receiptAttachmentsLoading ||
-          this.section !== section || this.selectedReceiptSale !== sale ||
-          this.receiptAttachmentLoadVersion !== version || !this.receipts.includes(receipt) ||
-          this.receiptAttachments[receipt.id] !== file || JSON.stringify([receipt, file]) !== snapshot) return;
-      this.errorMessage = ''; this.notice = '';
-      if (documentOnly) await api.removeReceiptAttachment(receipt.id);
-      else await api.deleteSaleReceipt(receipt.id);
-      this.notice = this.tr(documentOnly ? 'Documento rimosso' : 'Incasso eliminato');
-      await this.refresh();
-      if (this.selectedReceiptSale === sale && this.section === section &&
-          this.receiptAttachmentLoadVersion === version) {
-        if (documentOnly) this.receiptPreview = null;
-        await this.loadReceiptAttachments(sale.id);
+      const prompt = this.tr(documentOnly ? 'Confermi rimozione dell’allegato?' : 'Confermi eliminazione incasso?');
+      if (!(await confirmed(prompt + '\n' + (documentOnly && file ? file.original_name :
+          this.date(receipt.received_at) + ' — ' + this.euros(receipt.amount_cents)))) || !current()) return;
+      const before = await api.getReceiptAttachment(id);
+      if (!current()) return;
+      if (JSON.stringify(before) !== fileSnapshot) {
+        delete this.receiptAttachments[id];
+        this.receiptPreview = null;
+        this.errorMessage = this.tr('L’incasso o il documento è cambiato. Chiudi e riapri gli incassi prima di riprovare.');
+        return;
       }
+      this.errorMessage = ''; this.notice = '';
+      submitted = true;
+      let writeError = '';
+      try {
+        if (documentOnly) await api.removeReceiptAttachment(id);
+        else await api.deleteSaleReceipt(id);
+      } catch (error) { writeError = this.error(error) || uncertain; }
+      // A rejected IPC can follow a committed removal; read back but never resubmit.
+      try { await this.refresh(); }
+      catch (error) { this.errorMessage = this.error(error) || uncertain; }
+      let readError = this.errorMessage;
+      let attachmentRemoved = false;
+      try { attachmentRemoved = await api.getReceiptAttachment(id) === null; }
+      catch (error) { readError = [readError, this.error(error) || uncertain].filter(Boolean).join(' — '); }
+      const updatedBalance = this.balancesBySale[saleId];
+      const persistedSales = this.sales.filter(item => item.id === saleId);
+      const verified = attachmentRemoved && this.receipts !== receipts && this.sales !== sales &&
+        this.installments !== installments && persistedSales.length === 1 &&
+        JSON.stringify(persistedSales[0]) === saleSnapshot &&
+        JSON.stringify(this.receipts.map(item => JSON.stringify(item)).sort()) === expectedReceipts &&
+        JSON.stringify(this.installments.map(item =>
+          JSON.stringify([item.id, item.sale_id, item.position, item.due_date, item.amount_cents, item.notes])).sort()) === planSnapshot &&
+        updatedBalance?.sale_id === saleId && updatedBalance.sale_cents === balance.sale_cents &&
+        updatedBalance.received_cents === expectedReceived &&
+        updatedBalance.outstanding_cents === balance.sale_cents - expectedReceived;
+      if (writeError || readError || !verified) {
+        this.initialized = false;
+        this.receiptPreview = null;
+        this.archiveRecoveryError = [uncertain, writeError, readError].filter(Boolean).join(' — ');
+        this.errorMessage = this.archiveRecoveryError;
+        return;
+      }
+      if (viewCurrent()) {
+        this.receiptPreview = null;
+        await this.loadReceiptAttachments(saleId);
+        if (this.errorMessage) throw new Error(this.errorMessage);
+      }
+      this.notice = this.tr(documentOnly ? 'Documento rimosso' : 'Incasso eliminato');
     } catch (error) {
-      this.errorMessage = this.error(error);
+      if (submitted) {
+        this.initialized = false;
+        this.receiptPreview = null;
+        this.notice = '';
+        this.archiveRecoveryError = [uncertain, this.errorMessage, this.error(error)].filter(Boolean).join(' — ');
+        this.errorMessage = this.archiveRecoveryError;
+      } else if (viewCurrent()) {
+        this.errorMessage = this.error(error);
+      }
     } finally {
       this.busy = false;
       this.change.detectChanges();
