@@ -108,3 +108,81 @@ for (const stale of [false,true]) {
     });
   }
 }
+
+/** Native writes are synthetic; the real host handlers must not reuse stale archive data. */
+for (const kind of ['single','batch']) {
+  for (const outcome of ['confirmed','lost','wrong-count']) {
+    for (const readback of ['ok','reported-error','rejected']) {
+      test(kind+' '+outcome+' readback '+readback,async()=>{
+        const calls=[];
+        const digest='a'.repeat(64), manifest='b'.repeat(64);
+        const preview={digest,artworks:[{}]};
+        const state={phase:'confirm',manifest,next:0,imported:0,packages:[{sha256:digest,artworks:1},{sha256:'c'.repeat(64),artworks:1}]};
+        const session={
+          state:kind==='batch'?clone(state):null,
+          preview:kind==='batch'?clone(preview):null,
+          busy:false,
+          async commitReviewed(){
+            calls.push('write');
+            this.preview=null;
+            this.state={...state,phase:outcome==='confirmed'?'review':'unknown',next:outcome==='confirmed'?1:0,imported:outcome==='confirmed'?1:0};
+          },
+          reset(){calls.push('reset');},
+          async reviewNext(){calls.push('review');}
+        };
+        const host={
+          initialized:true,busy:false,section:'settings',settingsTab:'export',csvExportContext:4,
+          batchState:kind==='batch'?state:null,batchPreview:kind==='batch'?preview:null,batchSession:session,
+          metadataImport:kind==='single'?preview:null,metadataSource:kind==='single'?'synthetic':null,
+          metadataImported:null,metadataImportUnknown:false,errorMessage:'unrelated old error',archiveRecoveryError:'',
+          notice:'old notice',tr:x=>x,error:e=>e instanceof Error?e.message:String(e),
+          change:{detectChanges(){}},
+          clearMetadataImport(){this.metadataImport=null;this.metadataSource=null;this.metadataImported=null;},
+          syncBatch(){this.batchState=session.state;this.batchPreview=session.preview;},
+          async refresh(){
+            assert.equal(this.busy,true);
+            calls.push('readback');
+            if(readback==='reported-error')this.errorMessage='readback failed';
+            if(readback==='rejected')throw Error('readback failed');
+          }
+        };
+        const api={async importArtworkMetadata(source,digestArg){
+          assert.equal(source,'synthetic');assert.equal(digestArg,digest);
+          calls.push('write');
+          if(outcome==='lost')throw Error('lost IPC');
+          return outcome==='confirmed'?1:2;
+        }};
+        const confirmed=async()=>{calls.push('consent');return true;};
+        const names=['confirmMetadataImport','confirmReviewedBatch','acknowledgeMetadataImport','resetBatchImport','reviewNextBatch'];
+        const methods=new Function('api','confirmed','return ({'+names.map(extract).join(',')+'})')(api,confirmed);
+        const method=kind==='single'?'confirmMetadataImport':'confirmReviewedBatch';
+        await methods[method].call(host);
+        assert.deepEqual(calls,['consent','write','readback']);
+        assert.equal(host.busy,false);
+        const known=outcome==='confirmed';
+        if(kind==='single'){
+          assert.equal(host.metadataImported,known?1:null);
+          assert.equal(host.metadataImportUnknown,!known);
+        }else{
+          assert.equal(host.batchState.phase,known?'review':'unknown');
+          assert.equal(host.batchState.imported,known?1:0);
+          assert.equal(host.batchPreview,null);
+        }
+        if(readback==='ok'){
+          assert.equal(host.initialized,true);
+          assert.equal(host.archiveRecoveryError,'');
+          assert.equal(host.errorMessage,'');
+        }else{
+          assert.equal(host.initialized,false);
+          assert.match(host.archiveRecoveryError,/Riavvia Repertica Studio/);
+          assert.match(host.archiveRecoveryError,/readback failed/);
+          assert.equal(host.errorMessage,host.archiveRecoveryError);
+          assert.equal(host.notice,'');
+          // Neither retry nor acknowledgement nor next-package review may escape the lock.
+          for(const name of names)await methods[name].call(host);
+          assert.deepEqual(calls,['consent','write','readback']);
+        }
+      });
+    }
+  }
+}

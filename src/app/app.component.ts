@@ -863,16 +863,27 @@ export class AppComponent implements OnInit {
     if (!matchesReview()) return;
     // Own the archive lock across native consent, commit and readback.
     this.busy = true;
+    let submitted = false;
     try {
       this.change.detectChanges();
       if (!(await confirmed(this.tr('Importare solo il pacchetto in anteprima? I pacchetti già importati non saranno annullati.'))) || !matchesReview()) return;
       this.batchError = '';
+      submitted = true;
       await this.batchSession.commitReviewed();
       // Refresh even after a lost IPC response: the database may have changed.
       this.syncBatch();
+      this.errorMessage = '';
       await this.refresh();
-    } catch {
+      // refresh() reports read failures through errorMessage instead of rejecting.
+      if (this.errorMessage) throw new Error(this.errorMessage);
+    } catch (error) {
       this.batchError = this.tr('Verifica del pacchetto non riuscita. Controlla la cartella e l’archivio.');
+      if (submitted) {
+        this.initialized = false;
+        this.notice = '';
+        this.archiveRecoveryError = [this.tr('Rilettura archivio non riuscita dopo l’importazione. Riavvia Repertica Studio prima di proseguire.'), this.error(error)].filter(Boolean).join(' — ');
+        this.errorMessage = this.archiveRecoveryError;
+      }
     } finally {
       this.busy = false;
       this.change.detectChanges();
@@ -991,8 +1002,17 @@ export class AppComponent implements OnInit {
         this.metadataImportUnknown = true;
       }
       // Refresh even on an uncertain reply, without losing an acknowledged success.
-      try { await this.refresh(); }
-      catch (error) { this.errorMessage = this.error(error); }
+      // Do not allow another import or manual acknowledgement on a stale archive view.
+      try {
+        this.errorMessage = '';
+        await this.refresh();
+        if (this.errorMessage) throw new Error(this.errorMessage);
+      } catch (error) {
+        this.initialized = false;
+        this.notice = '';
+        this.archiveRecoveryError = [this.tr('Rilettura archivio non riuscita dopo l’importazione. Riavvia Repertica Studio prima di proseguire.'), this.error(error)].filter(Boolean).join(' — ');
+        this.errorMessage = this.archiveRecoveryError;
+      }
     } finally { this.busy = false; this.change.detectChanges(); }
   }
 

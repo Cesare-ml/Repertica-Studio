@@ -362,7 +362,7 @@ test('batch consent exclusively pins the visible and session package through rea
       };});}
     };
     const host={busy:scenario==='busy-entry',initialized:true,section:'settings',settingsTab:scenario==='wrong-tab-entry'?'archive':'export',
-      metadataImportUnknown:false,batchState:state,batchPreview:preview,batchSession:session,batchError:'previous',tr:x=>x,change:{detectChanges(){}},
+      metadataImportUnknown:false,batchState:state,batchPreview:preview,batchSession:session,batchError:'previous',tr:x=>x,error:String,change:{detectChanges(){}},
       syncBatch(){syncs++;this.batchState=session.state;this.batchPreview=session.preview;},
       refresh(){refreshes++;return new Promise((resolve,reject)=>{finishRefresh=()=>scenario==='refresh-error'?reject(Error('refresh')):resolve();});}
     };
