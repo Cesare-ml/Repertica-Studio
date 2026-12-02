@@ -56,3 +56,19 @@ Use **Sales → Export sales CSV** or **Economy → Export expenses CSV** to cho
 - This is a **one-way tabular export**, not a full portable backup or an import format. For lossless recovery, use the verified **SQLite + media backup** in Settings. CSV files may contain customer personal data and must be stored securely.
 - Existing export filenames are deliberately **not overwritten**. If the selected file exists, choose a new filename. Saving inside the app's internal data directory is rejected.
 - Desktop acceptance pending: native Save dialog, exported Unicode and non-ASCII paths, files on removable disks, large registers and imports into common spreadsheet applications.
+
+## Repeat a purchase locally
+
+Use **Reuse expense** on an existing registered expense to open a new unsaved purchase draft with today's local date, the previous description, category, amount, supplier and purchase link. Historical categories remain selectable. The old identity, timestamps and notes are not copied; a fund is reused only if it is still active and accepts expenses. Review the amount and fund and explicitly save to create a separate expense. Cancelling changes nothing. This is not a scheduled payment or an automatic recurring charge.
+
+Find earlier purchases using the local search (description, supplier, purchase URL, notes and category) and exact category filter, including historical categories. Search ignores case and accents; all words must match. Filters affect the purchase list only, not the selected-year financial summary or full CSV export.
+
+The purchase list also accepts inclusive start/end dates, independently optional and combined with text and category. An inverted range is reported explicitly and shows no matching expenses. Clear expense filters resets all five controls without altering the archive, year summary or CSV export.
+
+The displayed-expenses total is calculated from exactly the matching rows, using integer cents and the selected UI language. No matches show zero; an inverted date range hides the total, and invalid imported amounts make it unavailable rather than silently understating it. It is not the annual financial summary, bank reconciliation or CSV scope.
+
+- The expense list can copy its current filtered rows to the system clipboard as semicolon-delimited CSV (stable English column headers, displayed category/fund labels and exact integer cents). Only displayed columns are copied; internal IDs, notes, purchase URLs and timestamps are excluded. Empty selections or invalid dates/amounts are rejected. The existing native full-register CSV file export remains separate and unchanged. Clipboard access requires an explicit click and successful platform clipboard permission; no claim of a saved file, network transfer or native acceptance.
+
+The fund filter distinguishes all funds, expenses without an assigned fund, and exact historical fund IDs (including inactive or missing allocation parts). It combines with text, category and dates; the displayed total and selective CSV use the resulting rows. No change to the stored fund, annual summaries or full-register export. The selected historical ID remains selectable even if its last expense is removed, avoiding an unexpected broadening of the list.
+
+The optional displayed-expenses breakdown groups the same filtered rows separately by category and fund (including unassigned and historical funds), with counts and exact localized totals. The two tables are alternative partitions of the same expenses, not additive. Invalid amounts suppress the entire breakdown; empty results have no groups. Annual reporting and CSV remain unchanged.

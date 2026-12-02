@@ -7,6 +7,8 @@ import { locale as osLocale } from '@tauri-apps/plugin-os';
 import { AppLanguage, chooseLanguage, translate } from './i18n';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
+import { expenseBreakdown, expenseFundCodes, expenseTotalLabel, filterExpenses, repeatExpenseDraft } from './expense-repeat';
+import { expenseSelectionCsv } from './expense-selection-csv';
 import { csvRegisterOptions, type CsvRegisterKind } from './csv-registers';
 import { PaymentPlanComponent } from './payment-plan.component';
 import { StudioDownloadComponent } from './studio-download.component';
@@ -153,6 +155,60 @@ export class AppComponent implements OnInit {
     reference: null as string | null, notes: null as string | null
   };
   expenses: Expense[] = [];
+  expenseSearch = '';
+  expenseCategoryFilter: string | null = null;
+  expenseFundFilter: string | null | undefined = undefined;
+  expenseBreakdownOpen = false;
+  expenseFrom = '';
+  expenseTo = '';
+  get expenseDateRangeInvalid(): boolean {
+    return !!(this.expenseFrom && this.expenseTo && this.expenseFrom > this.expenseTo);
+  }
+  clearExpenseFilters(): void {
+    this.expenseSearch = '';
+    this.expenseCategoryFilter = null;
+    this.expenseFundFilter = undefined;
+    this.expenseFrom = '';
+    this.expenseTo = '';
+  }
+  get visibleExpenses(): Expense[] {
+    return filterExpenses(this.expenses, this.expenseSearch, this.expenseCategoryFilter, code => this.categoryLabel(code), this.expenseFrom, this.expenseTo, this.expenseFundFilter);
+  }
+  get visibleExpenseTotalLabel(): string | null {
+    return this.expenseDateRangeInvalid ? null : expenseTotalLabel(this.visibleExpenses, this.language);
+  }
+  get visibleExpenseBreakdown() {
+    if (this.expenseDateRangeInvalid) return null;
+    return expenseBreakdown(this.visibleExpenses, this.language, code => this.categoryLabel(code),
+      code => code === null ? this.tr('Spese senza fondo') : this.fundLabel(code));
+  }
+  async copyVisibleExpensesCsv(): Promise<void> {
+    if (this.busy || this.loading || !this.initialized || this.expenseDateRangeInvalid || !this.visibleExpenses.length) return;
+    this.busy = true; this.errorMessage = ''; this.notice = '';
+    try {
+      const csv = expenseSelectionCsv(this.visibleExpenses, code => this.categoryLabel(code), code => this.fundLabel(code));
+      if (csv === null) {
+        this.errorMessage = this.tr('CSV non disponibile: data o importo non valido');
+        return;
+      }
+      await navigator.clipboard.writeText(csv);
+      this.notice = this.tr('CSV delle spese visualizzate copiato negli appunti');
+    } catch {
+      this.errorMessage = this.tr('Impossibile copiare il CSV delle spese');
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
+  }
+  get expenseFilterFunds(): string[] {
+    return expenseFundCodes(this.expenses, this.expenseFundFilter)
+      .sort((a, b) => this.fundLabel(a).localeCompare(this.fundLabel(b), this.language) || a.localeCompare(b));
+  }
+  get expenseFilterCategories(): string[] {
+    const categories = new Set(this.expenses.map(e => e.category));
+    if (this.expenseCategoryFilter !== null) categories.add(this.expenseCategoryFilter);
+    return [...categories].sort((a, b) => this.categoryLabel(a).localeCompare(this.categoryLabel(b), this.language));
+  }
   finances: FinanceOverview | null = null;
   receiptYear: ReceiptYearOverview | null = null;
   financeYear = new Date().getFullYear();
@@ -872,6 +928,15 @@ export class AppComponent implements OnInit {
       fund:this.allocationPlan.parts.find(p=>p.pays_expenses)?.id ?? null,supplier:null,purchase_url:null,notes:null};
     this.expenseDialog=true;
   }
+  get expenseCategoryOptions(): {code:string;label:string}[] {
+    const code = this.expenseDraft.category;
+    return this.expenseCategories.some(c => c.code === code)
+      ? this.expenseCategories : [...this.expenseCategories, { code, label: code }];
+  }
+  repeatExpense(e: Expense): void {
+    this.expenseDraft = repeatExpenseDraft(e, today(), this.allocationPlan.parts);
+    this.expenseDialog = true;
+  }
   editExpense(e: Expense): void {
     this.expenseDraft={id:e.id,expense_date:e.expense_date,category:e.category,description:e.description,
       amount_eur:e.amount_cents/100,fund:e.fund,supplier:e.supplier,purchase_url:e.purchase_url,notes:e.notes};
@@ -888,9 +953,44 @@ export class AppComponent implements OnInit {
     };
     if (await this.run(()=>api.saveExpense(input),this.tr('Salva spesa'))) this.expenseDialog=false;
   }
-  async deleteExpense(e:Expense):Promise<void> {
-    if(!(await confirmed(this.tr('Elimina') + ': '+e.description+'?')))return;
-    await this.run(()=>api.deleteExpense(e.id),this.tr('Elimina'));
+  async deleteExpense(e: Expense): Promise<void> {
+    if (this.busy || this.loading || !this.initialized || this.section !== 'finance' ||
+        this.expenseDialog || !this.visibleExpenses.includes(e)) return;
+    const expenses = this.expenses;
+    const snapshot = JSON.stringify(e);
+    const id = e.id;
+    const year = this.financeYear;
+    const search = this.expenseSearch;
+    const category = this.expenseCategoryFilter;
+    const fund = this.expenseFundFilter;
+    const from = this.expenseFrom;
+    const to = this.expenseTo;
+    const current = () => this.initialized && !this.loading && this.section === 'finance' &&
+      !this.expenseDialog && this.expenses === expenses && this.financeYear === year &&
+      this.expenseSearch === search && this.expenseCategoryFilter === category &&
+      this.expenseFundFilter === fund && this.expenseFrom === from && this.expenseTo === to &&
+      this.visibleExpenses.includes(e) && JSON.stringify(e) === snapshot;
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Elimina') + ': ' + e.description + ' (' +
+          this.date(e.expense_date) + ', ' + this.euros(e.amount_cents) + ')?')) || !current()) return;
+      this.errorMessage = ''; this.notice = '';
+      try {
+        await api.deleteExpense(id);
+      } catch (error) {
+        try { await this.refresh(); } catch { /* preserve the original error */ }
+        this.errorMessage = this.tr(this.error(error));
+        return;
+      }
+      await this.refresh();
+      if (!this.errorMessage) this.notice = this.tr('Elimina');
+    } catch (error) {
+      this.errorMessage = this.tr(this.error(error));
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   openViewer(artwork: Artwork): void {
     // A snapshot: the list getter builds a new array on every change detection.
