@@ -297,6 +297,24 @@
           </tr></tbody></table>
         </div>
       </div>
+      <div class="panel finance-summary" *ngIf="finances && finances.year === financeYear">
+        <div class="panel-heading"><div>
+          <h3>{{ tr('Spese mensili per categoria') }}</h3>
+          <p>{{ tr('Spese registrate per data e categoria nel periodo di tesoreria; non sono pagamenti bancari verificati.') }}</p>
+        </div></div>
+        <div class="finance-month-table table-scroll" *ngIf="finances.expense_categories.length">
+          <table>
+            <thead><tr><th scope="col">{{ tr('Categoria') }}</th><th scope="col" *ngFor="let month of finances.months">{{ monthName(month.month) }}</th><th scope="col">{{ tr('Totale annuale') }}</th></tr></thead>
+            <tbody><tr *ngFor="let category of finances.expense_categories">
+              <th scope="row">{{ categoryLabel(category.category) }}</th>
+              <td *ngFor="let amount of category.monthly_cents">{{ euros(amount) }}</td>
+              <td><strong>{{ euros(category.total_cents) }}</strong></td>
+            </tr></tbody>
+            <tfoot><tr><th scope="row">{{ tr('Spese') }}</th><td *ngFor="let month of finances.months">{{ euros(month.expense_cents) }}</td><td><strong>{{ euros(finances.expense_cents) }}</strong></td></tr></tfoot>
+          </table>
+        </div>
+        <p class="hint" *ngIf="!finances.expense_categories.length">{{ tr('Nessuna spesa nel periodo selezionato') }}</p>
+      </div>
       <div class="section-tools expenses-heading"><div><h2>{{ tr('Acquisti e spese') }}</h2></div>
         <div class="finance-top-actions">
           <button type="button" class="secondary action-glyph action-glyph--finance" (click)="newExpense()">{{ tr('+ Registra spesa') }}</button>
