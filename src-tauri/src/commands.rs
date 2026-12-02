@@ -33,10 +33,11 @@ fn artwork_row(row: &Row<'_>) -> rusqlite::Result<Artwork> {
         created_at: row.get(13)?, updated_at: row.get(14)?,
         signed: row.get(15)?, final_varnish: row.get(16)?, framed: row.get(17)?,
         artist_coefficient_override: row.get(18)?, fixed_price_cents: row.get(19)?,
+        work_hours: row.get(20)?, hourly_rate_override_cents: row.get(21)?, price_method: row.get(22)?,
     })
 }
 const ARTWORK_FIELDS: &str =
-    "id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,image_path,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents";
+    "id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,image_path,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,work_hours,hourly_rate_override_cents,price_method";
 fn artwork_by_id(conn: &Connection, id: &str) -> Result<Artwork, String> {
     conn.query_row(
         &format!("SELECT {ARTWORK_FIELDS} FROM artworks WHERE id=?1"),
@@ -56,6 +57,7 @@ struct ArtworkFields {
     description: Option<String>, location: Option<String>, status: String,
     signed: bool, final_varnish: bool, framed: bool,
     coefficient: Option<f64>, fixed_price: Option<i64>,
+    work_hours: Option<f64>, hourly_rate: Option<i64>, price_method: Option<String>,
 }
 fn normalize_artwork(input: &ArtworkInput) -> Result<ArtworkFields, String> {
     if !["available", "reserved", "sold", "archived"].contains(&input.status.as_str()) {
@@ -79,6 +81,22 @@ fn normalize_artwork(input: &ArtworkInput) -> Result<ArtworkFields, String> {
         fixed_price: match input.fixed_price_cents {
             Some(p) if !(0..=100_000_000_000).contains(&p) => return Err("Prezzo non valido".into()),
             other => other,
+        },
+        work_hours: match input.work_hours {
+            Some(h) if !h.is_finite() || h <= 0.0 || h > crate::labor_time::MAX_HOURS => return Err("Le ore di lavoro devono essere un numero positivo".into()),
+            other => other,
+        },
+        hourly_rate: match input.hourly_rate_override_cents {
+            Some(r) if !(1..=crate::labor_time::MAX_HOURLY_RATE_CENTS).contains(&r) => return Err("Il valore di un'ora di lavoro deve essere maggiore di zero".into()),
+            other => other,
+        },
+        price_method: match input.price_method.as_deref() {
+            None => None,
+            // A price set by hand or an own coefficient already says how the price is made.
+            Some(crate::labor_time::METHOD_COEFFICIENT | crate::labor_time::METHOD_TIME)
+                if input.fixed_price_cents.is_some() || input.artist_coefficient_override.is_some() => None,
+            Some(m @ (crate::labor_time::METHOD_COEFFICIENT | crate::labor_time::METHOD_TIME)) => Some(m.to_string()),
+            Some(_) => return Err("Metodo di calcolo del prezzo non valido".into()),
         },
     })
 }
@@ -107,12 +125,12 @@ fn save_artwork_core(db: &Database, input: ArtworkInput) -> Result<Artwork, Stri
     let (title, year, technique, support, description, location) =
         (fields.title, fields.year, fields.technique, fields.support, fields.description, fields.location);
     if existing {
-        tx.execute("UPDATE artworks SET code=?2,title=?3,year=?4,technique=?5,support=?6,width_cm=?7,height_cm=?8,depth_cm=?9,description=?10,location=?11,status=?12,updated_at=?13,signed=?14,final_varnish=?15,framed=?16,artist_coefficient_override=?17,fixed_price_cents=?18 WHERE id=?1",
-            params![id,code,title,year,technique,support,fields.width,fields.height,fields.depth,description,location,fields.status,stamp,fields.signed,fields.final_varnish,fields.framed,fields.coefficient,fields.fixed_price]).map_err(err)?;
+        tx.execute("UPDATE artworks SET code=?2,title=?3,year=?4,technique=?5,support=?6,width_cm=?7,height_cm=?8,depth_cm=?9,description=?10,location=?11,status=?12,updated_at=?13,signed=?14,final_varnish=?15,framed=?16,artist_coefficient_override=?17,fixed_price_cents=?18,work_hours=?19,hourly_rate_override_cents=?20,price_method=?21 WHERE id=?1",
+            params![id,code,title,year,technique,support,fields.width,fields.height,fields.depth,description,location,fields.status,stamp,fields.signed,fields.final_varnish,fields.framed,fields.coefficient,fields.fixed_price,fields.work_hours,fields.hourly_rate,fields.price_method]).map_err(err)?;
     } else {
-        tx.execute("INSERT INTO artworks(id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13,?14,?15,?16,?17,?18)",
-            params![id,code,title,year,technique,support,fields.width,fields.height,fields.depth,description,location,fields.status,stamp,fields.signed,fields.final_varnish,fields.framed,fields.coefficient,fields.fixed_price]).map_err(err)?;
+        tx.execute("INSERT INTO artworks(id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,work_hours,hourly_rate_override_cents,price_method)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
+            params![id,code,title,year,technique,support,fields.width,fields.height,fields.depth,description,location,fields.status,stamp,fields.signed,fields.final_varnish,fields.framed,fields.coefficient,fields.fixed_price,fields.work_hours,fields.hourly_rate,fields.price_method]).map_err(err)?;
     }
     let saved = artwork_by_id(&tx, &id)?;
     tx.commit().map_err(err)?;
@@ -219,12 +237,13 @@ fn create_artwork_full_core(db: &Database, input: NewArtworkInput) -> Result<Art
             cover_ref = Some(crate::media::materialize(&tx, &db.directory, source, loaded.map(|(b, _)| b.as_slice()), loaded.map(|(_, n)| n.as_str()).unwrap_or("immagine"))?);
         }
         let stamp = now();
-        tx.execute("INSERT INTO artworks(id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,image_path,image_media_id,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?15,?16,?17,?18,?19,?20)",
+        tx.execute("INSERT INTO artworks(id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,image_path,image_media_id,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,work_hours,hourly_rate_override_cents,price_method)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
             params![id, code, fields.title, fields.year, fields.technique, fields.support, fields.width, fields.height,
                 fields.depth, fields.description, fields.location, fields.status,
                 cover_ref.as_ref().map(|r| r.1.clone()), cover_ref.as_ref().map(|r| r.0.clone()), stamp,
-                fields.signed, fields.final_varnish, fields.framed, fields.coefficient, fields.fixed_price]).map_err(err)?;
+                fields.signed, fields.final_varnish, fields.framed, fields.coefficient, fields.fixed_price,
+                fields.work_hours, fields.hourly_rate, fields.price_method]).map_err(err)?;
         for (position, source) in input.gallery.iter().enumerate() {
             let loaded = gallery[position].as_ref();
             let (media_id, relative) = crate::media::materialize(&tx, &db.directory, source, loaded.map(|(b, _)| b.as_slice()), loaded.map(|(_, n)| n.as_str()).unwrap_or("immagine"))?;
@@ -412,6 +431,15 @@ pub fn list_certificates(db: State<'_, Database>) -> Result<Vec<Certificate>, St
 pub fn issue_certificate(db: State<'_, Database>, input: CertificateInput) -> Result<Certificate, String> {
     issue_certificate_core(&db, input)
 }
+/// The artwork as frozen into a certificate. Working time and its value are private studio
+/// economics: a certificate can be shown, exported or verified by others, so they stay out.
+fn certificate_snapshot(artwork: &Artwork) -> Result<String, String> {
+    let mut value = serde_json::to_value(artwork).map_err(err)?;
+    if let Some(fields) = value.as_object_mut() {
+        for private in ["work_hours", "hourly_rate_override_cents", "price_method"] { fields.remove(private); }
+    }
+    serde_json::to_string(&value).map_err(err)
+}
 fn issue_certificate_core(db: &Database, input: CertificateInput) -> Result<Certificate, String> {
     let collector_name=clean(input.collector_name,240)?;
     let notes=clean(input.notes,10_000)?;
@@ -436,7 +464,7 @@ fn issue_certificate_core(db: &Database, input: CertificateInput) -> Result<Cert
         }
     };
     let artwork=artwork_by_id(&tx,&input.artwork_id)?;
-    let snapshot_json=serde_json::to_string(&artwork).map_err(err)?;
+    let snapshot_json=certificate_snapshot(&artwork)?;
     tx.execute("UPDATE certificate_counter SET last_number=last_number+1 WHERE singleton=1",[]).map_err(err)?;
     let number:i64=tx.query_row("SELECT last_number FROM certificate_counter WHERE singleton=1",[],|r|r.get(0)).map_err(err)?;
     // The issue date and serial year follow the artist's local calendar, not UTC:
@@ -807,6 +835,7 @@ mod tests {
             depth_cm: None, description: None, location: None,
             status: "available".into(), signed: false, final_varnish: false, framed: false,
             artist_coefficient_override: None, fixed_price_cents: None,
+            work_hours: None, hourly_rate_override_cents: None, price_method: None,
         }
     }
 
@@ -984,6 +1013,49 @@ mod tests {
         let mut free = artwork_edit_input(Some(created.id.clone()), "x");
         free.code = None; free.fixed_price_cents = Some(0);
         assert_eq!(save_artwork_core(&db, free).unwrap().fixed_price_cents, Some(0), "a price of zero is allowed");
+    }
+
+    #[test]
+    fn working_time_is_saved_with_the_artwork_validated_and_kept_out_of_certificates() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(dir.path().to_path_buf()).unwrap();
+        let mut input = new_artwork("A ore", None);
+        input.artwork.work_hours = Some(12.5);
+        input.artwork.hourly_rate_override_cents = Some(3_000);
+        input.artwork.price_method = Some("time".into());
+        let created = create_artwork_full_core(&db, input).unwrap();
+        assert_eq!((created.work_hours, created.hourly_rate_override_cents, created.price_method.as_deref()),
+            (Some(12.5), Some(3_000), Some("time")));
+        // A price set by hand keeps the hours and the artwork's value per hour; it replaces the method.
+        let mut edit = artwork_edit_input(Some(created.id.clone()), "A ore");
+        edit.code = None; edit.fixed_price_cents = Some(90_000); edit.price_method = Some("time".into());
+        edit.work_hours = Some(20.0); edit.hourly_rate_override_cents = Some(3_000);
+        let fixed = save_artwork_core(&db, edit).unwrap();
+        assert_eq!((fixed.fixed_price_cents, fixed.work_hours, fixed.hourly_rate_override_cents, fixed.price_method),
+            (Some(90_000), Some(20.0), Some(3_000), None));
+        for hours in [0.0, -1.0, f64::NAN, 100_000.5] {
+            let mut e = artwork_edit_input(Some(created.id.clone()), "x");
+            e.code = None; e.work_hours = Some(hours);
+            assert!(save_artwork_core(&db, e).is_err(), "{hours}");
+        }
+        for rate in [0, -1, 100_000_001] {
+            let mut e = artwork_edit_input(Some(created.id.clone()), "x");
+            e.code = None; e.hourly_rate_override_cents = Some(rate);
+            assert!(save_artwork_core(&db, e).is_err(), "{rate}");
+        }
+        let mut e = artwork_edit_input(Some(created.id.clone()), "x");
+        e.code = None; e.price_method = Some("surface".into());
+        assert!(save_artwork_core(&db, e).is_err());
+        assert_eq!(artwork_by_id(&db.conn.lock().unwrap(), &created.id).unwrap().work_hours, Some(20.0), "refused saves change nothing");
+
+        let certificate = issue_certificate_core(&db, CertificateInput {
+            artwork_id: created.id, artist_name: Some("Artista".into()), collector_name: None, notes: None, language: None, place: None,
+        }).unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(&certificate.snapshot_json).unwrap();
+        for private in ["work_hours", "hourly_rate_override_cents", "price_method"] {
+            assert!(snapshot.get(private).is_none(), "{private}: {snapshot}");
+        }
+        assert_eq!(snapshot["title"], "A ore");
     }
 
     #[test]

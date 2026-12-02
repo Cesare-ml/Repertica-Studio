@@ -576,6 +576,7 @@ pub fn open(directory: PathBuf) -> Result<Database, Box<dyn Error>> {
         script.push_str("PRAGMA user_version=19; COMMIT;");
         conn.execute_batch(&script)?;
     }
+    crate::labor_time::ensure_columns(&conn)?;
     // An archive edited with PRAGMA foreign_keys=OFF can contain orphaned sales,
     // collector photographs, or gallery items even after a successful migration.
     // Do not open it as a healthy workspace: normal CRUD operations could then

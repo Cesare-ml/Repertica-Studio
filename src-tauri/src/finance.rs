@@ -40,8 +40,16 @@ pub struct StudioSettings {
     #[serde(default)] pub artist_alias: Option<String>,
     /// Show a system notification when new mail arrives.
     #[serde(default = "notifications_on")] pub mail_notifications: bool,
+    /// Value of one hour of work in cents (0: not set).
+    #[serde(default)] pub hourly_rate_cents: i64,
+    /// Method that pre-calculates artwork prices: `coefficient` or `time`.
+    #[serde(default = "coefficient_method")] pub price_method: String,
+    /// Show working time in the interface. Hiding it changes no stored data and no price.
+    #[serde(default = "labor_time_on")] pub labor_time_enabled: bool,
 }
 fn notifications_on() -> bool { true }
+fn coefficient_method() -> String { crate::labor_time::METHOD_COEFFICIENT.into() }
+fn labor_time_on() -> bool { true }
 fn valid_settings(s: &StudioSettings) -> Result<(),String> {
     if !s.artist_coefficient.is_finite() || s.artist_coefficient <= 0.0 || s.artist_coefficient > 100000.0 {
         return Err("Artist coefficient must be positive".into());
@@ -53,6 +61,12 @@ fn valid_settings(s: &StudioSettings) -> Result<(),String> {
        s.personal_bp + s.activity_bp + s.savings_bp != 10000 {
         return Err("The three allocations must total exactly 100%".into());
     }
+    if !(0..=crate::labor_time::MAX_HOURLY_RATE_CENTS).contains(&s.hourly_rate_cents) {
+        return Err("Invalid value of one hour of work".into());
+    }
+    if ![crate::labor_time::METHOD_COEFFICIENT, crate::labor_time::METHOD_TIME].contains(&s.price_method.as_str()) {
+        return Err("Unsupported price method".into());
+    }
     if s.ui_language.as_ref().is_some_and(|lang| !["it","en","es","fr","de"].contains(&lang.as_str())) {
         return Err("Unsupported language code".into());
     }
@@ -62,10 +76,11 @@ fn valid_settings(s: &StudioSettings) -> Result<(),String> {
     Ok(())
 }
 fn settings_tx(c: &rusqlite::Connection) -> Result<StudioSettings,String> {
-    c.query_row("SELECT artist_coefficient,base_price_cm2_cents,personal_bp,activity_bp,savings_bp,treasury_start_date,default_tax_bp,ui_language,artist_name,artist_alias,mail_notifications FROM studio_settings WHERE singleton=1",
+    c.query_row("SELECT artist_coefficient,base_price_cm2_cents,personal_bp,activity_bp,savings_bp,treasury_start_date,default_tax_bp,ui_language,artist_name,artist_alias,mail_notifications,hourly_rate_cents,price_method,labor_time_enabled FROM studio_settings WHERE singleton=1",
         [], |r|Ok(StudioSettings{
             artist_coefficient:r.get(0)?,base_price_cm2_cents:r.get(1)?,personal_bp:r.get(2)?,
-            activity_bp:r.get(3)?,savings_bp:r.get(4)?,treasury_start_date:r.get(5)?,default_tax_bp:r.get(6)?,ui_language:r.get(7)?,artist_name:r.get(8)?,artist_alias:r.get(9)?,mail_notifications:r.get(10)?
+            activity_bp:r.get(3)?,savings_bp:r.get(4)?,treasury_start_date:r.get(5)?,default_tax_bp:r.get(6)?,ui_language:r.get(7)?,artist_name:r.get(8)?,artist_alias:r.get(9)?,mail_notifications:r.get(10)?,
+            hourly_rate_cents:r.get(11)?,price_method:r.get(12)?,labor_time_enabled:r.get(13)?
         })).map_err(error)
 }
 #[tauri::command]
@@ -83,8 +98,8 @@ fn save_studio_settings_core(db: &Database, mut input: StudioSettings) -> Result
     let mut conn = db.conn.lock().map_err(error)?;
     let tx = conn.transaction().map_err(error)?;
     let updated = tx.execute(
-        "UPDATE studio_settings SET artist_coefficient=?1,base_price_cm2_cents=?2,personal_bp=?3,activity_bp=?4,savings_bp=?5,treasury_start_date=?6,default_tax_bp=?7,ui_language=?8,artist_name=?9,artist_alias=?10,mail_notifications=?11 WHERE singleton=1",
-        params![input.artist_coefficient,input.base_price_cm2_cents,input.personal_bp,input.activity_bp,input.savings_bp,input.treasury_start_date,input.default_tax_bp,input.ui_language,input.artist_name,input.artist_alias,input.mail_notifications]
+        "UPDATE studio_settings SET artist_coefficient=?1,base_price_cm2_cents=?2,personal_bp=?3,activity_bp=?4,savings_bp=?5,treasury_start_date=?6,default_tax_bp=?7,ui_language=?8,artist_name=?9,artist_alias=?10,mail_notifications=?11,hourly_rate_cents=?12,price_method=?13,labor_time_enabled=?14 WHERE singleton=1",
+        params![input.artist_coefficient,input.base_price_cm2_cents,input.personal_bp,input.activity_bp,input.savings_bp,input.treasury_start_date,input.default_tax_bp,input.ui_language,input.artist_name,input.artist_alias,input.mail_notifications,input.hourly_rate_cents,input.price_method,input.labor_time_enabled]
     ).map_err(error)?;
     if updated != 1 {
         return Err("SQLite did not save studio settings; reload and retry".into());
@@ -501,12 +516,30 @@ mod tests{
     #[test]
     fn settings_validate_exact_percentages(){
         let good=StudioSettings{artist_coefficient:1.0,base_price_cm2_cents:16,personal_bp:3334,activity_bp:3333,savings_bp:3333,
-            treasury_start_date:None,default_tax_bp:0,ui_language:None,artist_name:None,artist_alias:None,mail_notifications:true};
+            treasury_start_date:None,default_tax_bp:0,ui_language:None,artist_name:None,artist_alias:None,mail_notifications:true,
+            hourly_rate_cents:0,price_method:"coefficient".into(),labor_time_enabled:true};
         assert!(valid_settings(&good).is_ok());
         let mut bad=good.clone();bad.savings_bp=3332;
         assert!(valid_settings(&bad).is_err());
         bad=good.clone();bad.artist_coefficient=f64::NAN;
         assert!(valid_settings(&bad).is_err());
+        for rate in [-1,100_000_001] { bad=good.clone();bad.hourly_rate_cents=rate;assert!(valid_settings(&bad).is_err(),"{rate}"); }
+        bad=good.clone();bad.price_method="surface".into();
+        assert!(valid_settings(&bad).is_err());
+    }
+    #[test]
+    fn hiding_working_time_keeps_its_values_and_older_callers_get_the_defaults(){
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(dir.path().to_owned()).unwrap();
+        let mut wanted = settings_tx(&db.conn.lock().unwrap()).unwrap();
+        assert_eq!((wanted.hourly_rate_cents,wanted.price_method.as_str(),wanted.labor_time_enabled),(0,"coefficient",true));
+        wanted.hourly_rate_cents=2_500;wanted.price_method="time".into();
+        save_studio_settings_core(&db,wanted.clone()).unwrap();
+        wanted.labor_time_enabled=false;
+        let hidden=save_studio_settings_core(&db,wanted).unwrap();
+        assert_eq!((hidden.hourly_rate_cents,hidden.price_method.as_str(),hidden.labor_time_enabled),(2_500,"time",false));
+        let older:StudioSettings=serde_json::from_str(r#"{"artist_coefficient":1,"base_price_cm2_cents":16,"personal_bp":3334,"activity_bp":3333,"savings_bp":3333,"treasury_start_date":null,"default_tax_bp":0,"ui_language":null}"#).unwrap();
+        assert_eq!((older.hourly_rate_cents,older.price_method.as_str(),older.labor_time_enabled),(0,"coefficient",true));
     }
     #[test]
     fn expense_update_rejects_silently_ignored_sqlite_writes() {

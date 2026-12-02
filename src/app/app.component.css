@@ -265,7 +265,9 @@ td.money{color:#234f3c;font-weight:700;font-variant-numeric:tabular-nums}
 .estimate>small{font-size:10px}
 .estimate.on{border-style:solid;border-color:#b9d1c1;background:#eaf3ec;color:#3e6350}
 .estimate.on>strong{color:#1f4a35}
-.price-modes{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.price-modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(165px,1fr));gap:10px}
+.labor-note{display:block;margin-top:8px;font-size:11px;color:#7a867f}
+.estimate .hour-value b{font-size:13px}
 .price-mode{position:relative;display:flex;border:1px solid #d4dcd3;border-radius:12px;background:#fff;padding:11px 14px;cursor:pointer;transition:background .15s,border-color .15s}
 .price-mode:hover{border-color:#a9bdae}
 .price-mode input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}

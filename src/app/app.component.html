@@ -123,7 +123,7 @@
               <div><button type="button" class="link-button work-title" (click)="openViewer(a)">{{ a.title }}</button><span class="raw-badge" *ngIf="rawByArtwork[a.id]" [title]="rawByArtwork[a.id].original_name">RAW</span><small>{{ a.code }}</small></div></div></td>
             <td>{{ a.year || '—' }}<small class="stacked">{{ a.technique || 'Tecnica non indicata' }}</small></td>
             <td>{{ dimensions(a) }}</td>
-            <td>{{ priceLabel(a) }}<small class="stacked" *ngIf="priceNote(a)">{{ priceNote(a) }}</small></td>
+            <td>{{ priceLabel(a) }}<small class="stacked" *ngIf="priceNote(a)">{{ priceNote(a) }}</small><small class="stacked" *ngIf="hourValueNote(a)">{{ hourValueNote(a) }}</small></td>
             <td><span class="status" [ngClass]="a.status">{{ tr(statusLabels[a.status]) }}</span></td>
             <td><button *ngIf="salesByArtwork[a.id] as sale" type="button" class="link-button"
               (click)="openCollectorFromArtwork(a.id)" [attr.aria-label]="'Apri il collezionista ' + sale.collector_name">{{ sale.collector_name }}</button>
@@ -363,6 +363,25 @@
             <strong>{{ exampleCentsDraft(size) !== null ? euros(exampleCentsDraft(size)!) : '—' }}</strong></div></div>
           <p class="backup-note">{{ tr('Metodo superficie: larghezza × altezza × tariffa per cm² × coefficiente. Il prezzo suggerito non modifica il prezzo storico delle vendite.') }}</p>
           <p class="backup-note">{{ tr('Ogni opera può usare un coefficiente proprio o un prezzo fisso: si sceglie nella scheda dell’opera.') }}</p>
+        </div>
+        <div class="backup-block economy-settings labor-settings">
+          <h3>{{ tr('Tempo di lavoro') }}</h3>
+          <p>{{ tr('Calcola il prezzo dalle ore dedicate a un’opera, oppure scopri quanto vale ogni ora con un prezzo deciso da te.') }}</p>
+          <label class="inline-check"><input type="checkbox" name="labor-time-enabled" [(ngModel)]="settingsDraft.labor_time_enabled"> {{ tr('Usa il tempo di lavoro in opere e prezzi') }}</label>
+          <ng-container *ngIf="settingsDraft.labor_time_enabled">
+            <div class="settings-form-grid">
+              <label class="settings-input"><span>{{ tr('Valore di un’ora di lavoro (€)') }}</span>
+                <input type="number" name="hourly-rate" min="0" step="0.5" [(ngModel)]="hourlyRateEuro"></label>
+              <label class="settings-input"><span>{{ tr('Metodo predefinito per il prezzo') }}</span>
+                <select name="default-price-method" [(ngModel)]="settingsDraft.price_method">
+                  <option value="coefficient">{{ tr('Coefficiente artista') }}</option>
+                  <option value="time">{{ tr('Tempo di lavoro') }}</option></select></label>
+            </div>
+            <p class="backup-note">{{ tr('Il metodo predefinito vale per le opere senza un prezzo fisso, un coefficiente proprio o un metodo scelto nella scheda. Con il tempo di lavoro, un’opera senza ore resta calcolata col coefficiente.') }}</p>
+          </ng-container>
+          <p class="backup-note" *ngIf="!settingsDraft.labor_time_enabled">{{ tr('La funzione è nascosta. Ore, valori orari e prezzi già salvati restano invariati.') }}</p>
+          <p class="backup-note" *ngIf="!settingsDraft.labor_time_enabled && settingsDraft.price_method === 'time'">{{ tr('Le opere con ore già registrate mantengono il prezzo calcolato dal tempo; le nuove opere usano il coefficiente.') }}</p>
+          <button type="button" class="primary action-glyph action-glyph--confirm" (click)="saveEconomySettings()" [disabled]="busy">{{ tr('Salva impostazioni') }}</button>
         </div>
         <div class="backup-block economy-settings allocation-editor">
           <h3>{{ tr('Ripartizione vendite') }}</h3>
@@ -705,11 +724,29 @@
         </div>
       </div>
     </section>
+    <section class="form-card labor-card" *ngIf="settings.labor_time_enabled">
+      <h3>{{ tr('Tempo di lavoro') }}</h3>
+      <div class="form-grid">
+        <label><span>{{ tr('Ore di lavoro') }}</span>
+          <input type="number" name="work-hours" min="0" step="0.25" [ngModel]="artworkDraft.work_hours" (ngModelChange)="artworkDraft.work_hours = $event"></label>
+        <label><span>{{ tr('Valore di un’ora per quest’opera (€)') }}</span>
+          <input type="number" name="hourly-rate-override" min="0" step="0.5" [ngModel]="hourlyOverrideEur" (ngModelChange)="setHourlyOverrideEur($event)"
+            [placeholder]="settings.hourly_rate_cents ? euros(settings.hourly_rate_cents) : ''"></label>
+      </div>
+      <small class="labor-note" *ngIf="settings.hourly_rate_cents">{{ tr('Se lasci vuoto il valore orario vale quello delle impostazioni:') }} {{ euros(settings.hourly_rate_cents) }}/h</small>
+      <small class="labor-note" *ngIf="!settings.hourly_rate_cents">{{ tr('Nelle impostazioni non è ancora indicato il valore di un’ora di lavoro.') }}</small>
+    </section>
     <section class="form-card">
       <h3>{{ tr('Prezzo') }}</h3>
       <div class="price-modes" role="radiogroup" [attr.aria-label]="tr('Come si determina il prezzo')">
         <label class="price-mode" [class.on]="priceMode === 'auto'"><input type="radio" name="price-mode" value="auto" [ngModel]="priceMode" (ngModelChange)="setPriceMode($event)">
+          <span *ngIf="settings.price_method === 'coefficient'"><b>{{ tr('Coefficiente dell’artista') }}</b><small>{{ tr('Coefficiente') }} {{ settings.artist_coefficient }}</small></span>
+          <span *ngIf="settings.price_method === 'time' && settings.labor_time_enabled"><b>{{ tr('Tempo di lavoro') }}</b><small>{{ tr('Metodo predefinito') }}</small></span>
+          <span *ngIf="settings.price_method === 'time' && !settings.labor_time_enabled"><b>{{ tr('Calcolo predefinito') }}</b><small>{{ tr('Come nelle impostazioni') }}</small></span></label>
+        <label class="price-mode" *ngIf="settings.price_method === 'time'" [class.on]="priceMode === 'artist'"><input type="radio" name="price-mode" value="artist" [ngModel]="priceMode" (ngModelChange)="setPriceMode($event)">
           <span><b>{{ tr('Coefficiente dell’artista') }}</b><small>{{ tr('Coefficiente') }} {{ settings.artist_coefficient }}</small></span></label>
+        <label class="price-mode" *ngIf="settings.price_method === 'coefficient' && settings.labor_time_enabled" [class.on]="priceMode === 'time'"><input type="radio" name="price-mode" value="time" [ngModel]="priceMode" (ngModelChange)="setPriceMode($event)">
+          <span><b>{{ tr('Tempo di lavoro') }}</b><small>{{ tr('Ore × valore di un’ora') }}</small></span></label>
         <label class="price-mode" [class.on]="priceMode === 'coefficient'"><input type="radio" name="price-mode" value="coefficient" [ngModel]="priceMode" (ngModelChange)="setPriceMode($event)">
           <span><b>{{ tr('Coefficiente per quest’opera') }}</b><small>{{ tr('Sostituisce quello dell’artista') }}</small></span></label>
         <label class="price-mode" [class.on]="priceMode === 'fixed'"><input type="radio" name="price-mode" value="fixed" [ngModel]="priceMode" (ngModelChange)="setPriceMode($event)">
@@ -724,8 +761,19 @@
           <span>{{ tr('Prezzo dell’opera') }}</span>
           <strong>{{ draftPrice.cents !== null ? euros(draftPrice.cents) : '—' }}</strong>
           <small *ngIf="draftPrice.source === 'fixed'">{{ tr('Prezzo fisso impostato a mano') }}</small>
-          <small *ngIf="draftPrice.source !== 'fixed' && draftPrice.cents !== null">{{ tr('Larghezza × altezza × tariffa × coefficiente') }} {{ draftPrice.coefficient }}</small>
-          <small *ngIf="draftPrice.source !== 'fixed' && draftPrice.cents === null">{{ tr('Inserisci altezza e larghezza') }}</small></div>
+          <small *ngIf="draftHourValueCents !== null && settings.labor_time_enabled" class="hour-value">{{ tr('Ogni ora di lavoro vale') }} <b>{{ euros(draftHourValueCents) }}</b></small>
+          <ng-container *ngIf="draftPrice.source === 'own' || draftPrice.source === 'artist'">
+            <small *ngIf="draftPrice.cents !== null">{{ tr('Larghezza × altezza × tariffa × coefficiente') }} {{ draftPrice.coefficient }}</small>
+            <small *ngIf="draftPrice.cents === null">{{ tr('Inserisci altezza e larghezza') }}</small>
+            <small *ngIf="draftPrice.timeMissing === 'hours' && settings.labor_time_enabled">{{ tr('Ore di lavoro non indicate: per ora vale il coefficiente') }}</small>
+            <small *ngIf="draftPrice.timeMissing === 'rate' && settings.labor_time_enabled">{{ tr('Valore di un’ora non indicato: per ora vale il coefficiente') }}</small>
+          </ng-container>
+          <ng-container *ngIf="draftPrice.source === 'time' && settings.labor_time_enabled">
+            <small *ngIf="draftPrice.cents !== null && draftHours !== null && draftHourlyRateCents !== null">{{ hoursText(draftHours) }} × {{ euros(draftHourlyRateCents) }}</small>
+            <small *ngIf="draftHours === null">{{ tr('Inserisci le ore di lavoro') }}</small>
+            <small *ngIf="draftHourlyRateCents === null">{{ tr('Indica il valore di un’ora di lavoro, nell’opera o nelle impostazioni') }}</small>
+          </ng-container>
+          <small *ngIf="draftPrice.source === 'time' && !settings.labor_time_enabled">{{ tr('Calcolato con una funzione nascosta nelle impostazioni') }}</small></div>
       </div>
     </section>
     <section class="form-card">

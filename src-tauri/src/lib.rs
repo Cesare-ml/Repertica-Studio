@@ -13,6 +13,7 @@ mod finance;
 mod gallery;
 mod imaging;
 mod installments;
+mod labor_time;
 mod media;
 mod media_audit;
 mod models;

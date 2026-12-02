@@ -36,9 +36,9 @@ test('the price mode follows what is stored and only complete input can be saved
   assert.equal(priceModeOf(1.2, null), 'coefficient');
   assert.equal(priceModeOf(null, 100_000), 'fixed');
   assert.equal(priceModeOf(1.2, 0), 'fixed', 'a fixed price (even zero) wins');
-  assert.deepEqual(priceFieldsFor('auto', 1.5, 5000), { artist_coefficient_override: null, fixed_price_cents: null }, 'automatic clears both');
-  assert.deepEqual(priceFieldsFor('coefficient', 1.5, 5000), { artist_coefficient_override: 1.5, fixed_price_cents: null });
-  assert.deepEqual(priceFieldsFor('fixed', 1.5, 5000), { artist_coefficient_override: null, fixed_price_cents: 5000 });
+  assert.deepEqual(priceFieldsFor('auto', 1.5, 5000), { artist_coefficient_override: null, fixed_price_cents: null, price_method: null }, 'automatic clears both');
+  assert.deepEqual(priceFieldsFor('coefficient', 1.5, 5000), { artist_coefficient_override: 1.5, fixed_price_cents: null, price_method: null });
+  assert.deepEqual(priceFieldsFor('fixed', 1.5, 5000), { artist_coefficient_override: null, fixed_price_cents: 5000, price_method: null });
   assert.ok('error' in priceFieldsFor('coefficient', null, null));
   assert.ok('error' in priceFieldsFor('coefficient', 0, null));
   assert.ok('error' in priceFieldsFor('fixed', null, null));

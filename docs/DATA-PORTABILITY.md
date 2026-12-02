@@ -4,7 +4,7 @@ L'esportatore Rust `export_ledger_csv` supporta dodici valori di `kind`:
 
 | Tipo | Righe esportate | Contenuti |
 | --- | --- | --- |
-| `artworks` | Tutte le opere | UUID, codice, titolo, anno, tecnica, supporto, dimensioni in cm, descrizione, ubicazione, stato, percorso dell'immagine principale e date |
+| `artworks` | Tutte le opere | UUID, codice, titolo, anno, tecnica, supporto, dimensioni in cm, descrizione, ubicazione, stato, percorso dell'immagine principale, date, regole del prezzo, ore di lavoro e valore orario proprio |
 | `gallery` | Tutte le fotografie aggiuntive della galleria | UUID foto e opera, codice e titolo attuali, percorso relativo del file, didascalia, ordine di visualizzazione, data e tipo (`kind`: `DETAIL`, `SIGNATURE`, `DIGITAL_MOCKUP`, `IN_SITU`, `OTHER`, `FRAMED`, `WORK_IN_PROGRESS`); non contiene i byte delle immagini |
 | `collectors` | Tutti i collezionisti | UUID, nome completo, contatti e note private, date; in coda nome, cognome, dati di nascita, profili social, percorso della foto profilo e numero di fotografie |
 | `collector_photos` | Tutte le fotografie dei collezionisti, profilo e aggiuntive | UUID foto/collezionista, nome attuale, tipo (`PROFILE` o `PHOTO`), percorso relativo, UUID Media Center facoltativo e data; nessun file binario |
