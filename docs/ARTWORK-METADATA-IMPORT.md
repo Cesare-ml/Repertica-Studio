@@ -232,6 +232,14 @@ Da Impostazioni → Importazione/esportazione, scegli la cartella contenente il 
 
 Non cancellare o modificare il manifest originale. Dopo un'interruzione o una risposta incerta, controlla manualmente **tutte** le opere e relazioni del pacchetto nell'archivio attivo. Un codice già presente non prova che l'intero pacchetto sia stato importato. Se lo stato è ambiguo, non proseguire: conserva i file e verifica il backup o riconcilia manualmente.
 
+Per facilitare il controllo manuale, genera l'inventario dei pacchetti direttamente dal sorgente originale:
+
+```sh
+node scripts/verify-archive-media-batches.mjs --recovery-checklist ORIGINAL_DIRECTORY
+```
+
+Il comando verifica l'intera cartella, ricontrolla i file e restituisce un unico JSON con `source_only: true`, digest del manifest, numeri originali dei pacchetti, hash, codici e stati delle opere **nel sorgente**, conteggi di collezionisti, vendite e fotografie. Non mostra titoli, nomi, contatti, importi o immagini; i codici possono comunque essere privati, quindi conserva il report localmente. Non legge l'archivio attivo, non prova alcun commit o assenza e non sceglie i pacchetti da ripetere. Gli stati elencati non sono quelli correnti del database. Confronta ogni opera e tutte le sue relazioni con l'archivio, non soltanto i codici o i conteggi; in caso di dubbio fermati. Il comando non scrive file e non restituisce un inventario parziale se la verifica fallisce. Usa il digest del report solo per vincolare l'export originale, non per attestare l'esito di un'importazione.
+
 Dopo aver accertato che interi pacchetti sono assenti (inclusi collezionisti e vendite), il verificatore può preparare una nuova cartella contenente soltanto quei pacchetti. Prima ottieni il digest del manifest originale con il normale comando di verifica; poi usa, ad esempio, per i pacchetti 2 e 4 esplicitamente confermati assenti:
 
 ```sh

@@ -189,7 +189,7 @@ function verifyPackageRelations(pkg, seenCollectorKeys) {
   for (const key of keys) seenCollectorKeys.add(key);
 }
 
-async function inspectArchiveMediaBatches(directory) {
+async function inspectArchiveMediaBatches(directory, includeChecklist = false) {
   const selected=resolve(directory);
   if (!(await lstat(selected)).isDirectory()) throw Error('Unsafe export directory');
   const dir=await realpath(selected);
@@ -216,7 +216,8 @@ async function inspectArchiveMediaBatches(directory) {
   expected.sort();
   await checkEntries();
   const codes=new Set(), names=new Set(), emails=new Set(), collectorKeys=new Set();
-  for(const row of manifest.packages) {
+  const checklist=[];
+  for(const [index,row] of manifest.packages.entries()) {
     const bytes=await readRegular(join(dir,row.file),PACKAGE_LIMIT);
     if(bytes.length!==row.bytes || sha(bytes)!==row.sha256) throw Error('Package integrity mismatch');
     const pkg=decode(bytes);
@@ -239,10 +240,14 @@ async function inspectArchiveMediaBatches(directory) {
       names.add(name); if(email) emails.add(email);
     }
     verifyPackageRelations(pkg,collectorKeys);
+    // Keep only source identifiers and counts, never titles, contacts, prices or media.
+    if (includeChecklist) checklist.push({package_number:index+1, sha256:row.sha256,
+      artworks:pkg.artworks.map(({code,status})=>({code,status})),
+      collectors:row.collectors, sales:row.sales, photographs:row.photographs});
   }
   await checkEntries();
   if(!(await readRegular(manifestPath,1024*1024)).equals(manifestBytes)) throw Error('Manifest changed');
-  return {dir, manifestBytes, manifest, manifest_digest:sha(manifestBytes), totals};
+  return {dir, manifestBytes, manifest, manifest_digest:sha(manifestBytes), totals, checklist};
 }
 
 export async function verifyArchiveMediaBatches(directory) {
@@ -262,6 +267,14 @@ async function assertRecoverySourceUnchanged(verified) {
   if (!(await readRegular(join(verified.dir,'manifest.json'),1024*1024)).equals(verified.manifestBytes)) {
     throw Error('Original manifest changed');
   }
+}
+
+// Source-only checklist for manual reconciliation. This cannot tell whether any
+// package was committed: it never reads the active archive or infers absence.
+export async function recoveryChecklist(directory) {
+  const verified=await inspectArchiveMediaBatches(directory,true);
+  await assertRecoverySourceUnchanged(verified);
+  return {source_only:true, manifest_digest:verified.manifest_digest, packages:verified.checklist};
 }
 
 // Manual recovery only: the operator has checked the active archive and explicitly
@@ -306,7 +319,10 @@ export async function prepareRemainingBatches(directory, output, expectedDigest,
 if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
   try {
     const args=process.argv.slice(2);
-    if(args[0]==='--prepare-remaining') {
+    if(args[0]==='--recovery-checklist') {
+      if(args.length!==2) throw Error('Select one completed export directory');
+      console.log(JSON.stringify(await recoveryChecklist(args[1])));
+    } else if(args[0]==='--prepare-remaining') {
       if(args.length!==6 || args[4]!=='--confirmed-absent' || !/^[1-9][0-9]*(?:,[1-9][0-9]*)*$/.test(args[5])) {
         throw Error('Explicit confirmed-absent package numbers required');
       }

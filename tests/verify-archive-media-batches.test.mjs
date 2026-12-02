@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, rm, writeFile, readFile, unlink, symlink, mkdir, readdir, lstat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { verifyArchiveMediaBatches, prepareRemainingBatches } from '../scripts/verify-archive-media-batches.mjs';
+import { verifyArchiveMediaBatches, prepareRemainingBatches, recoveryChecklist } from '../scripts/verify-archive-media-batches.mjs';
 
 const pkg=(code,collectors=[])=>({format:'repertica-studio-archive-relations-v2',artworks:[{code,title:code,status:'available'}],collectors,sales:[],covers:[],gallery:[]});
 async function fixture(t,packages=[pkg('A'),pkg('B')]) {
@@ -455,4 +455,52 @@ test('recovery rechecks excluded packages after copying and cleans up unpublishe
       fs.link=realLink;syncBuiltinESMExports();
     }
   }
+});
+
+test('recovery checklist is source-only, ordered, pinned and excludes private fields',async t=>{
+  const a=soldPackage('ART-42','buyer-42','Private Buyer','private@example.invalid');
+  a.artworks[0].title='Private Title';
+  a.sales[0].notes='Private note';
+  const b=pkg('ART-43');
+  b.artworks.push({code:'ART-44',title:'Private Title 2',status:'reserved'});
+  const {root,manifest}=await fixture(t,[a,b]);
+  const names=(await readdir(root)).sort();
+  const before=await Promise.all(names.map(name=>readFile(join(root,name))));
+  const checklist=await recoveryChecklist(root);
+  assert.deepEqual(checklist,{source_only:true,manifest_digest:await manifestDigest(root),packages:[
+    {package_number:1,sha256:manifest.packages[0].sha256,artworks:[{code:'ART-42',status:'sold'}],collectors:1,sales:1,photographs:0},
+    {package_number:2,sha256:manifest.packages[1].sha256,artworks:[{code:'ART-43',status:'available'},{code:'ART-44',status:'reserved'}],collectors:0,sales:0,photographs:0}
+  ]});
+  assert.doesNotMatch(JSON.stringify(checklist),/Private|private@example|buyer-42|amount_cents|data_base64|confirmed_absent/);
+  assert.deepEqual((await readdir(root)).sort(),names);
+  assert.deepEqual(await Promise.all(names.map(name=>readFile(join(root,name)))),before);
+});
+test('recovery checklist refuses duplicate or changed packages without partial output',async t=>{
+  const duplicate=await fixture(t,[pkg('ART-1'),pkg('art-1')]);
+  await assert.rejects(recoveryChecklist(duplicate.root),/artwork code/);
+  const {root}=await fixture(t);
+  const path=join(root,'package-0002.json');
+  const bytes=await readFile(path); bytes[0]=0x20;
+  await writeFile(path,bytes);
+  await assert.rejects(recoveryChecklist(root),/integrity/);
+});
+test('recovery checklist CLI emits one JSON report or fails without stdout',async t=>{
+  const {spawnSync}=await import('node:child_process');
+  const {fileURLToPath}=await import('node:url');
+  const cli=fileURLToPath(new URL('../scripts/verify-archive-media-batches.mjs',import.meta.url));
+  const {root}=await fixture(t);
+  const run=(...args)=>spawnSync(process.execPath,[cli,...args],{encoding:'utf8'});
+  const good=run('--recovery-checklist',root);
+  assert.equal(good.status,0,good.stderr);
+  assert.deepEqual(JSON.parse(good.stdout),await recoveryChecklist(root));
+  assert.equal(good.stderr,'');
+  for(const args of [[],[root,'extra']]){
+    const bad=run('--recovery-checklist',...args);
+    assert.equal(bad.status,1);
+    assert.equal(bad.stdout,'');
+  }
+  await unlink(join(root,'package-0002.json'));
+  const bad=run('--recovery-checklist',root);
+  assert.equal(bad.status,1);
+  assert.equal(bad.stdout,'');
 });
