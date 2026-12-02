@@ -46,7 +46,7 @@ impl Archive {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(|e| e.to_string())?;
-        if version != SUPPORTED_SCHEMA {
+        if version != SUPPORTED_SCHEMA || !crate::labor_time::has_columns(&conn).map_err(|e| e.to_string())? {
             return Err(format!(
                 "Schema archivio {version} non supportato dal server MCP (atteso {SUPPORTED_SCHEMA}): \
                  apri Repertica Studio per aggiornare l'archivio o aggiorna l'applicazione"
@@ -220,7 +220,8 @@ fn get_artwork(archive: &Archive, args: &Value) -> Result<Value, String> {
     let c = &archive.conn;
     let found = c.query_row(
         "SELECT id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,status,
-                image_path IS NOT NULL,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents
+                image_path IS NOT NULL,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,
+                work_hours,hourly_rate_override_cents,price_method
          FROM artworks WHERE id=?1 OR code=?1 COLLATE NOCASE",
         params![key],
         |r| {
@@ -232,17 +233,25 @@ fn get_artwork(archive: &Archive, args: &Value) -> Result<Value, String> {
                 r.get::<_, bool>(11)?, r.get::<_, String>(12)?, r.get::<_, String>(13)?,
                 [r.get::<_, bool>(14)?, r.get::<_, bool>(15)?, r.get::<_, bool>(16)?],
                 r.get::<_, Option<f64>>(17)?, r.get::<_, Option<i64>>(18)?,
+                (r.get::<_, Option<f64>>(19)?, r.get::<_, Option<i64>>(20)?, r.get::<_, Option<String>>(21)?),
             ))
         },
     );
-    let (id, code, title, year, technique, support, size, description, status, has_cover, created, updated, flags, own_coefficient, fixed_price) =
+    let (id, code, title, year, technique, support, size, description, status, has_cover, created, updated, flags, own_coefficient, fixed_price,
+        (work_hours, rate_override, method)) =
         match found {
             Ok(v) => v,
             Err(rusqlite::Error::QueryReturnedNoRows) => return Err("Opera non trovata".into()),
             Err(e) => return Err(format!("Errore di lettura dell'archivio: {e}")),
         };
-    let (rate, artist_coefficient): (i64, f64) = sql(c.query_row("SELECT base_price_cm2_cents,artist_coefficient FROM studio_settings WHERE singleton=1", [], |r| Ok((r.get(0)?, r.get(1)?))))?;
-    let price = crate::finance::price_cents(size[0], size[1], rate, artist_coefficient, own_coefficient, fixed_price);
+    let (rate, artist_coefficient, hourly_rate, default_method, labor_visible): (i64, f64, i64, String, bool) = sql(c.query_row(
+        "SELECT base_price_cm2_cents,artist_coefficient,hourly_rate_cents,price_method,labor_time_enabled FROM studio_settings WHERE singleton=1",
+        [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))))?;
+    let (price, price_source) = crate::labor_time::price(&crate::labor_time::PriceInput {
+        width_cm: size[0], height_cm: size[1], rate_cm2_cents: rate, artist_coefficient, own_coefficient,
+        fixed_price_cents: fixed_price, work_hours, hourly_rate_override_cents: rate_override,
+        method: method.as_deref(), hourly_rate_cents: hourly_rate, default_method: &default_method,
+    });
     let gallery: i64 = sql(c.query_row("SELECT count(*) FROM artwork_images WHERE artwork_id=?1", params![id], |r| r.get(0)))?;
     let sale = c.query_row(
         "SELECT s.id,s.sold_at,s.amount_cents,c.name,
@@ -267,17 +276,25 @@ fn get_artwork(archive: &Archive, args: &Value) -> Result<Value, String> {
     }))))?
     .collect::<Result<Vec<_>, _>>();
     let certificates = sql(certificates)?;
-    Ok(json!({
+    let mut detail = json!({
         "id": id, "code": code, "title": title, "year": year, "technique": technique, "support": support,
         "height_cm": size[1], "width_cm": size[0], "depth_cm": size[2],
         "description": excerpt(&description, 8000), "status": status,
         "signed": flags[0], "final_varnish_applied": flags[1], "framed": flags[2],
         "price_cents": price, "price_eur": price.map(eur),
-        "price_source": if fixed_price.is_some() { "fixed_price" } else if own_coefficient.is_some() { "own_coefficient" } else { "artist_coefficient" },
+        "price_source": price_source.code(),
         "artist_coefficient_override": own_coefficient,
         "has_cover_photo": has_cover, "gallery_photo_count": gallery,
         "sale": sale, "certificates": certificates, "created_at": created, "updated_at": updated
-    }))
+    });
+    // Working time stays out of the answer when the artist hides it in the settings.
+    if labor_visible {
+        detail["work_hours"] = json!(work_hours);
+        detail["hourly_rate_cents"] = json!(rate_override.or((hourly_rate > 0).then_some(hourly_rate)));
+        detail["value_per_hour_cents"] = json!(fixed_price.zip(work_hours)
+            .and_then(|(price, hours)| crate::labor_time::value_per_hour_cents(price, hours)));
+    }
+    Ok(detail)
 }
 
 fn list_collectors(archive: &Archive, args: &Value) -> Result<Value, String> {

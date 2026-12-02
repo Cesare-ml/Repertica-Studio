@@ -146,6 +146,14 @@ Da collaudare su desktop reale: creazione di un'opera con più fotografie grandi
 - **Primo avvio:** la Panoramica chiede **nome e cognome**, **nome d'artista** (facoltativo) e **coefficiente artista**, mostrando in tempo reale quanto verrebbe un'opera **30 × 40** e una **90 × 120** con la tariffa in uso. Le stesse voci si cambiano in Impostazioni (profilo in «Artista e certificati», coefficiente e tariffa in «Prezzi delle opere», con gli stessi esempi).
 - **Nome sui documenti:** il nome d'artista, se c'è, compare come autore nei certificati (intestazione e riga «Artista») e viene proposto come artista di una nuova brochure; la dichiarazione del certificato è firmata col nome e cognome (registrato su ogni certificato come `declarant_name`; i certificati emessi prima restano invariati).
 
+## Tempo di lavoro nel prezzo
+
+- **Dati:** sull'opera `work_hours`, `hourly_rate_override_cents` e `price_method` (`coefficient`, `time` o vuoto = predefinito); nelle impostazioni `hourly_rate_cents`, `price_method` e `labor_time_enabled`. Le colonne vengono aggiunte all'apertura se mancano (`labor_time::ensure_columns`) senza cambiare `user_version`: sono facoltative o hanno un valore predefinito.
+- **Ordine di calcolo** (`labor_time::price` e `priceOf`): prezzo fisso, poi coefficiente proprio dell'opera, poi il metodo dell'opera o quello predefinito. Col tempo di lavoro il prezzo è ore × valore orario (dell'opera, altrimenti delle impostazioni). Un'opera che segue il predefinito «tempo» ma non ha ore o valore orario resta calcolata col coefficiente; se il tempo è scelto sull'opera, il prezzo resta vuoto finché i dati mancano.
+- **Prezzo fisso:** la scheda e l'archivio mostrano quanto vale ogni ora (prezzo / ore).
+- **Funzione nascosta:** cambia solo l'interfaccia (e lo strumento MCP `get_artwork` non riporta ore e valori). Dati e prezzi restano invariati.
+- **Riservatezza:** ore, valore orario e metodo non entrano nello `snapshot_json` dei certificati. Il registro CSV `artworks` li esporta nelle colonne `work_hours`, `hourly_rate_override_cents` e `price_method`.
+
 ## Posta: grafica del Gestionale, sincronizzazione automatica e notifiche (schema v19)
 
 - **Grafica:** la sezione Posta riprende il disegno della posta del Gestionale Opere: testata con ricerca nei messaggi caricati, cartelle a sinistra con pulsante **Scrivi**, posta in arrivo divisa in **Da leggere** e **Tutto il resto** (sezioni comprimibili, riga in grassetto per i non letti), lettore a tutta larghezza e **finestra di scrittura flottante** (riducibile, a schermo intero, con allegati, bozza locale e scarto). Le icone sono SVG incorporate.

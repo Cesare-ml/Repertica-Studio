@@ -16,6 +16,12 @@ pub struct Artwork {
     pub artist_coefficient_override: Option<f64>,
     /// A price set by hand, which wins over any calculation (None: the price is calculated).
     pub fixed_price_cents: Option<i64>,
+    /// Hours of work spent on the artwork.
+    pub work_hours: Option<f64>,
+    /// Value of one hour for this artwork instead of the studio's one.
+    pub hourly_rate_override_cents: Option<i64>,
+    /// `coefficient` or `time` when this artwork does not follow the studio's default method.
+    pub price_method: Option<String>,
 }
 #[derive(Debug, Deserialize)]
 pub struct ArtworkInput {
@@ -31,6 +37,9 @@ pub struct ArtworkInput {
     #[serde(default)] pub framed: bool,
     #[serde(default)] pub artist_coefficient_override: Option<f64>,
     #[serde(default)] pub fixed_price_cents: Option<i64>,
+    #[serde(default)] pub work_hours: Option<f64>,
+    #[serde(default)] pub hourly_rate_override_cents: Option<i64>,
+    #[serde(default)] pub price_method: Option<String>,
 }
 #[derive(Debug, Serialize)]
 pub struct Sale {

@@ -1,3 +1,4 @@
+import type { PriceMethod } from './pricing';
 /** Personal email is separate from newsletter campaigns. Secrets are never returned by IPC. */
 export interface MailAccount {
   id: string; email: string; display_name: string;
@@ -102,10 +103,17 @@ export interface Artwork {
   artist_coefficient_override: number | null;
   /** Price set by hand (cents); wins over the calculation. */
   fixed_price_cents: number | null;
+  /** Hours of work spent on the artwork. */
+  work_hours: number | null;
+  /** Value of one hour (cents) for this artwork instead of the studio's one. */
+  hourly_rate_override_cents: number | null;
+  /** Price method chosen for this artwork instead of the studio's default. */
+  price_method: PriceMethod | null;
 }
 export type ArtworkInput = Pick<Artwork,
   'title' | 'year' | 'technique' | 'support' | 'width_cm' |
-  'height_cm' | 'depth_cm' | 'description' | 'location' | 'status' | 'signed' | 'final_varnish' | 'framed' | 'artist_coefficient_override' | 'fixed_price_cents'
+  'height_cm' | 'depth_cm' | 'description' | 'location' | 'status' | 'signed' | 'final_varnish' | 'framed' | 'artist_coefficient_override' | 'fixed_price_cents' |
+  'work_hours' | 'hourly_rate_override_cents' | 'price_method'
 > & { id?: string; code?: string | null };
 /** For a new artwork the archive code is assigned by the application. */
 export type NewArtworkRecord = ArtworkInput;
@@ -261,6 +269,12 @@ export interface StudioSettings {
   artist_alias: string | null;
   /** Show a system notification when new mail arrives. */
   mail_notifications: boolean;
+  /** Value of one hour of work in cents (0: not set). */
+  hourly_rate_cents: number;
+  /** Method that pre-calculates artwork prices. */
+  price_method: PriceMethod;
+  /** Show working time in the interface; hiding it changes no data and no price. */
+  labor_time_enabled: boolean;
 }
 export interface Expense {
   id:string; expense_date:string; category:string; description:string;

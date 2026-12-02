@@ -6,7 +6,7 @@ const get = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8')
 
 const TABS = {
   profile: ['Artista e certificati', 'Lingua dell’app', 'Guida di primo avvio'],
-  pricing: ['Prezzi delle opere', 'Ripartizione vendite', 'Tasse e tesoreria'],
+  pricing: ['Prezzi delle opere', 'Tempo di lavoro', 'Ripartizione vendite', 'Tasse e tesoreria'],
   archive: ['Cartella dei dati', 'Codice archivio', 'Diagnostica fotografie'],
   backup: ['Backup automatico', 'Backup del tuo archivio', 'Ripristina o trasferisci un archivio'],
   export: ['Esportazioni'],
