@@ -1067,11 +1067,13 @@
         </div>
       </ng-container>
       <ng-container *ngIf="planEditing">
-        <rp-payment-plan [draft]="planDraft" [amountCents]="sale.amount_cents" [language]="language" [installmentsOnly]="true"></rp-payment-plan>
-        <div class="backup-actions">
-          <button type="button" class="primary small action-glyph action-glyph--confirm" (click)="savePlan(sale)" [disabled]="busy">{{ tr('Salva piano') }}</button>
-          <button type="button" class="secondary small" (click)="planEditing = false">{{ tr('Annulla') }}</button>
-        </div>
+        <fieldset [disabled]="busy || loading || !initialized || !!archiveRecoveryError" style="border:0;padding:0;margin:0;min-width:0">
+          <rp-payment-plan #existingPlanEditor [draft]="planDraft" [amountCents]="sale.amount_cents" [language]="language" [installmentsOnly]="true"></rp-payment-plan>
+          <div class="backup-actions">
+            <button type="button" class="primary small action-glyph action-glyph--confirm" (click)="savePlan(sale)" [disabled]="busy || loading || !initialized || !!archiveRecoveryError || existingPlanEditor.generating">{{ tr('Salva piano') }}</button>
+            <button type="button" class="secondary small" (click)="planEditing = false" [disabled]="busy || loading">{{ tr('Annulla') }}</button>
+          </div>
+        </fieldset>
       </ng-container>
     </div>
     <div class="table-scroll" *ngIf="saleReceipts(sale.id).length">

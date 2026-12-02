@@ -231,6 +231,7 @@ export class AppComponent implements OnInit {
   newSalePayment: PaymentDraft = emptyPayment(today());
   planDraft: PaymentDraft = emptyPayment(today());
   planEditing = false;
+  private planEditAnchor: { saleId: string; context: number; version: number; snapshot: string } | null = null;
   schedule: BackupScheduleStatus | null = null;
   scheduleDraft = { enabled: false, frequency: 'DAILY' as BackupScheduleStatus['frequency'], time_of_day: '20:00',
     weekday: 0, day_of_month: 1, destination: null as string | null, keep_last: 0 };
@@ -3096,16 +3097,103 @@ export class AppComponent implements OnInit {
   installmentStatusLabel(status: Installment['status']): string {
     return this.tr({ PAID: 'Pagata', PARTIAL: 'Parzialmente pagata', OVERDUE: 'Scaduta', DUE: 'Da incassare' }[status]);
   }
+  private planEditSnapshot(): string {
+    return JSON.stringify([this.sales, this.receipts, this.installments, this.balancesBySale]);
+  }
   startPlanEdit(sale: Sale): void {
+    if (this.busy || this.loading || !this.initialized || this.archiveRecoveryError ||
+        this.section !== 'sales' || this.selectedReceiptSale !== sale ||
+        this.sales.filter(item => item.id === sale.id).length !== 1 ||
+        !this.sales.some(item => item.id === sale.id && JSON.stringify(item) === JSON.stringify(sale))) return;
     const existing = this.installmentsBySale[sale.id] ?? [];
     this.planDraft = { ...emptyPayment(today()), mode: 'INSTALLMENTS', count: Math.max(2, existing.length || 3),
       installments: existing.map(i => ({ due_date: i.due_date, amount_eur: i.amount_cents / 100, notes: i.notes })) };
+    this.planEditAnchor = { saleId: sale.id, context: this.csvExportContext,
+      version: this.receiptAttachmentLoadVersion, snapshot: this.planEditSnapshot() };
     this.planEditing = true;
   }
   async savePlan(sale: Sale): Promise<void> {
-    const plan = installmentRows(this.planDraft.installments, sale.amount_cents);
+    if (this.busy || this.loading || !this.initialized || this.archiveRecoveryError ||
+        this.section !== 'sales' || this.selectedReceiptSale !== sale || !this.planEditing) return;
+    const anchor = this.planEditAnchor;
+    const stale = this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+    if (!anchor || anchor.saleId !== sale.id || anchor.context !== this.csvExportContext ||
+        anchor.version !== this.receiptAttachmentLoadVersion || anchor.snapshot !== this.planEditSnapshot()) {
+      this.errorMessage = stale;
+      return;
+    }
+    const sales = this.sales, receipts = this.receipts, installments = this.installments;
+    const balances = this.balancesBySale, balance = balances[sale.id];
+    const draft = this.planDraft;
+    const unique = (items: readonly { id: string }[]) =>
+      items.every(item => !!item.id) && new Set(items.map(item => item.id)).size === items.length;
+    const existing = installments.filter(item => item.sale_id === sale.id);
+    if (!sale.id || !unique(sales) || !unique(receipts) || !unique(installments) ||
+        sales.filter(item => item.id === sale.id && JSON.stringify(item) === JSON.stringify(sale)).length !== 1 ||
+        !Number.isSafeInteger(sale.amount_cents) || sale.amount_cents <= 0 ||
+        !balance || balance.sale_id !== sale.id || balance.sale_cents !== sale.amount_cents ||
+        !Number.isSafeInteger(balance.received_cents) || balance.received_cents < 0 ||
+        !Number.isSafeInteger(balance.outstanding_cents) || balance.outstanding_cents < 0 ||
+        balance.received_cents + balance.outstanding_cents !== sale.amount_cents ||
+        JSON.stringify(existing) !== JSON.stringify(this.installmentsBySale[sale.id] ?? [])) {
+      this.errorMessage = stale;
+      return;
+    }
+    const plan = installmentRows(draft.installments, sale.amount_cents);
     if (!plan.ok) { this.errorMessage = this.tr(plan.error); return; }
-    if (await this.run(() => api.saveSaleInstallments(sale.id, plan.items), this.tr('Piano rateale salvato'))) this.planEditing = false;
+    if (draft.installments.some(item => item.notes != null && [...item.notes].length > 500)) {
+      this.errorMessage = this.tr('La nota della rata non può superare 500 caratteri');
+      return;
+    }
+    // Rust replaces all IDs and orders by date, preserving input order for equal dates.
+    const expected = [...plan.items].sort((a, b) => a.due_date < b.due_date ? -1 : a.due_date > b.due_date ? 1 : 0);
+    const oldIds = new Set(installments.map(item => item.id));
+    const rows = (items: readonly unknown[]) => JSON.stringify(items.map(item => JSON.stringify(item)).sort());
+    const planRows = (items: readonly Installment[]) => rows(items.map(item =>
+      [item.id, item.sale_id, item.position, item.due_date, item.amount_cents, item.notes]));
+    const otherPlans = planRows(installments.filter(item => item.sale_id !== sale.id));
+    const allSales = rows(sales), allReceipts = rows(receipts), allBalances = rows(Object.values(balances));
+    const uncertain = this.tr('Esito del salvataggio piano rateale non verificabile. Riavvia Repertica Studio e controlla rate e incassi prima di riprovare.');
+    this.busy = true;
+    this.errorMessage = ''; this.notice = '';
+    try {
+      let writeError = '';
+      try { await api.saveSaleInstallments(sale.id, plan.items); }
+      catch (error) { writeError = this.error(error) || uncertain; }
+      // A lost response can follow a committed replacement. Never resend automatically.
+      try { await this.refresh(); }
+      catch (error) { this.errorMessage = this.error(error) || uncertain; }
+      const persisted = this.installments.filter(item => item.sale_id === sale.id);
+      const verified = this.sales !== sales && this.receipts !== receipts && this.installments !== installments &&
+        this.balancesBySale !== balances && unique(this.installments) &&
+        rows(this.sales) === allSales && rows(this.receipts) === allReceipts &&
+        rows(Object.values(this.balancesBySale)) === allBalances &&
+        planRows(this.installments.filter(item => item.sale_id !== sale.id)) === otherPlans &&
+        persisted.length === expected.length &&
+        planRows(this.installmentsBySale[sale.id] ?? []) === planRows(persisted) &&
+        persisted.every((item, index) => !oldIds.has(item.id) && item.position === index + 1 &&
+          item.due_date === expected[index].due_date && item.amount_cents === expected[index].amount_cents &&
+          item.notes === expected[index].notes);
+      if (writeError || this.errorMessage || !verified) {
+        this.initialized = false;
+        this.archiveRecoveryError = [uncertain, writeError, this.errorMessage].filter(Boolean).join(' — ');
+        this.errorMessage = this.archiveRecoveryError;
+        return;
+      }
+      this.notice = this.tr('Piano rateale salvato');
+      if (this.planDraft === draft && this.planEditAnchor === anchor) {
+        this.planEditing = false;
+        this.planEditAnchor = null;
+      }
+    } catch (error) {
+      this.initialized = false;
+      this.notice = '';
+      this.archiveRecoveryError = [uncertain, this.errorMessage, this.error(error)].filter(Boolean).join(' — ');
+      this.errorMessage = this.archiveRecoveryError;
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   async removePlan(sale: Sale): Promise<void> {
     const plan = this.installmentsBySale[sale.id];
@@ -3195,6 +3283,7 @@ export class AppComponent implements OnInit {
     return this.receipts.filter(receipt=>receipt.sale_id===saleId);
   }
   openSaleReceipts(sale: Sale): void {
+    this.planEditAnchor = null;
     this.planEditing = false;
     this.selectedReceiptSale=sale;
     this.receiptAttachments = {};

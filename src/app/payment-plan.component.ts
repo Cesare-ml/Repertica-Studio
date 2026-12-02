@@ -51,7 +51,7 @@ import { installmentsTotalCents, MAX_INSTALLMENTS, MIN_INSTALLMENTS, toCents, ty
           <label><span>{{ tr('Prima scadenza') }}</span><input type="date" [(ngModel)]="draft.first_due"></label>
         </div>
         <div class="pp-actions">
-          <button type="button" class="secondary small" (click)="generate()" [disabled]="!amountCents || amountCents <= 0">{{ tr('Genera rate') }}</button>
+          <button type="button" class="secondary small" (click)="generate()" [disabled]="generating || !amountCents || amountCents <= 0">{{ tr('Genera rate') }}</button>
           <button type="button" class="secondary small" (click)="addRow()" [disabled]="draft.installments.length >= max">{{ tr('Aggiungi rata') }}</button>
         </div>
         <div class="pp-rows" *ngIf="draft.installments.length">
@@ -85,6 +85,7 @@ export class PaymentPlanComponent {
   @Input() language: AppLanguage = 'it';
   /** Only the installment plan is edited (used on an existing sale). */
   @Input() installmentsOnly = false;
+  generating = false;
   readonly min = MIN_INSTALLMENTS;
   readonly max = MAX_INSTALLMENTS;
 
@@ -105,14 +106,22 @@ export class PaymentPlanComponent {
 
   async generate(): Promise<void> {
     const cents = this.amountCents;
-    if (!cents || cents <= 0) return;
-    const count = Math.trunc(Number(this.draft.count));
-    if (!Number.isFinite(count) || count < MIN_INSTALLMENTS || count > MAX_INSTALLMENTS || !this.draft.first_due) return;
+    if (this.generating || !cents || cents <= 0) return;
+    const draft = this.draft;
+    const count = Math.trunc(Number(draft.count));
+    if (!Number.isFinite(count) || count < MIN_INSTALLMENTS || count > MAX_INSTALLMENTS || !draft.first_due) return;
+    const snapshot = JSON.stringify(draft);
+    this.generating = true;
     try {
-      const plan = await api.generateInstallmentPlan(cents, count, this.draft.first_due);
-      this.draft.installments = plan.map(line => ({ due_date: line.due_date, amount_eur: line.amount_cents / 100, notes: null }));
+      const plan = await api.generateInstallmentPlan(cents, count, draft.first_due);
+      if (this.draft === draft && this.amountCents === cents && JSON.stringify(draft) === snapshot) {
+        draft.installments = plan.map(line => ({ due_date: line.due_date, amount_eur: line.amount_cents / 100, notes: null }));
+      }
     } catch { /* the totals line and the save validation explain what is missing */ }
-    this.change.detectChanges();
+    finally {
+      this.generating = false;
+      this.change.detectChanges();
+    }
   }
 
   addRow(): void {
