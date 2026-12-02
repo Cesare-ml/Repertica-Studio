@@ -793,8 +793,8 @@ export class AppComponent implements OnInit {
   }
   async chooseBatchFolder(): Promise<void> {
     if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown || this.batchSession.busy || this.batchSession.state) return;
-    const previous = this.metadataImport, previousSource = this.metadataSource;
-    const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'export' &&
+    const previous = this.metadataImport, previousSource = this.metadataSource, context = this.csvExportContext;
+    const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'export' && this.csvExportContext === context &&
       !this.batchState && !this.metadataImportUnknown && this.metadataImport === previous && this.metadataSource === previousSource;
     await this.batchAction(async () => {
       this.change.detectChanges();
@@ -818,11 +818,12 @@ export class AppComponent implements OnInit {
   async reviewNextBatch(): Promise<void> {
     const state = this.batchState;
     if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.metadataImportUnknown || !state || state.phase !== 'review' || this.batchPreview) return;
+    const context = this.csvExportContext;
     const manifest = state.manifest, index = state.next, imported = state.imported, total = state.packages.length;
     const entry = state.packages[index];
     if (!entry) return;
     const digest = entry.sha256, count = entry.artworks;
-    const matchesView = () => this.initialized && this.section === 'settings' && this.settingsTab === 'export' &&
+    const matchesView = () => this.initialized && this.section === 'settings' && this.settingsTab === 'export' && this.csvExportContext === context &&
       !this.metadataImportUnknown && this.batchState === state && !this.batchPreview && state.phase === 'review' &&
       state.manifest === manifest && state.next === index && state.imported === imported &&
       state.packages.length === total && state.packages[index]?.sha256 === digest && state.packages[index]?.artworks === count;
@@ -844,12 +845,13 @@ export class AppComponent implements OnInit {
   async confirmReviewedBatch(): Promise<void> {
     const state = this.batchState, preview = this.batchPreview;
     if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.metadataImportUnknown || !state || state.phase !== 'confirm' || !preview) return;
+    const context = this.csvExportContext;
     const manifest = state.manifest, index = state.next, imported = state.imported, total = state.packages.length;
     const digest = preview.digest, count = preview.artworks.length;
     // The displayed consent must refer to the current native-session candidate.
     const matchesReview = () => {
       const active = this.batchSession.state, candidate = this.batchSession.preview;
-      return this.initialized && this.section === 'settings' && this.settingsTab === 'export' && !this.metadataImportUnknown &&
+      return this.initialized && this.section === 'settings' && this.settingsTab === 'export' && this.csvExportContext === context && !this.metadataImportUnknown &&
         !this.batchSession.busy && this.batchState === state && this.batchPreview === preview &&
         state.phase === 'confirm' && state.manifest === manifest && state.next === index && state.imported === imported &&
         state.packages.length === total && state.packages[index]?.sha256 === digest && state.packages[index]?.artworks === count &&
@@ -885,11 +887,12 @@ export class AppComponent implements OnInit {
   async resetBatchImport(): Promise<void> {
     const state = this.batchState;
     if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.metadataImportUnknown || !state) return;
+    const context = this.csvExportContext;
     const phase = state.phase, manifest = state.manifest, index = state.next, imported = state.imported, total = state.packages.length;
     if (!['complete','stopped','unknown'].includes(phase)) return;
     const matchesSession = () => {
       const active = this.batchSession.state;
-      return this.initialized && this.section === 'settings' && this.settingsTab === 'export' && !this.metadataImportUnknown &&
+      return this.initialized && this.section === 'settings' && this.settingsTab === 'export' && this.csvExportContext === context && !this.metadataImportUnknown &&
         !this.batchSession.busy && this.batchState === state && state.phase === phase && state.manifest === manifest &&
         state.next === index && state.imported === imported && state.packages.length === total &&
         active?.phase === phase && active.manifest === manifest && active.next === index &&
@@ -944,8 +947,8 @@ export class AppComponent implements OnInit {
     const file = input.files?.[0];
     input.value = '';
     if (!file || this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown) return;
-    const previous = this.metadataImport, previousSource = this.metadataSource;
-    const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'export' &&
+    const previous = this.metadataImport, previousSource = this.metadataSource, context = this.csvExportContext;
+    const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'export' && this.csvExportContext === context &&
       !this.batchState && !this.metadataImportUnknown && this.metadataImport === previous && this.metadataSource === previousSource;
     this.busy = true;
     try {
@@ -968,13 +971,13 @@ export class AppComponent implements OnInit {
   async confirmMetadataImport(): Promise<void> {
     if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown || !this.metadataImport || this.metadataSource === null) return;
     const source = this.metadataSource, preview = this.metadataImport;
-    const digest = preview.digest, expectedCount = preview.artworks.length;
+    const digest = preview.digest, expectedCount = preview.artworks.length, context = this.csvExportContext;
     // Keep consent, the single native commit and its readback exclusive.
     this.busy = true;
     try {
       this.change.detectChanges();
       if (!(await confirmed(this.tr('Importare tutti i record in anteprima? Nessun record esistente sarà sostituito.')))) return;
-      if (!this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown || this.metadataSource !== source || this.metadataImport !== preview || preview.digest !== digest || preview.artworks.length !== expectedCount) return;
+      if (!this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.csvExportContext !== context || this.batchState || this.metadataImportUnknown || this.metadataSource !== source || this.metadataImport !== preview || preview.digest !== digest || preview.artworks.length !== expectedCount) return;
       this.clearMetadataImport();
       // A rejected IPC or inconsistent acknowledgement can hide a committed write.
       try {
@@ -995,14 +998,14 @@ export class AppComponent implements OnInit {
 
   async acknowledgeMetadataImport(): Promise<void> {
     if (this.busy || !this.initialized || !this.metadataImportUnknown) return;
-    const section = this.section;
+    const section = this.section, context = this.csvExportContext;
     // Keep this acknowledgement exclusive until the native dialog settles.
     // Two pending dialogs could otherwise acknowledge two different uncertain imports.
     this.busy = true;
     try {
       this.change.detectChanges();
       if (!(await confirmed(this.tr('Ho controllato manualmente l’archivio e non ripeterò alla cieca il pacchetto incerto.')))) return;
-      if (!this.initialized || !this.metadataImportUnknown || this.section !== section) return;
+      if (!this.initialized || !this.metadataImportUnknown || this.section !== section || this.csvExportContext !== context) return;
       this.metadataImportUnknown = false;
     } finally { this.busy = false; this.change.detectChanges(); }
   }
