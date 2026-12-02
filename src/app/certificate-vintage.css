@@ -1,0 +1,149 @@
+/* Vintage certificates. Paper, frames and seals are vector drawings (certificate-ornaments.ts);
+   here are the typography and the arrangement. Gabriola and Palatino come with Windows. */
+
+.cs-ornament,.cs-ornament svg,.cs-seal-art,.cs-seal-art svg{display:block;width:100%;height:100%}
+.cs-ornament{position:absolute;inset:0}
+.cs-seal-art{display:none}
+
+/* ───── what the four share: a centred, symmetrical document ───── */
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-sheet{font-family:'Palatino Linotype',Palatino,'Book Antiqua',Georgia,serif}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-head{flex-direction:column;align-items:center;gap:0;border:0;padding:0 6mm;text-align:center}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-title{order:-1;padding:0;text-align:center;text-transform:none}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-number{text-align:center;font:10px/1.4 'Palatino Linotype',Georgia,serif;letter-spacing:3.5px;margin:2mm 0 4.5mm}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-image{border:0;background:none;margin:0 4mm}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-pic{inset:6mm}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-info{grid-template-columns:minmax(0,1fr);gap:1.5mm;margin-top:3.5mm;text-align:center}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-identity{letter-spacing:2.4px;font:10px/1.6 'Palatino Linotype',Georgia,serif}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-meta{display:flex;flex-wrap:wrap;justify-content:center;column-gap:8mm;row-gap:1mm;font:11px/1.4 'Palatino Linotype',Georgia,serif}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-pair{min-width:0;max-width:100%}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-pair b{font-variant:small-caps;text-transform:lowercase;font-size:11.5px;letter-spacing:1.6px;font-weight:700}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-decl{margin-top:3.5mm;padding:0 4mm;text-align:center;font:italic 11px/1.5 'Palatino Linotype',Georgia,serif}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-decl p{margin-bottom:1.8mm}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-notes{padding:0 4mm;text-align:center;font:italic 10px/1.45 'Palatino Linotype',Georgia,serif}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-foot{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:end;gap:5mm;margin-top:2mm;text-align:center;font:10px/1.45 'Palatino Linotype',Georgia,serif}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-sign{margin-top:10mm;padding-top:1.2mm;font-style:italic}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-seal{display:grid;place-items:center;position:relative;width:24mm;height:24mm}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-seal-art{display:block;position:absolute;inset:0}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-seal-initials{position:relative;font:italic 17px/1 'Palatino Linotype',Georgia,serif;letter-spacing:.5px}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-verify{border:0;padding:0}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-verify b{font-variant:small-caps;letter-spacing:1.5px;font-size:11px}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty) .cs-hash{margin-top:1.2mm;font:6.2px/1.4 Consolas,'Courier New',monospace}
+
+/* ───── Pergamena ───── */
+.cs-page.cs-t-pergamena{background:#f3e2b9;color:#3d2a14}
+.cs-page.cs-t-pergamena .cs-sheet{padding:20mm 27mm 19mm}
+.cs-page.cs-t-pergamena .cs-title{font:45px/1.16 Gabriola,'Palatino Linotype',Georgia,serif;color:#512f10}
+/* One title line has room for the long swashes of Gabriola; two lines (bilingual) stay plain. */
+.cs-page.cs-t-pergamena .cs-title span:only-child{font-feature-settings:'ss06';margin-bottom:3mm}
+.cs-page.cs-t-pergamena .cs-brand{font:15px/1.5 'Palatino Linotype',Georgia,serif;font-variant:small-caps;letter-spacing:4.5px;color:#4a3318}
+.cs-page.cs-t-pergamena .cs-number{color:#7b5a2d}
+.cs-page.cs-t-pergamena .cs-pic img{box-shadow:0 0 0 2.4mm #fcf6e4,0 0 0 2.7mm #8d6b3c,0 0 0 3.6mm rgba(252,246,228,.7),0 0 0 3.8mm #8d6b3c}
+.cs-page.cs-t-pergamena .cs-name{font:33px/1.15 Gabriola,'Palatino Linotype',Georgia,serif;color:#3a2108}
+.cs-page.cs-t-pergamena .cs-identity{color:#7b5a2d}
+.cs-page.cs-t-pergamena .cs-pair b{color:#85602c}
+.cs-page.cs-t-pergamena .cs-sign{border-top:.25mm solid #6d4a22}
+.cs-page.cs-t-pergamena .cs-seal-initials{color:#f5c6b4;transform:translateY(-1.4mm)}
+.cs-page.cs-t-pergamena .cs-hash{color:#6f522b}
+
+/* ───── Filigrana ───── */
+.cs-page.cs-t-filigrana{background:#f6f1e0;color:#1d2f28}
+.cs-page.cs-t-filigrana .cs-sheet{padding:21.5mm 24mm 21mm}
+.cs-page.cs-t-filigrana .cs-title{font:20px/1.5 'Palatino Linotype',Georgia,serif;text-transform:uppercase;letter-spacing:4.5px;color:#1f4a3d}
+.cs-page.cs-t-filigrana .cs-brand{font:31px/1.3 Gabriola,'Palatino Linotype',Georgia,serif;color:#7d5c1e}
+.cs-page.cs-t-filigrana .cs-number{color:#a32e20;font-weight:700;font-size:11px}
+.cs-page.cs-t-filigrana .cs-image{margin:1.6mm 3mm 0;border:.45mm solid #1f4a3d;outline:.18mm solid #93702c;outline-offset:1.1mm;background:rgba(252,250,240,.72)}
+.cs-page.cs-t-filigrana .cs-pic img{box-shadow:0 0 0 .3mm #1f4a3d,0 0 0 1.5mm #fbf8ec,0 0 0 1.7mm #93702c}
+.cs-page.cs-t-filigrana .cs-info{margin-top:5mm}
+.cs-page.cs-t-filigrana .cs-name{font:23px/1.25 'Palatino Linotype',Georgia,serif;font-variant:small-caps;letter-spacing:1.2px;color:#163a2f}
+.cs-page.cs-t-filigrana .cs-identity{color:#6d5a2e}
+.cs-page.cs-t-filigrana .cs-pair b{color:#7d5c1e}
+.cs-page.cs-t-filigrana .cs-sign{border-top:.25mm solid #1f4a3d}
+.cs-page.cs-t-filigrana .cs-seal-initials{color:#1f4a3d}
+.cs-page.cs-t-filigrana .cs-hash{color:#566a60}
+
+/* ───── Velluto reale ───── */
+.cs-page.cs-t-velluto{background:#4d1022;color:#f4e8cd}
+.cs-page.cs-t-velluto .cs-sheet{padding:24mm 27mm 23.5mm}
+.cs-page.cs-t-velluto .cs-title{font:18px/1.6 'Palatino Linotype',Georgia,serif;text-transform:uppercase;letter-spacing:5px;color:#ecd08a}
+.cs-page.cs-t-velluto .cs-brand{font:36px/1.28 Gabriola,'Palatino Linotype',Georgia,serif;color:#fff6df}
+.cs-page.cs-t-velluto .cs-number{color:#d7b873}
+.cs-page.cs-t-velluto .cs-pic{inset:7mm}
+.cs-page.cs-t-velluto .cs-pic img{box-shadow:0 0 0 .7mm #6e4e15,0 0 0 1.5mm #f6e09b,0 0 0 2.7mm #b4872f,0 0 0 3.2mm #fff0b8,0 0 0 4.2mm #8f6a22,0 0 0 4.5mm #2b0713,0 0 0 5mm #d9b860}
+.cs-page.cs-t-velluto .cs-placeholder{color:#d9c49a}
+.cs-page.cs-t-velluto .cs-name{font:33px/1.15 Gabriola,'Palatino Linotype',Georgia,serif;color:#fff4d8}
+.cs-page.cs-t-velluto .cs-identity{color:#d9bd7e}
+.cs-page.cs-t-velluto .cs-pair b{color:#ecd08a}
+.cs-page.cs-t-velluto .cs-decl{color:#f0e3c6}
+.cs-page.cs-t-velluto .cs-notes{color:#dfcfae}
+.cs-page.cs-t-velluto .cs-sign{border-top:.25mm solid #d9b860}
+.cs-page.cs-t-velluto .cs-seal-initials{color:#f8e2a0}
+.cs-page.cs-t-velluto .cs-verify b{color:#ecd08a}
+.cs-page.cs-t-velluto .cs-hash{color:#cdb68a}
+
+/* ───── Liberty ───── */
+.cs-page.cs-t-liberty{background:#f3ebd4;color:#35391f}
+.cs-page.cs-t-liberty .cs-sheet{padding:17mm 27mm 20mm}
+.cs-page.cs-t-liberty .cs-title{font:37px/1.18 Gabriola,'Palatino Linotype',Georgia,serif;color:#48592f}
+.cs-page.cs-t-liberty .cs-brand{font:13px/1.6 'Palatino Linotype',Georgia,serif;text-transform:uppercase;letter-spacing:5px;color:#8f6320}
+.cs-page.cs-t-liberty .cs-number{color:#6f7550}
+.cs-page.cs-t-liberty .cs-image{margin:1.8mm 1.6mm 0;border:.55mm solid #576a3e;border-radius:46% 46% 2mm 2mm/17% 17% 2mm 2mm;outline:.22mm solid #b8822d;outline-offset:1.3mm;background:rgba(255,252,240,.62)}
+.cs-page.cs-t-liberty .cs-pic{inset:14mm 9mm 5mm}
+.cs-page.cs-t-liberty .cs-pic img{box-shadow:0 0 0 1.4mm #fbf7e9,0 0 0 1.7mm #b8822d}
+.cs-page.cs-t-liberty .cs-info{margin-top:4.5mm}
+.cs-page.cs-t-liberty .cs-name{font:32px/1.15 Gabriola,'Palatino Linotype',Georgia,serif;color:#33441d}
+.cs-page.cs-t-liberty .cs-identity{color:#7c6532}
+.cs-page.cs-t-liberty .cs-pair b{color:#8f6320}
+.cs-page.cs-t-liberty .cs-sign{border-top:.28mm solid #576a3e}
+.cs-page.cs-t-liberty .cs-seal-initials{color:#48592f}
+.cs-page.cs-t-liberty .cs-hash{color:#6a6c4c}
+
+/* ───── horizontal sheets ───── */
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty).cs-landscape .cs-number{margin:1mm 0 3mm}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty).cs-landscape .cs-info{margin-top:auto;gap:1.2mm}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty).cs-landscape .cs-meta{font-size:12px}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty).cs-landscape .cs-decl{font-size:12.2px}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty).cs-landscape .cs-notes{font-size:10.8px}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty).cs-landscape .cs-decl{margin-top:3mm;padding:0 1mm}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty).cs-landscape .cs-notes{padding:0 1mm}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty).cs-landscape .cs-foot{margin-top:auto;gap:3mm}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty).cs-landscape .cs-seal{width:20mm;height:20mm}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty).cs-landscape .cs-seal-initials{font-size:14px}
+.cs-page.cs-t-pergamena.cs-landscape .cs-sheet{padding:17.5mm 24mm 16mm}
+.cs-page.cs-t-pergamena.cs-landscape .cs-title{font-size:33px;line-height:1.08}
+.cs-page.cs-t-pergamena.cs-landscape .cs-brand{font-size:13px;line-height:1.35}
+.cs-page.cs-t-pergamena.cs-landscape .cs-name{font-size:28px}
+.cs-page.cs-t-filigrana.cs-landscape .cs-sheet{padding:20mm 23mm}
+.cs-page.cs-t-filigrana.cs-landscape .cs-title{font-size:16px;line-height:1.4}
+.cs-page.cs-t-filigrana.cs-landscape .cs-brand{font-size:24px;line-height:1.2}
+.cs-page.cs-t-filigrana.cs-landscape .cs-image{margin:1.3mm 0 1.3mm 1.3mm}
+.cs-page.cs-t-filigrana.cs-landscape .cs-name{font-size:19px}
+.cs-page.cs-t-velluto.cs-landscape .cs-sheet{padding:22mm 26mm 21mm}
+.cs-page.cs-t-velluto.cs-landscape .cs-title{font-size:15px;line-height:1.45}
+.cs-page.cs-t-velluto.cs-landscape .cs-brand{font-size:28px;line-height:1.18}
+.cs-page.cs-t-velluto.cs-landscape .cs-name{font-size:28px}
+.cs-page.cs-t-liberty.cs-landscape .cs-sheet{padding:12mm 27mm 19mm}
+.cs-page.cs-t-liberty.cs-landscape .cs-title{font-size:29px;line-height:1.1}
+.cs-page.cs-t-liberty.cs-landscape .cs-brand{font-size:11.5px;line-height:1.4}
+.cs-page.cs-t-liberty.cs-landscape .cs-image{margin:1.8mm 0 1.8mm 1.8mm}
+.cs-page.cs-t-liberty.cs-landscape .cs-pic{inset:12mm 9mm 4mm}
+.cs-page.cs-t-liberty.cs-landscape .cs-name{font-size:27px}
+
+/* ───── square sheets ───── */
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty).cs-square .cs-number{margin:1mm 0 3mm}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty).cs-square .cs-info{margin-top:2.5mm;gap:.5mm}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty).cs-square .cs-decl{margin-top:2.5mm}
+.cs-page:is(.cs-t-pergamena,.cs-t-filigrana,.cs-t-velluto,.cs-t-liberty).cs-square .cs-seal{width:21mm;height:21mm}
+.cs-page.cs-t-pergamena.cs-square .cs-sheet{padding:19mm 28mm 18.5mm}
+.cs-page.cs-t-pergamena.cs-square .cs-title{font-size:34px;line-height:1.08}
+.cs-page.cs-t-pergamena.cs-square .cs-name{font-size:27px}
+.cs-page.cs-t-filigrana.cs-square .cs-sheet{padding:20mm 23mm}
+.cs-page.cs-t-filigrana.cs-square .cs-title{font-size:16px;line-height:1.4}
+.cs-page.cs-t-filigrana.cs-square .cs-brand{font-size:24px;line-height:1.2}
+.cs-page.cs-t-filigrana.cs-square .cs-name{font-size:19px}
+.cs-page.cs-t-velluto.cs-square .cs-sheet{padding:22mm 27mm 22mm}
+.cs-page.cs-t-velluto.cs-square .cs-title{font-size:15px;line-height:1.4}
+.cs-page.cs-t-velluto.cs-square .cs-brand{font-size:27px;line-height:1.18}
+.cs-page.cs-t-velluto.cs-square .cs-name{font-size:27px}
+.cs-page.cs-t-liberty.cs-square .cs-sheet{padding:12mm 27mm 19mm}
+.cs-page.cs-t-liberty.cs-square .cs-title{font-size:29px;line-height:1.1}
+.cs-page.cs-t-liberty.cs-square .cs-name{font-size:27px}
