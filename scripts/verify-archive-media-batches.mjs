@@ -189,6 +189,22 @@ function verifyPackageRelations(pkg, seenCollectorKeys) {
   for (const key of keys) seenCollectorKeys.add(key);
 }
 
+// Called only after package metadata, media and commercial relationships have
+// passed validation. Retain counts, not prices, photos or collector identities.
+function sourceArtworkChecklist(pkg) {
+  const rows = new Map(pkg.artworks.map(({code,status}) =>
+    [code,{code,status,covers:0,gallery:0,sales:0,receipts:0,installments:0}]));
+  for (const photo of pkg.covers) rows.get(photo.artwork_code).covers++;
+  for (const photo of pkg.gallery) rows.get(photo.artwork_code).gallery++;
+  for (const sale of pkg.sales) {
+    const row = rows.get(sale.artwork_code);
+    row.sales++;
+    row.receipts += sale.receipts.length;
+    row.installments += sale.installments.length;
+  }
+  return [...rows.values()];
+}
+
 async function inspectArchiveMediaBatches(directory, includeChecklist = false) {
   const selected=resolve(directory);
   if (!(await lstat(selected)).isDirectory()) throw Error('Unsafe export directory');
@@ -242,7 +258,7 @@ async function inspectArchiveMediaBatches(directory, includeChecklist = false) {
     verifyPackageRelations(pkg,collectorKeys);
     // Keep only source identifiers and counts, never titles, contacts, prices or media.
     if (includeChecklist) checklist.push({package_number:index+1, sha256:row.sha256,
-      artworks:pkg.artworks.map(({code,status})=>({code,status})),
+      artworks:sourceArtworkChecklist(pkg),
       collectors:row.collectors, sales:row.sales, photographs:row.photographs});
   }
   await checkEntries();

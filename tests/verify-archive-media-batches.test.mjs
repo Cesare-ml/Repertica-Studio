@@ -468,8 +468,8 @@ test('recovery checklist is source-only, ordered, pinned and excludes private fi
   const before=await Promise.all(names.map(name=>readFile(join(root,name))));
   const checklist=await recoveryChecklist(root);
   assert.deepEqual(checklist,{source_only:true,manifest_digest:await manifestDigest(root),packages:[
-    {package_number:1,sha256:manifest.packages[0].sha256,artworks:[{code:'ART-42',status:'sold'}],collectors:1,sales:1,photographs:0},
-    {package_number:2,sha256:manifest.packages[1].sha256,artworks:[{code:'ART-43',status:'available'},{code:'ART-44',status:'reserved'}],collectors:0,sales:0,photographs:0}
+    {package_number:1,sha256:manifest.packages[0].sha256,artworks:[{code:'ART-42',status:'sold',covers:0,gallery:0,sales:1,receipts:1,installments:0}],collectors:1,sales:1,photographs:0},
+    {package_number:2,sha256:manifest.packages[1].sha256,artworks:[{code:'ART-43',status:'available',covers:0,gallery:0,sales:0,receipts:0,installments:0},{code:'ART-44',status:'reserved',covers:0,gallery:0,sales:0,receipts:0,installments:0}],collectors:0,sales:0,photographs:0}
   ]});
   assert.doesNotMatch(JSON.stringify(checklist),/Private|private@example|buyer-42|amount_cents|data_base64|confirmed_absent/);
   assert.deepEqual((await readdir(root)).sort(),names);
@@ -503,4 +503,36 @@ test('recovery checklist CLI emits one JSON report or fails without stdout',asyn
   const bad=run('--recovery-checklist',root);
   assert.equal(bad.status,1);
   assert.equal(bad.stdout,'');
+});
+
+test('recovery checklist counts each artwork’s expected media and commercial rows independently',async t=>{
+  const a=soldPackage('ART-1','buyer-1','Synthetic One');
+  const b=soldPackage('ART-2','buyer-2','Synthetic Two');
+  b.sales[0].receipts=[];
+  b.sales[0].installments=[
+    {position:1,amount_cents:5000,due_date:'2025-04-01'},
+    {position:2,amount_cents:5000,due_date:'2025-05-01'}
+  ];
+  a.sales[0].receipts.push({amount_cents:1000,method:'cash',received_at:'2025-03-06',reference:'Private ref'});
+  a.artworks.push(...b.artworks,{code:'ART-3',title:'Private Title',status:'available'});
+  a.collectors.push(...b.collectors);a.sales.push(...b.sales);
+  const bytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0yQAAAAASUVORK5CYII=','base64');
+  const photo=artwork_code=>({artwork_code,sha256:createHash('sha256').update(bytes).digest('hex'),data_base64:bytes.toString('base64')});
+  a.covers=[photo('ART-1'),photo('ART-3')];
+  a.gallery=[{...photo('ART-1'),position:1,caption:'Private caption'},{...photo('ART-1'),position:2},{...photo('ART-2'),position:1}];
+  const {root}=await fixture(t,[a,pkg('ART-4')]);
+  const files=(await readdir(root)).sort();
+  const before=await Promise.all(files.map(name=>readFile(join(root,name))));
+  const report=await recoveryChecklist(root);
+  assert.equal(report.source_only,true);
+  assert.deepEqual(report.packages[0].artworks,[
+    {code:'ART-1',status:'sold',covers:1,gallery:2,sales:1,receipts:2,installments:0},
+    {code:'ART-2',status:'sold',covers:0,gallery:1,sales:1,receipts:0,installments:2},
+    {code:'ART-3',status:'available',covers:1,gallery:0,sales:0,receipts:0,installments:0}
+  ]);
+  assert.equal(report.packages[0].photographs,5);
+  assert.deepEqual(report.packages[1].artworks,[{code:'ART-4',status:'available',covers:0,gallery:0,sales:0,receipts:0,installments:0}]);
+  assert.doesNotMatch(JSON.stringify(report),/Private|Synthetic|buyer-|amount_cents|data_base64|collector_key|confirmed_absent/);
+  assert.deepEqual((await readdir(root)).sort(),files);
+  assert.deepEqual(await Promise.all(files.map(name=>readFile(join(root,name)))),before);
 });
