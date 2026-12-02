@@ -2873,6 +2873,7 @@ export class AppComponent implements OnInit {
     this.saleDraft.taxes_eur=Math.round(amount*this.defaultTaxPercent)/100;
   }
   newSale(): void {
+    if (this.busy || this.loading || !this.initialized || this.archiveRecoveryError || this.saleDialog || this.section !== 'sales') return;
     this.saleDraft = {
       artwork_id: this.sellableArtworks[0]?.id ?? '',
       collector_id: this.collectors[0]?.id ?? '',
@@ -2882,23 +2883,118 @@ export class AppComponent implements OnInit {
     this.saleDialog = true;
   }
   async saveSale(): Promise<void> {
-    const amount = this.saleDraft.amount_eur;
-    if (amount === null || !Number.isFinite(amount) || amount <= 0 || Math.round(amount * 100) > 100_000_000_000) {
-      this.errorMessage = 'Inserisci un importo maggiore di zero'; return;
+    if (this.busy || this.loading || !this.initialized || this.archiveRecoveryError ||
+        this.section !== 'sales' || !this.saleDialog || this.selectedReceiptSale) return;
+    const draft = this.saleDraft;
+    const amount_cents = toCents(draft.amount_eur);
+    const tax_cents = toCents(draft.taxes_eur), shipping_cents = toCents(draft.shipping_eur);
+    const invalid = this.tr('Dati vendita non validi o non aggiornati');
+    const day = Date.parse(draft.sold_at);
+    if (!Number.isSafeInteger(amount_cents) || amount_cents <= 0 ||
+        !Number.isSafeInteger(tax_cents) || !Number.isSafeInteger(shipping_cents) ||
+        draft.taxes_eur < 0 || draft.shipping_eur < 0 || tax_cents + shipping_cents > amount_cents ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(draft.sold_at) || !Number.isFinite(day) ||
+        new Date(day).toISOString().slice(0, 10) !== draft.sold_at ||
+        (draft.notes !== null && [...draft.notes.trim()].length > 15000)) {
+      this.errorMessage = invalid; return;
     }
-    const tax_cents=Math.round(this.saleDraft.taxes_eur*100);
-    const shipping_cents=Math.round(this.saleDraft.shipping_eur*100);
-    if (![tax_cents,shipping_cents].every(v=>Number.isFinite(v)&&v>=0) || tax_cents+shipping_cents>Math.round(amount*100)) {
-      this.errorMessage=this.tr('Importo tasse (€)')+' / '+this.tr('Spese spedizione (€)');return;
+    const sales = this.sales, artworks = this.artworks, collectors = this.collectors;
+    const receipts = this.receipts, plans = this.installments, certificates = this.certificates;
+    const balances = this.balancesBySale;
+    const unique = (items: readonly { id: string }[]) =>
+      items.every(item => !!item.id) && new Set(items.map(item => item.id)).size === items.length;
+    const artwork = artworks.find(item => item.id === draft.artwork_id);
+    const collector = collectors.find(item => item.id === draft.collector_id);
+    if (!unique(sales) || !unique(artworks) || !unique(collectors) || !unique(receipts) ||
+        !unique(plans) || !unique(certificates) || !artwork || !collector || !artwork.updated_at ||
+        !['available', 'reserved'].includes(artwork.status) || sales.some(item => item.artwork_id === artwork.id) ||
+        !['UNPAID', 'PAID', 'PARTIAL', 'INSTALLMENTS'].includes(this.salePayment.mode)) {
+      this.errorMessage = invalid; return;
     }
-    const payment = paymentToInput(this.salePayment, Math.round(amount * 100));
+    const payment = paymentToInput(this.salePayment, amount_cents);
     if (!payment.ok) { this.errorMessage = this.tr(payment.error); return; }
     const input = {
-      artwork_id: this.saleDraft.artwork_id, collector_id: this.saleDraft.collector_id,
-      amount_cents: Math.round(amount * 100), tax_cents, shipping_cents,
-      sold_at: this.saleDraft.sold_at, notes: this.saleDraft.notes, payment: payment.input
+      artwork_id: artwork.id, collector_id: collector.id, amount_cents, tax_cents, shipping_cents,
+      sold_at: draft.sold_at, notes: draft.notes?.trim() || null, payment: payment.input
     };
-    if (await this.run(() => api.recordSale(input), 'Vendita registrata e stato dell’opera aggiornato')) this.saleDialog = false;
+    const received = input.payment?.received_cents ?? 0;
+    if ((received > 0 && (!['bank_transfer', 'cash', 'card', 'other'].includes(input.payment!.method) ||
+        [...(input.payment!.reference ?? '')].length > 200)) ||
+        input.payment?.installments.some(item => [...(item.notes ?? '')].length > 500)) {
+      this.errorMessage = invalid; return;
+    }
+    const rows = (items: readonly unknown[]) => JSON.stringify(items.map(item => JSON.stringify(item)).sort());
+    const planRows = (items: readonly Installment[]) => rows(items.map(item =>
+      [item.id, item.sale_id, item.position, item.due_date, item.amount_cents, item.notes]));
+    const allSales = rows(sales), allReceipts = rows(receipts), allPlans = planRows(plans);
+    const allCollectors = rows(collectors), allCertificates = rows(certificates);
+    const allBalances = rows(Object.values(balances));
+    const otherArtworks = rows(artworks.filter(item => item.id !== artwork.id));
+    const oldRevision = artwork.updated_at;
+    const expectedArtwork = JSON.stringify({ ...artwork, status: 'sold', updated_at: '' });
+    const expectedPlan = [...(input.payment?.installments ?? [])].sort((a, b) =>
+      a.due_date < b.due_date ? -1 : a.due_date > b.due_date ? 1 : 0);
+    const uncertain = this.tr('Esito della registrazione vendita non verificabile. Riavvia Repertica Studio e controlla la vendita e gli incassi prima di riprovare.');
+    let submitted = false;
+    this.busy = true; this.notice = ''; this.errorMessage = '';
+    try {
+      this.change.detectChanges();
+      submitted = true;
+      let writeError = '';
+      // record_sale returns void; identify the new record by the unique artwork and verify the full local readback.
+      try { await api.recordSale(input); }
+      catch (error) { writeError = this.error(error) || uncertain; }
+      try { await this.refresh(); }
+      catch (error) { this.errorMessage = this.error(error) || uncertain; }
+      const matching = this.sales.filter(item => item.artwork_id === input.artwork_id);
+      const sale = matching[0];
+      const updated = this.artworks.filter(item => item.id === input.artwork_id);
+      const actualReceipts = this.receipts.filter(item => item.sale_id === sale?.id);
+      const actualPlan = this.installments.filter(item => item.sale_id === sale?.id).sort((a, b) => a.position - b.position);
+      const balance = sale && this.balancesBySale[sale.id];
+      const verified = this.sales !== sales && this.artworks !== artworks && this.collectors !== collectors &&
+        this.receipts !== receipts && this.installments !== plans && this.certificates !== certificates &&
+        this.balancesBySale !== balances && unique(this.sales) && unique(this.artworks) &&
+        unique(this.receipts) && unique(this.installments) && matching.length === 1 && !!sale &&
+        !sales.some(item => item.id === sale.id) && !!sale.created_at && sale.collector_id === input.collector_id &&
+        sale.artwork_title === artwork.title && sale.collector_name === collector.name &&
+        sale.amount_cents === amount_cents && sale.currency === 'EUR' && sale.sold_at === input.sold_at &&
+        sale.notes === input.notes && rows(this.sales.filter(item => item.id !== sale.id)) === allSales &&
+        updated.length === 1 && updated[0].status === 'sold' && !!updated[0].updated_at &&
+        updated[0].updated_at !== oldRevision && JSON.stringify({ ...updated[0], updated_at: '' }) === expectedArtwork &&
+        rows(this.artworks.filter(item => item.id !== input.artwork_id)) === otherArtworks &&
+        rows(this.collectors) === allCollectors && rows(this.certificates) === allCertificates &&
+        rows(this.receipts.filter(item => item.sale_id !== sale.id)) === allReceipts &&
+        planRows(this.installments.filter(item => item.sale_id !== sale.id)) === allPlans &&
+        actualReceipts.length === (received > 0 ? 1 : 0) &&
+        (received === 0 || (actualReceipts[0].amount_cents === received && !!actualReceipts[0].created_at &&
+          actualReceipts[0].received_at === input.payment?.received_at && actualReceipts[0].method === input.payment?.method &&
+          actualReceipts[0].reference === input.payment?.reference && actualReceipts[0].notes === null)) &&
+        actualPlan.length === expectedPlan.length && actualPlan.every((item, index) =>
+          item.position === index + 1 && item.due_date === expectedPlan[index].due_date &&
+          item.amount_cents === expectedPlan[index].amount_cents && item.notes === expectedPlan[index].notes) &&
+        !!balance && balance.sale_id === sale.id && balance.sale_cents === amount_cents &&
+        balance.received_cents === received && balance.outstanding_cents === amount_cents - received &&
+        rows(Object.values(this.balancesBySale).filter(item => item.sale_id !== sale.id)) === allBalances;
+      if (writeError || this.errorMessage || !verified) {
+        this.initialized = false;
+        this.archiveRecoveryError = [uncertain, writeError, this.errorMessage].filter(Boolean).join(' — ');
+        this.errorMessage = this.archiveRecoveryError;
+        return;
+      }
+      this.notice = this.tr('Vendita registrata e stato dell’opera aggiornato');
+      if (this.saleDraft === draft) this.saleDialog = false;
+    } catch (error) {
+      this.notice = '';
+      if (submitted) {
+        this.initialized = false;
+        this.archiveRecoveryError = [uncertain, this.errorMessage, this.error(error)].filter(Boolean).join(' — ');
+        this.errorMessage = this.archiveRecoveryError;
+      } else this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   async deleteSale(sale: Sale): Promise<void> {
     if (this.busy || this.loading || !this.initialized || this.archiveRecoveryError ||
