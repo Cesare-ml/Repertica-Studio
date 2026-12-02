@@ -18,6 +18,9 @@ import { BusinessMailComponent } from './business-mail.component';
 import type { WinnerMailDraft } from './auction-winner-mail';
 import { ArtworkViewerComponent } from './artwork-viewer.component';
 import { CertificateSheetComponent } from './certificate-sheet.component';
+import { CertificateDesignerComponent } from './certificate-designer.component';
+import { DEFAULT_CERTIFICATE_LAYOUT, layoutFor, loadLayoutStore, rememberLayout, saveLayoutStore } from './certificate-layout';
+import type { CertificateLayout } from './certificate-layout';
 import { emptyPayment, installmentRows, paymentToInput, toCents, type PaymentDraft } from './payments';
 import { buildSaleIndexes, filterArtworks, filterCollectors } from './archive-filters';
 import type { ArtworkOrder, CollectorFilter } from './archive-filters';
@@ -76,7 +79,7 @@ const statusLabels: Record<ArtworkStatus, string> = {
 @Component({
   selector: 'rp-root',
   standalone: true,
-  imports: [CommonModule, FormsModule, StudioDownloadComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent],
+  imports: [CommonModule, FormsModule, StudioDownloadComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent],
   templateUrl: './app.component.html',
   styleUrls: ['./app.component.css']
 })
@@ -265,6 +268,9 @@ export class AppComponent implements OnInit {
   private readonly placeKey = 'repertica-certificate-place';
   selectedCertificate: Certificate | null = null;
   selectedSnapshot: Artwork | null = null;
+  /** Template and paper of the certificate shown or printed. */
+  certificateLayout: CertificateLayout = DEFAULT_CERTIFICATE_LAYOUT;
+  private certificateLayouts = loadLayoutStore();
 
   constructor(private readonly change: ChangeDetectorRef) {}
   tr(key: string): string { return translate(key, this.language); }
@@ -1883,6 +1889,7 @@ export class AppComponent implements OnInit {
   }
   async showCertificate(c: Certificate): Promise<void> {
     this.selectedCertificate = c;
+    this.certificateLayout = layoutFor(this.certificateLayouts, c.id);
     try { this.selectedSnapshot = JSON.parse(c.snapshot_json) as Artwork; }
     catch { this.selectedSnapshot = null; }
     this.certificateImage = null;
@@ -1896,6 +1903,12 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
   }
   closeCertificatePreview(): void { this.certificatePreview = false; }
+  setCertificateLayout(layout: CertificateLayout): void {
+    if (!this.selectedCertificate) return;
+    this.certificateLayouts = rememberLayout(this.certificateLayouts, this.selectedCertificate.id, layout);
+    this.certificateLayout = layoutFor(this.certificateLayouts, this.selectedCertificate.id);
+    saveLayoutStore(this.certificateLayouts);
+  }
   async printCertificate(c: Certificate): Promise<void> {
     if (this.selectedCertificate?.id !== c.id || !this.selectedSnapshot) await this.showCertificate(c);
     window.setTimeout(() => window.print(), 150);

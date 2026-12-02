@@ -1033,15 +1033,14 @@
 </div>
 
 <div class="print-only" *ngIf="selectedCertificate && selectedSnapshot">
-  <rp-certificate-sheet [certificate]="selectedCertificate" [snapshot]="selectedSnapshot" [image]="certificateImage"></rp-certificate-sheet>
+  <rp-certificate-sheet [certificate]="selectedCertificate" [snapshot]="selectedSnapshot" [image]="certificateImage" [layout]="certificateLayout" [forPrint]="true"></rp-certificate-sheet>
 </div>
 
 <div class="overlay" *ngIf="certificatePreview && selectedCertificate && selectedSnapshot" role="dialog" aria-modal="true" aria-labelledby="certificate-preview-title">
   <div class="dialog certificate-preview">
     <div class="dialog-top"><h2 id="certificate-preview-title">{{ tr('Certificato') }} {{ selectedCertificate.serial }}</h2>
       <button type="button" class="close" (click)="closeCertificatePreview()" [attr.aria-label]="tr('Chiudi')">×</button></div>
-    <div class="certificate-stage"><div class="certificate-zoom">
-      <rp-certificate-sheet [certificate]="selectedCertificate" [snapshot]="selectedSnapshot" [image]="certificateImage"></rp-certificate-sheet></div></div>
+    <rp-certificate-designer [certificate]="selectedCertificate" [snapshot]="selectedSnapshot" [image]="certificateImage" [layout]="certificateLayout" [language]="language" (layoutChange)="setCertificateLayout($event)"></rp-certificate-designer>
     <div class="dialog-bottom"><button class="secondary" type="button" (click)="closeCertificatePreview()">{{ tr('Chiudi') }}</button>
       <button class="primary action-glyph action-glyph--print" type="button" (click)="printCertificate(selectedCertificate)">{{ tr('Stampa / PDF') }}</button></div>
   </div>

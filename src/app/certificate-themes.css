@@ -1,0 +1,247 @@
+/* Graphic templates of the printed certificate ("classico" is the base drawing in the component).
+   Only fonts already on the computer are used: the app is offline. */
+
+/* ───── Galleria bianca ───── */
+.cs-page.cs-t-galleria{background:#fff;color:#141414}
+.cs-page.cs-t-galleria .cs-sheet{padding:16mm 18mm 14mm;font-family:'Segoe UI','Helvetica Neue',Arial,sans-serif}
+.cs-page.cs-t-galleria.cs-landscape .cs-sheet{padding:12mm 15mm 11mm}
+.cs-page.cs-t-galleria .cs-head{align-items:flex-start;border:0;border-top:.6mm solid #141414;padding:4mm 0 0}
+.cs-page.cs-t-galleria .cs-brand{font:300 24px/1.2 'Segoe UI Light','Segoe UI','Helvetica Neue',Arial,sans-serif;letter-spacing:5px;text-transform:uppercase}
+.cs-page.cs-t-galleria .cs-title{font:600 8.5px/1.8 'Segoe UI',Arial,sans-serif;letter-spacing:3.2px;color:#6f6f6f;padding-top:1.5mm}
+.cs-page.cs-t-galleria .cs-number{text-align:right;font-size:9px;letter-spacing:3px;color:#7a7a7a;margin:3mm 0 4mm}
+.cs-page.cs-t-galleria .cs-image{border:0;background:#f3f3f1}
+.cs-page.cs-t-galleria .cs-pic{inset:9mm}
+.cs-page.cs-t-galleria .cs-pic img{box-shadow:0 2mm 7mm rgba(0,0,0,.22)}
+.cs-page.cs-t-galleria .cs-info{border-bottom:.2mm solid #dcdcdc;padding-bottom:3mm}
+.cs-page.cs-t-galleria .cs-name{font:300 28px/1.15 'Segoe UI Light','Segoe UI','Helvetica Neue',Arial,sans-serif}
+.cs-page.cs-t-galleria .cs-identity{color:#7a7a7a;letter-spacing:1.2px;margin-top:1mm;font-family:'Segoe UI',Arial,sans-serif}
+.cs-page.cs-t-galleria .cs-meta{font-family:'Segoe UI',Arial,sans-serif;line-height:1.4}
+.cs-page.cs-t-galleria .cs-pair{margin-bottom:1.2mm}
+.cs-page.cs-t-galleria .cs-pair b{font-size:7.5px;font-weight:600;letter-spacing:2px;text-transform:uppercase;color:#8c8c8c}
+.cs-page.cs-t-galleria .cs-decl{font:10.5px/1.6 'Segoe UI',Arial,sans-serif;color:#333;margin-top:4mm}
+.cs-page.cs-t-galleria .cs-foot{font-family:'Segoe UI',Arial,sans-serif;margin-top:2mm}
+.cs-page.cs-t-galleria.cs-landscape .cs-foot{margin-top:auto}
+.cs-page.cs-t-galleria .cs-sign{border-top:.2mm solid #141414}
+.cs-page.cs-t-galleria .cs-verify{border-left:.2mm solid #141414}
+
+/* ───── Cornice d’oro ───── */
+.cs-page.cs-t-cornice{background:#fbf6ea;color:#2c2418}
+.cs-t-cornice .cs-frame{position:absolute;display:block}
+.cs-t-cornice .cs-frame-outer{inset:6mm;border:.8mm solid #a8873c}
+.cs-t-cornice .cs-frame-inner{inset:8.4mm;border:.2mm solid #a8873c}
+.cs-t-cornice .cs-corner{position:absolute;width:19mm;height:19mm;color:#94712a}
+.cs-t-cornice .cs-corner-tl{top:9.4mm;left:9.4mm}
+.cs-t-cornice .cs-corner-tr{top:9.4mm;right:9.4mm;transform:scaleX(-1)}
+.cs-t-cornice .cs-corner-bl{bottom:9.4mm;left:9.4mm;transform:scaleY(-1)}
+.cs-t-cornice .cs-corner-br{bottom:9.4mm;right:9.4mm;transform:scale(-1,-1)}
+.cs-page.cs-t-cornice .cs-sheet{padding:19mm 23mm 20mm;font-family:Garamond,'EB Garamond','Palatino Linotype',Georgia,serif}
+.cs-page.cs-t-cornice .cs-head{flex-direction:column;align-items:center;gap:1.5mm;border:0;padding:0 8mm;text-align:center}
+.cs-page.cs-t-cornice .cs-title{order:-1;text-align:center;padding:0;font:400 18px/1.45 'Palatino Linotype',Georgia,serif;letter-spacing:3.2px;color:#8e6b23}
+.cs-page.cs-t-cornice .cs-brand{font:italic 27px/1.2 Garamond,'EB Garamond','Palatino Linotype',Georgia,serif}
+.cs-page.cs-t-cornice .cs-head::after{content:'◆';width:84mm;height:3mm;font-size:8px;line-height:3mm;color:#a8873c;background:linear-gradient(#a8873c,#a8873c) left center/36mm .25mm no-repeat,linear-gradient(#a8873c,#a8873c) right center/36mm .25mm no-repeat}
+.cs-page.cs-t-cornice .cs-number{text-align:center;color:#8e6b23;letter-spacing:3.5px;font-size:10px;margin:2.5mm 0 4mm}
+.cs-page.cs-t-cornice .cs-image{margin:1.6mm 7mm 0;border:.3mm solid #a8873c;outline:.2mm solid #a8873c;outline-offset:1.2mm;background:#fffdf6}
+.cs-page.cs-t-cornice .cs-info{grid-template-columns:minmax(0,1fr);gap:2mm;margin-top:5mm;text-align:center}
+.cs-page.cs-t-cornice .cs-name{font:italic 28px/1.15 Garamond,'EB Garamond','Palatino Linotype',Georgia,serif}
+.cs-page.cs-t-cornice .cs-identity{letter-spacing:2px;color:#6f5f40;font-family:Garamond,'Palatino Linotype',Georgia,serif;font-size:12px}
+.cs-page.cs-t-cornice .cs-meta{display:flex;flex-wrap:wrap;justify-content:center;column-gap:8mm;row-gap:1mm;font:12px/1.4 Garamond,'EB Garamond','Palatino Linotype',Georgia,serif}
+.cs-page.cs-t-cornice .cs-pair{min-width:0;max-width:100%}
+.cs-page.cs-t-cornice .cs-pair b{font:700 7.5px/1.9 Arial,sans-serif;letter-spacing:1.8px;text-transform:uppercase;color:#8e6b23}
+.cs-page.cs-t-cornice .cs-decl{margin-top:3.5mm;padding:0 3mm;text-align:center;font:12px/1.45 Garamond,'EB Garamond','Palatino Linotype',Georgia,serif}
+.cs-page.cs-t-cornice .cs-decl p{margin-bottom:2mm}
+.cs-page.cs-t-cornice .cs-notes{text-align:center;color:#5b4c30}
+.cs-page.cs-t-cornice .cs-foot{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:end;gap:6mm;margin-top:3mm;font:11px/1.4 Garamond,'EB Garamond','Palatino Linotype',Georgia,serif;text-align:center}
+.cs-page.cs-t-cornice.cs-landscape .cs-foot{margin-top:auto}
+.cs-page.cs-t-cornice .cs-sign{border-top:.25mm solid #8e6b23;margin-top:10mm;padding-top:1.5mm}
+.cs-page.cs-t-cornice .cs-seal{display:grid;place-items:center;box-sizing:border-box;width:19mm;height:19mm;border:1mm double #a8873c;border-radius:50%;background:radial-gradient(circle,#fff8e2,#efdfb2);color:#7d5c18;font:italic 19px Garamond,'Palatino Linotype',Georgia,serif}
+.cs-page.cs-t-cornice .cs-verify{border:0;padding:0}
+.cs-page.cs-t-cornice .cs-hash{font-size:6.8px;color:#7a6c4e;margin-top:1.5mm;font-family:Arial,sans-serif}
+.cs-page.cs-t-cornice.cs-landscape .cs-sheet{padding:15mm 23mm}
+.cs-page.cs-t-cornice.cs-landscape .cs-title{font-size:15px}
+.cs-page.cs-t-cornice.cs-landscape .cs-brand{font-size:21px}
+.cs-page.cs-t-cornice.cs-landscape .cs-head{gap:.8mm}
+.cs-page.cs-t-cornice.cs-landscape .cs-number{margin:1.5mm 0 3mm}
+.cs-page.cs-t-cornice.cs-landscape .cs-image{margin:1.5mm 0 1.5mm 1.5mm}
+.cs-page.cs-t-cornice.cs-landscape .cs-info{margin-top:0}
+.cs-page.cs-t-cornice.cs-square .cs-sheet{padding:16mm 22mm 17mm}
+.cs-page.cs-t-cornice.cs-square .cs-title{font-size:15px}
+.cs-page.cs-t-cornice.cs-square .cs-brand{font-size:22px}
+.cs-page.cs-t-cornice.cs-square .cs-number{margin:1.5mm 0 3mm}
+.cs-page.cs-t-cornice.cs-square .cs-info{margin-top:3mm}
+
+/* ───── Notte ───── */
+.cs-page.cs-t-notte{background:#111b22;color:#ece4d2}
+.cs-t-notte .cs-frame-outer{position:absolute;display:block;inset:7mm;border:.25mm solid #cfae6a}
+.cs-t-notte .cs-diamond{position:absolute;display:block;width:3mm;height:3mm;background:#cfae6a;transform:rotate(45deg)}
+.cs-t-notte .cs-diamond.cs-corner-tl{top:5.6mm;left:5.6mm}
+.cs-t-notte .cs-diamond.cs-corner-tr{top:5.6mm;right:5.6mm}
+.cs-t-notte .cs-diamond.cs-corner-bl{bottom:5.6mm;left:5.6mm}
+.cs-t-notte .cs-diamond.cs-corner-br{bottom:5.6mm;right:5.6mm}
+.cs-page.cs-t-notte .cs-sheet{padding:16mm 19mm 15mm}
+.cs-page.cs-t-notte .cs-head{flex-direction:column;align-items:center;gap:2mm;border:0;padding:0;text-align:center}
+.cs-page.cs-t-notte .cs-brand{font:14px/1.5 'Century Gothic','Segoe UI',Arial,sans-serif;letter-spacing:6px;text-transform:uppercase}
+.cs-page.cs-t-notte .cs-title{text-align:center;padding:0;font:italic 26px/1.2 'Palatino Linotype',Georgia,serif;letter-spacing:.4px;text-transform:none;color:#dcbd7b}
+.cs-page.cs-t-notte .cs-number{text-align:center;color:#ab9568;letter-spacing:4px;font-size:9.5px;margin:3mm 0 4mm}
+.cs-page.cs-t-notte .cs-image{border:.25mm solid rgba(207,174,106,.5);background:#0a1116}
+.cs-page.cs-t-notte .cs-pic{inset:6mm}
+.cs-page.cs-t-notte .cs-pic img{box-shadow:0 0 0 .4mm #cfae6a,0 3mm 9mm rgba(0,0,0,.7)}
+.cs-page.cs-t-notte .cs-placeholder{color:#b9ae96}
+.cs-page.cs-t-notte .cs-name{color:#f6ecd5}
+.cs-page.cs-t-notte .cs-identity{color:#b9ae96;letter-spacing:1px}
+.cs-page.cs-t-notte .cs-pair b{color:#dcbd7b;font-weight:600;letter-spacing:.8px}
+.cs-page.cs-t-notte .cs-decl{color:#dad1bd}
+.cs-page.cs-t-notte .cs-notes{color:#bdb29a}
+.cs-page.cs-t-notte .cs-sign{border-top-color:#cfae6a}
+.cs-page.cs-t-notte .cs-verify{border-left-color:#cfae6a}
+.cs-page.cs-t-notte .cs-hash{color:#9d957f}
+.cs-page.cs-t-notte.cs-landscape .cs-sheet{padding:12.5mm 17mm}
+.cs-page.cs-t-notte.cs-landscape .cs-title{font-size:21px}
+.cs-page.cs-t-notte.cs-landscape .cs-head{gap:.5mm}
+.cs-page.cs-t-notte.cs-landscape .cs-number{margin:2mm 0 3mm}
+.cs-page.cs-t-notte.cs-square .cs-title{font-size:21px}
+.cs-page.cs-t-notte.cs-square .cs-head{gap:1mm}
+
+/* ───── Editoriale ───── */
+.cs-page.cs-t-editoriale{background:#f6f2ea;color:#1b191d}
+.cs-t-editoriale .cs-accent{position:absolute;display:block;top:0;left:0;right:0;height:4mm;background:#b4472f}
+.cs-page.cs-t-editoriale .cs-sheet{padding:15mm 16mm 13mm;font-family:Georgia,'Times New Roman',serif}
+.cs-page.cs-t-editoriale .cs-head{flex-direction:column;align-items:flex-start;gap:2.5mm;border-bottom:.8mm solid #1b191d;padding-bottom:4mm}
+.cs-page.cs-t-editoriale .cs-brand{font:700 10px/1.6 'Segoe UI',Arial,sans-serif;letter-spacing:4px;text-transform:uppercase;color:#b4472f}
+.cs-page.cs-t-editoriale .cs-title{text-align:left;padding:0;font:400 37px/1.05 Georgia,'Times New Roman',serif;letter-spacing:-.4px;text-transform:none;color:#1b191d}
+.cs-page.cs-t-editoriale .cs-title span+span{margin-top:1.5mm;font-style:italic;font-size:.62em;color:#b4472f}
+.cs-page.cs-t-editoriale .cs-number{align-self:flex-start;margin:4mm 0;padding:1.2mm 3mm;background:#1b191d;color:#f6f2ea;font:600 9px 'Segoe UI',Arial,sans-serif;letter-spacing:2.4px}
+.cs-page.cs-t-editoriale .cs-image{border:0;background:#e7e0d3}
+.cs-page.cs-t-editoriale .cs-pic{inset:6mm}
+.cs-page.cs-t-editoriale .cs-info{grid-template-columns:1.2fr 1fr;gap:7mm}
+.cs-page.cs-t-editoriale .cs-name{font:italic 30px/1.08 Georgia,'Times New Roman',serif}
+.cs-page.cs-t-editoriale .cs-identity{margin-top:2mm;color:#b4472f;font:600 10px 'Segoe UI',Arial,sans-serif;letter-spacing:1.8px}
+.cs-page.cs-t-editoriale .cs-meta{border-left:.8mm solid #b4472f;padding-left:5mm;font-family:'Segoe UI',Arial,sans-serif;line-height:1.45}
+.cs-page.cs-t-editoriale .cs-pair{margin-bottom:1mm}
+.cs-page.cs-t-editoriale .cs-pair b{font-size:7.8px;font-weight:700;letter-spacing:1.8px;text-transform:uppercase}
+.cs-page.cs-t-editoriale .cs-decl{display:grid;grid-template-columns:repeat(auto-fit,minmax(68mm,1fr));gap:0 7mm;font:11px/1.55 Georgia,'Times New Roman',serif}
+.cs-page.cs-t-editoriale .cs-foot{font-family:'Segoe UI',Arial,sans-serif;margin-top:4mm}
+.cs-page.cs-t-editoriale.cs-landscape .cs-foot{margin-top:auto}
+.cs-page.cs-t-editoriale .cs-sign{border-top:.3mm solid #1b191d}
+.cs-page.cs-t-editoriale .cs-verify{border:0;border-top:.8mm solid #b4472f;padding:3mm 0 0}
+.cs-page.cs-t-editoriale.cs-landscape .cs-sheet{padding:12mm 15mm 11mm}
+.cs-page.cs-t-editoriale.cs-landscape .cs-head{flex-direction:row;justify-content:space-between;align-items:flex-end;gap:8mm;padding-bottom:3mm}
+.cs-page.cs-t-editoriale.cs-landscape .cs-title{order:-1;font-size:29px}
+.cs-page.cs-t-editoriale.cs-landscape .cs-brand{text-align:right}
+.cs-page.cs-t-editoriale.cs-landscape .cs-info{grid-template-columns:minmax(0,1fr);gap:3mm}
+.cs-page.cs-t-editoriale.cs-landscape .cs-number{margin:3mm 0}
+.cs-page.cs-t-editoriale.cs-square .cs-title{font-size:29px}
+.cs-page.cs-t-editoriale.cs-square .cs-sheet{padding:13mm 15mm 11mm}
+.cs-page.cs-t-editoriale.cs-square .cs-head{gap:1.5mm;padding-bottom:3mm}
+
+/* ───── Atelier ───── */
+.cs-page.cs-t-atelier{background:#fdfbf5;color:#222b27}
+.cs-t-atelier .cs-band{box-sizing:border-box;position:absolute;top:0;bottom:0;left:0;width:27mm;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:13mm 0 11mm;background:#263f3c;color:#e6d09c}
+.cs-t-atelier .cs-band-title{writing-mode:vertical-rl;transform:rotate(180deg);white-space:nowrap;text-transform:uppercase;font:17px/1.7 'Palatino Linotype',Georgia,serif;letter-spacing:5px}
+.cs-t-atelier .cs-band-title span{display:block}
+.cs-t-atelier .cs-band-mark{box-sizing:border-box;display:grid;place-items:center;width:15mm;height:15mm;border:.35mm solid #e6d09c;border-radius:50%;font:italic 15px 'Palatino Linotype',Georgia,serif;flex:none}
+.cs-page.cs-t-atelier .cs-sheet{padding:15mm 15mm 13mm 39mm}
+.cs-page.cs-t-atelier .cs-head{justify-content:flex-start;border-bottom:.25mm solid #c3cfc7;padding-bottom:3mm}
+.cs-page.cs-t-atelier .cs-brand{font:30px/1.15 'Palatino Linotype',Georgia,serif;color:#263f3c}
+/* The title is drawn in the side band; here it stays only for assistive technology. */
+.cs-page.cs-t-atelier .cs-title{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.cs-page.cs-t-atelier .cs-number{color:#8a6d33;letter-spacing:2.5px;margin:4mm 0}
+.cs-page.cs-t-atelier .cs-image{border:0;border-radius:0 16mm 0 0;background:#eee9dc}
+.cs-page.cs-t-atelier .cs-pic{inset:7mm}
+.cs-page.cs-t-atelier .cs-pic img{box-shadow:0 1.5mm 5mm rgba(38,63,60,.25)}
+.cs-page.cs-t-atelier .cs-name{color:#263f3c}
+.cs-page.cs-t-atelier .cs-pair b{color:#8a6d33;font-size:8.5px;letter-spacing:1.4px;text-transform:uppercase}
+.cs-page.cs-t-atelier .cs-sign{border-top-color:#263f3c}
+.cs-page.cs-t-atelier .cs-verify{border-left-color:#263f3c}
+.cs-page.cs-t-atelier.cs-landscape .cs-sheet{padding:12mm 13mm 11mm 32mm}
+.cs-page.cs-t-atelier.cs-landscape .cs-band{width:22mm;padding:9mm 0 8mm}
+.cs-page.cs-t-atelier.cs-landscape .cs-band-title{font-size:13px;letter-spacing:3.5px}
+.cs-page.cs-t-atelier.cs-landscape .cs-band-mark{width:13mm;height:13mm;font-size:13px}
+.cs-page.cs-t-atelier.cs-square .cs-sheet{padding:13mm 14mm 11mm 36mm}
+.cs-page.cs-t-atelier.cs-square .cs-band{width:25mm}
+.cs-page.cs-t-atelier.cs-square .cs-band-title{font-size:15px;letter-spacing:4px}
+
+/* ───── Art Déco ───── */
+.cs-page.cs-t-deco{background:#f7f0de;color:#1d1b16}
+.cs-t-deco .cs-frame{position:absolute;display:block}
+.cs-t-deco .cs-frame-outer{inset:6mm;border:1.1mm solid #1d1b16}
+.cs-t-deco .cs-frame-inner{inset:8.6mm;border:.35mm solid #a67c2e}
+.cs-t-deco .cs-corner{position:absolute;width:18mm;height:18mm}
+.cs-t-deco .cs-corner-tl{top:8.6mm;left:8.6mm}
+.cs-t-deco .cs-corner-tr{top:8.6mm;right:8.6mm;transform:scaleX(-1)}
+.cs-t-deco .cs-corner-bl{bottom:8.6mm;left:8.6mm;transform:scaleY(-1)}
+.cs-t-deco .cs-corner-br{bottom:8.6mm;right:8.6mm;transform:scale(-1,-1)}
+.cs-page.cs-t-deco .cs-sheet{padding:18mm 23mm 21mm;font-family:'Century Gothic',Futura,'Segoe UI',Arial,sans-serif}
+.cs-page.cs-t-deco .cs-head{flex-direction:column;align-items:center;gap:2mm;border:0;padding:0 9mm;text-align:center}
+.cs-page.cs-t-deco .cs-brand{font:23px/1.25 'Century Gothic',Futura,'Segoe UI',Arial,sans-serif;letter-spacing:5px;text-transform:uppercase}
+.cs-page.cs-t-deco .cs-title{text-align:center;padding:0;font:700 9.5px/1.7 'Century Gothic',Futura,'Segoe UI',Arial,sans-serif;letter-spacing:4.5px;color:#93691c}
+.cs-page.cs-t-deco .cs-head::after{content:'◆';width:90mm;height:3mm;font-size:9px;line-height:3mm;color:#a67c2e;background:linear-gradient(#1d1b16,#1d1b16) left center/39mm .35mm no-repeat,linear-gradient(#1d1b16,#1d1b16) right center/39mm .35mm no-repeat}
+.cs-page.cs-t-deco .cs-number{text-align:center;letter-spacing:4px;font-size:9.5px;margin:2.5mm 0 4mm}
+.cs-page.cs-t-deco .cs-image{margin:1.8mm 5mm 0;border:.35mm solid #1d1b16;outline:.35mm solid #a67c2e;outline-offset:1.3mm;background:#fffaee}
+.cs-page.cs-t-deco .cs-info{gap:0;margin-top:5.5mm;align-items:stretch}
+.cs-page.cs-t-deco .cs-work{display:flex;flex-direction:column;justify-content:center;text-align:right;border-right:.35mm solid #a67c2e;padding-right:6mm;min-width:0}
+.cs-page.cs-t-deco .cs-name{font:21px/1.25 'Century Gothic',Futura,'Segoe UI',Arial,sans-serif;letter-spacing:1.5px;text-transform:uppercase}
+.cs-page.cs-t-deco .cs-identity{margin-top:1.5mm;letter-spacing:2px;color:#6b5b36;font-family:'Century Gothic','Segoe UI',Arial,sans-serif}
+.cs-page.cs-t-deco .cs-meta{padding-left:6mm;font:10.5px/1.45 'Century Gothic',Futura,'Segoe UI',Arial,sans-serif}
+.cs-page.cs-t-deco .cs-pair{margin-bottom:1mm}
+.cs-page.cs-t-deco .cs-pair b{font-size:7.5px;letter-spacing:2.4px;text-transform:uppercase;color:#93691c}
+.cs-page.cs-t-deco .cs-decl{margin-top:4mm;text-align:center;font:10.3px/1.55 'Century Gothic',Futura,'Segoe UI',Arial,sans-serif}
+.cs-page.cs-t-deco .cs-decl p{margin-bottom:2mm}
+.cs-page.cs-t-deco .cs-notes{text-align:center}
+.cs-page.cs-t-deco .cs-foot{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:end;gap:6mm;margin-top:3mm;text-align:center;font:9.5px/1.45 'Century Gothic','Segoe UI',Arial,sans-serif}
+.cs-page.cs-t-deco.cs-landscape .cs-foot{margin-top:auto}
+.cs-page.cs-t-deco .cs-sign{border-top:.35mm solid #1d1b16;margin-top:10mm;padding-top:1.5mm}
+.cs-page.cs-t-deco .cs-seal{display:grid;place-items:center;position:relative;z-index:0;width:20mm;height:20mm;color:#e4c87f;font:11px 'Century Gothic','Segoe UI',Arial,sans-serif;letter-spacing:1px}
+.cs-page.cs-t-deco .cs-seal::before{content:'';position:absolute;z-index:-1;inset:3mm;background:#1d1b16;transform:rotate(45deg)}
+.cs-page.cs-t-deco .cs-verify{border:0;padding:0}
+.cs-page.cs-t-deco .cs-hash{font-size:6.6px;color:#716445;margin-top:1.5mm;font-family:Arial,sans-serif}
+.cs-page.cs-t-deco.cs-landscape .cs-sheet{padding:15mm 23mm}
+.cs-page.cs-t-deco.cs-landscape .cs-head{gap:1mm}
+.cs-page.cs-t-deco.cs-landscape .cs-brand{font-size:19px}
+.cs-page.cs-t-deco.cs-landscape .cs-number{margin:1.5mm 0 3mm}
+.cs-page.cs-t-deco.cs-landscape .cs-image{margin:1.6mm 0 1.6mm 1.6mm}
+.cs-page.cs-t-deco.cs-landscape .cs-info{grid-template-columns:minmax(0,1fr);gap:2.5mm;margin-top:0}
+.cs-page.cs-t-deco.cs-landscape .cs-work{text-align:center;border-right:0;border-bottom:.35mm solid #a67c2e;padding:0 0 2.5mm}
+.cs-page.cs-t-deco.cs-landscape .cs-name{font-size:18px}
+.cs-page.cs-t-deco.cs-landscape .cs-meta{padding-left:0;text-align:center}
+.cs-page.cs-t-deco.cs-square .cs-sheet{padding:16mm 23mm 18mm}
+.cs-page.cs-t-deco.cs-square .cs-brand{font-size:19px}
+.cs-page.cs-t-deco.cs-square .cs-head{gap:1mm}
+.cs-page.cs-t-deco.cs-square .cs-number{margin:1.5mm 0 3mm}
+.cs-page.cs-t-deco.cs-square .cs-info{margin-top:3.5mm}
+
+/* ───── Acquerello ───── */
+.cs-page.cs-t-acquerello{background:#fffdfa;color:#3d3646}
+.cs-t-acquerello .cs-wash{position:absolute;display:block;border-radius:50%}
+.cs-t-acquerello .cs-wash-a{top:-48mm;left:-52mm;width:150mm;height:122mm;background:radial-gradient(closest-side,rgba(232,143,160,.62),rgba(232,143,160,.3) 55%,rgba(232,143,160,0))}
+.cs-t-acquerello .cs-wash-b{top:-36mm;right:-50mm;width:125mm;height:105mm;background:radial-gradient(closest-side,rgba(126,166,218,.55),rgba(126,166,218,.25) 55%,rgba(126,166,218,0))}
+.cs-t-acquerello .cs-wash-c{bottom:-50mm;left:-48mm;width:135mm;height:115mm;background:radial-gradient(closest-side,rgba(134,186,154,.55),rgba(134,186,154,.25) 55%,rgba(134,186,154,0))}
+.cs-t-acquerello .cs-wash-d{bottom:-42mm;right:-46mm;width:130mm;height:110mm;background:radial-gradient(closest-side,rgba(243,184,120,.6),rgba(243,184,120,.28) 55%,rgba(243,184,120,0))}
+.cs-page.cs-t-acquerello .cs-sheet{padding:13mm 18mm 13mm;font-family:Constantia,Cambria,Georgia,serif}
+.cs-page.cs-t-acquerello .cs-head{flex-direction:column;align-items:center;gap:0;border:0;padding:0;text-align:center}
+.cs-page.cs-t-acquerello .cs-brand{font:36px/1.35 Gabriola,'Segoe Script','Palatino Linotype',Georgia,serif;color:#58466f}
+.cs-page.cs-t-acquerello .cs-title{text-align:center;padding:0;font:9.5px/1.8 Candara,'Segoe UI',Arial,sans-serif;letter-spacing:4.5px;color:#6d5d82}
+.cs-page.cs-t-acquerello .cs-number{text-align:center;font-family:Candara,'Segoe UI',Arial,sans-serif;letter-spacing:3px;color:#77698a;font-size:10px;margin:3mm 0 4mm}
+.cs-page.cs-t-acquerello .cs-image{border:1.8mm solid #fff;border-radius:6mm;background:rgba(255,255,255,.66);box-shadow:0 0 0 .25mm rgba(88,70,111,.16)}
+.cs-page.cs-t-acquerello .cs-pic{inset:5mm}
+.cs-page.cs-t-acquerello .cs-pic img{border-radius:2.5mm}
+.cs-page.cs-t-acquerello .cs-info{margin-top:5mm;padding:3.5mm 5mm;border-radius:4mm;background:rgba(255,255,255,.74)}
+.cs-page.cs-t-acquerello .cs-name{font:italic 26px/1.15 Constantia,Cambria,Georgia,serif;color:#46375c}
+.cs-page.cs-t-acquerello .cs-identity{margin-top:1mm;color:#7b6c8c;letter-spacing:1px;font-family:Candara,'Segoe UI',Arial,sans-serif}
+.cs-page.cs-t-acquerello .cs-meta{font:11px/1.45 Candara,'Segoe UI',Arial,sans-serif}
+.cs-page.cs-t-acquerello .cs-pair{margin-bottom:.8mm}
+.cs-page.cs-t-acquerello .cs-pair b{font-size:8.5px;letter-spacing:1.5px;text-transform:uppercase;color:#8d5f7c}
+.cs-page.cs-t-acquerello .cs-decl{margin-top:4mm;padding:0 2mm;font:11px/1.55 Constantia,Cambria,Georgia,serif}
+.cs-page.cs-t-acquerello .cs-notes{padding:0 2mm;font-family:Candara,'Segoe UI',Arial,sans-serif;color:#544a60}
+.cs-page.cs-t-acquerello .cs-foot{margin-top:3mm;padding:0 2mm;font-family:Candara,'Segoe UI',Arial,sans-serif}
+.cs-page.cs-t-acquerello.cs-landscape .cs-foot{margin-top:auto}
+.cs-page.cs-t-acquerello .cs-sign{border-top:.3mm solid #8d7aa3}
+.cs-page.cs-t-acquerello .cs-verify{border-left:.7mm solid #d891a3}
+.cs-page.cs-t-acquerello .cs-hash{color:#6f667a}
+.cs-page.cs-t-acquerello.cs-landscape .cs-sheet{padding:9mm 15mm 11mm}
+.cs-page.cs-t-acquerello.cs-landscape .cs-brand{font-size:29px;line-height:1.3}
+.cs-page.cs-t-acquerello.cs-landscape .cs-number{margin:1.5mm 0 3mm}
+.cs-page.cs-t-acquerello.cs-landscape .cs-info{margin-top:0}
+.cs-page.cs-t-acquerello.cs-square .cs-sheet{padding:10mm 16mm 11mm}
+.cs-page.cs-t-acquerello.cs-square .cs-brand{font-size:29px;line-height:1.3}
+.cs-page.cs-t-acquerello.cs-square .cs-number{margin:1.5mm 0 3mm}
+.cs-page.cs-t-acquerello.cs-square .cs-info{margin-top:3.5mm}
