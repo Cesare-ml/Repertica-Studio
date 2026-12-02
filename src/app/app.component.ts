@@ -10,7 +10,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
 import { expenseBreakdown, expenseFundCodes, expenseTotalLabel, filterExpenses, repeatExpenseDraft } from './expense-repeat';
 import { expenseSelectionCsv } from './expense-selection-csv';
-import { readImportFile, importErrorParts, type ArtworkMetadataPreview } from './artwork-metadata-import';
+import { readImportFile, importErrorParts, batchImportErrorMessage, type ArtworkMetadataPreview } from './artwork-metadata-import';
 import { BatchImportSession, type BatchProgress } from './archive-batch-progress';
 import { csvRegisterOptions, type CsvRegisterKind } from './csv-registers';
 import { PaymentPlanComponent } from './payment-plan.component';
@@ -787,7 +787,7 @@ export class AppComponent implements OnInit {
     this.busy = true;
     this.batchError = '';
     try { await action(); }
-    catch { this.batchError = this.tr('Verifica del pacchetto non riuscita. Controlla la cartella e l’archivio.'); }
+    catch (error) { this.batchError = batchImportErrorMessage(error, key => this.tr(key)); }
     finally {
       this.syncBatch();
       this.busy = false;

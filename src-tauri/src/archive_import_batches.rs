@@ -153,6 +153,18 @@ fn same_manifest(dir: &Path, expected: &str) -> Result<BatchPlan, String> {
     Ok(plan)
 }
 
+// Only deterministic import-domain errors gain a package number. No source
+// contents or filesystem paths are returned; review/commit errors are unchanged.
+fn locate_preflight_conflict(error: String, index: usize) -> String {
+    if let Some(row) = error.strip_prefix("duplicate:") {
+        return format!("batch_artwork_conflict:{}:{}", index + 1, row);
+    }
+    if error == "collector_conflict" {
+        return format!("batch_collector_conflict:{}", index + 1);
+    }
+    error
+}
+
 /// All packages, all semantic checks, cross-package conflicts, and the current
 /// SQLite archive. No files or records written. Retain only one decoded package.
 pub(crate) fn preflight(conn: &Connection, directory: &Path) -> Result<BatchPlan, String> {
@@ -162,12 +174,12 @@ pub(crate) fn preflight(conn: &Connection, directory: &Path) -> Result<BatchPlan
     let mut names = HashSet::new();
     let mut emails = HashSet::new();
     let mut collector_keys = HashSet::new();
-    for entry in &plan.packages {
+    for (index, entry) in plan.packages.iter().enumerate() {
         let source = package_source(&dir, entry)?;
-        let parsed = checked_package(&source, entry)?;
-        ensure_new(conn, &parsed)?;
+        let parsed = checked_package(&source, entry).map_err(|e| locate_preflight_conflict(e, index))?;
+        ensure_new(conn, &parsed).map_err(|e| locate_preflight_conflict(e, index))?;
         for row in &parsed.artworks {
-            if !codes.insert(row.code.to_ascii_lowercase()) { return Err("batch_duplicate".into()); }
+            if !codes.insert(row.code.to_ascii_lowercase()) { return Err(format!("batch_duplicate:{}", index + 1)); }
         }
         // Batch exports must keep all purchases of a source collector together.
         // Single-package import keys are local, but the batch exporter uses one
@@ -177,7 +189,7 @@ pub(crate) fn preflight(conn: &Connection, directory: &Path) -> Result<BatchPlan
             if !used_keys.contains(row.key.as_str()) { return Err("relations".into()); }
             if !collector_keys.insert(row.key.clone()) || !names.insert(row.name().to_ascii_lowercase())
                 || row.email.as_ref().is_some_and(|email| !emails.insert(email.to_ascii_lowercase())) {
-                return Err("batch_duplicate".into());
+                return Err(format!("batch_duplicate:{}", index + 1));
             }
         }
     }
@@ -419,7 +431,7 @@ mod tests {
         let db = crate::db::open(archive.path().to_path_buf()).unwrap();
         let mut conn = db.conn.lock().unwrap();
         fixture(export.path(), &["BATCH-A", "batch-a"]);
-        assert_eq!(preflight(&conn, export.path()).unwrap_err(), "batch_duplicate");
+        assert_eq!(preflight(&conn, export.path()).unwrap_err(), "batch_duplicate:2");
         fixture(export.path(), &["BATCH-A", "BATCH-B"]);
         let plan = preflight(&conn, export.path()).unwrap();
         let first = review(&conn, export.path(), &plan.manifest_digest, 0).unwrap();
@@ -468,7 +480,7 @@ mod tests {
                 json!({"format":FORMAT,"packages":entries}).to_string()).unwrap();
         };
         write_packages("source-1", false);
-        assert_eq!(preflight(&conn, export.path()).unwrap_err(), "batch_duplicate");
+        assert_eq!(preflight(&conn, export.path()).unwrap_err(), "batch_duplicate:2");
         write_packages("source-2", true);
         assert_eq!(preflight(&conn, export.path()).unwrap_err(), "relations");
         for table in ["artworks", "collectors", "sales", "archive_code_sequences"] {
@@ -479,6 +491,14 @@ mod tests {
         let plan = preflight(&conn, export.path()).unwrap();
         assert_eq!((plan.artworks, plan.collectors, plan.sales), (2, 2, 2));
         assert_eq!(count(&conn), 0);
+    }
+
+    #[test]
+    fn preflight_conflict_location_is_bounded_to_native_domain_errors() {
+        assert_eq!(locate_preflight_conflict("duplicate:1000".into(), 999), "batch_artwork_conflict:1000:1000");
+        assert_eq!(locate_preflight_conflict("collector_conflict".into(), 1), "batch_collector_conflict:2");
+        assert_eq!(locate_preflight_conflict("relations".into(), 1), "relations");
+        assert_eq!(locate_preflight_conflict("database".into(), 0), "database");
     }
 
     #[test]
@@ -497,7 +517,8 @@ mod tests {
         let plan = preflight(&conn, export.path()).unwrap();
         let second = review(&conn, export.path(), &plan.manifest_digest, 1).unwrap();
         commit(&mut conn, archive.path(), export.path(), &plan.manifest_digest, 1, &second.digest).unwrap();
-        assert!(preflight(&conn, export.path()).is_err());
+        assert_eq!(preflight(&conn, export.path()).unwrap_err(), "batch_artwork_conflict:2:1");
+        assert_eq!(review(&conn, export.path(), &plan.manifest_digest, 1).err().unwrap(), "duplicate:1");
         assert_eq!(count(&conn), 1);
     }
 

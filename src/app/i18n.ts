@@ -20,6 +20,10 @@ export function translateLabel(key: string, language: AppLanguage,
   return own(dictionaries[selected]) ?? own(dictionaries.en) ?? key;
 }
 const EN: Record<string,string> = {
+  "Codice opera duplicato nel pacchetto o già presente nell’archivio.": "Artwork code duplicated in the package or already present in the archive.",
+  "Conflitto tra pacchetti: codice opera o collezionista duplicato.": "Conflict across packages: duplicate artwork code or collector.",
+  "Pacchetto:": "Package:",
+  "Riga:": "Row:",
   "Annullare questa vendita? L’opera tornerà disponibile e l’eventuale piano rateale sarà eliminato.": "Reverse this sale? The artwork will become available again and any installment plan will be deleted.",
   "La vendita ha incassi registrati: elimina prima gli incassi (e i relativi allegati)": "This sale has recorded receipts: remove the receipts (and their attachments) first.",
   "Vendita eliminata": "Sale reversed",
@@ -1290,6 +1294,10 @@ const EN: Record<string,string> = {
   "Caricamento dal server…": "Loading from the server…",
 };
 const ES:Record<string,string> = {
+  "Codice opera duplicato nel pacchetto o già presente nell’archivio.": "Código de obra duplicado en el paquete o ya presente en el archivo.",
+  "Conflitto tra pacchetti: codice opera o collezionista duplicato.": "Conflicto entre paquetes: código de obra o coleccionista duplicado.",
+  "Pacchetto:": "Paquete:",
+  "Riga:": "Fila:",
   "Annullare questa vendita? L’opera tornerà disponibile e l’eventuale piano rateale sarà eliminato.": "¿Anular esta venta? La obra volverá a estar disponible y se eliminará cualquier plan de cuotas.",
   "La vendita ha incassi registrati: elimina prima gli incassi (e i relativi allegati)": "Esta venta tiene cobros registrados: elimina primero los cobros (y sus adjuntos).",
   "Vendita eliminata": "Venta anulada",
@@ -2267,6 +2275,10 @@ const ES:Record<string,string> = {
   "Caricamento dal server…": "Cargando desde el servidor…",
 };
 const FR:Record<string,string> = {
+  "Codice opera duplicato nel pacchetto o già presente nell’archivio.": "Code d’œuvre en double dans le lot ou déjà présent dans les archives.",
+  "Conflitto tra pacchetti: codice opera o collezionista duplicato.": "Conflit entre lots : code d’œuvre ou collectionneur en double.",
+  "Pacchetto:": "Lot :",
+  "Riga:": "Ligne :",
   "Annullare questa vendita? L’opera tornerà disponibile e l’eventuale piano rateale sarà eliminato.": "Annuler cette vente ? L’œuvre redeviendra disponible et tout échéancier sera supprimé.",
   "La vendita ha incassi registrati: elimina prima gli incassi (e i relativi allegati)": "Cette vente comporte des encaissements enregistrés : supprimez d’abord les encaissements (et leurs pièces jointes).",
   "Vendita eliminata": "Vente annulée",
@@ -3247,6 +3259,10 @@ const FR:Record<string,string> = {
   "Caricamento dal server…": "Chargement depuis le serveur…",
 };
 const DE:Record<string,string> = {
+  "Codice opera duplicato nel pacchetto o già presente nell’archivio.": "Werkcode im Paket doppelt oder bereits im Archiv vorhanden.",
+  "Conflitto tra pacchetti: codice opera o collezionista duplicato.": "Konflikt zwischen Paketen: doppelter Werkcode oder Sammler.",
+  "Pacchetto:": "Paket:",
+  "Riga:": "Zeile:",
   "Annullare questa vendita? L’opera tornerà disponibile e l’eventuale piano rateale sarà eliminato.": "Diesen Verkauf stornieren? Das Werk wird wieder verfügbar und ein etwaiger Ratenplan wird gelöscht.",
   "La vendita ha incassi registrati: elimina prima gli incassi (e i relativi allegati)": "Für diesen Verkauf sind Zahlungseingänge erfasst: Entfernen Sie zuerst die Zahlungseingänge (und ihre Anhänge).",
   "Vendita eliminata": "Verkauf storniert",

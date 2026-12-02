@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { translate } from '../src/app/i18n.ts';
-import { MAX_IMPORT_BYTES, readImportFile, importErrorParts } from '../src/app/artwork-metadata-import.ts';
+import { MAX_IMPORT_BYTES, readImportFile, importErrorParts, batchImportErrorMessage } from '../src/app/artwork-metadata-import.ts';
 
 test('explicit file selection accepts UTF-8 and refuses malformed bytes', async () => {
   assert.equal(await readImportFile(new Blob(['{"title":"Étude"}'])), '{"title":"Étude"}');
@@ -35,5 +35,26 @@ test('receipt label is declared once in each translated dictionary', () => {
     const dictionary = source.slice(start, end);
     assert.equal(dictionary.match(/^\s*"Incassi registrati":/gm)?.length, 1, lang);
     assert.notEqual(translate('Incassi registrati', lang.toLowerCase()), 'Incassi registrati');
+  }
+});
+
+test('read-only batch conflict diagnostics locate original package and row without leaking error text', () => {
+  const tr = x => x;
+  const fallback = batchImportErrorMessage('unexpected', tr);
+  assert.match(batchImportErrorMessage('batch_artwork_conflict:2:1', tr), /Pacchetto: 2 · Riga: 1$/);
+  assert.match(batchImportErrorMessage('batch_artwork_conflict:1000:1000', tr), /Pacchetto: 1000 · Riga: 1000$/);
+  assert.match(batchImportErrorMessage('batch_duplicate:3', tr), /Pacchetto: 3$/);
+  assert.match(batchImportErrorMessage('batch_collector_conflict:4', tr), /Pacchetto: 4$/);
+  assert.match(batchImportErrorMessage('duplicate:5', tr), /Riga: 5$/);
+  assert.match(batchImportErrorMessage(new Error('collector_conflict'), tr), /nessuna fusione automatica/);
+  for (const raw of ['batch_artwork_conflict:0:1','batch_artwork_conflict:2:1001','batch_duplicate:01',
+    'batch_duplicate:2\\n','batch_duplicate:2\\u2028','duplicate:1:private','batch_collector_conflict:private',
+    'batch_artwork_conflict:2:1:private','batch_duplicate:1001', 'database', null, {message:'duplicate:1'}]) {
+    assert.equal(batchImportErrorMessage(raw, tr), fallback);
+  }
+  for (const lang of ['en','es','fr','de']) {
+    const message = batchImportErrorMessage('batch_artwork_conflict:2:1', key => translate(key, lang));
+    assert.notEqual(message, batchImportErrorMessage('batch_artwork_conflict:2:1', tr), lang);
+    assert.match(message, /2 · .*1$/);
   }
 });
