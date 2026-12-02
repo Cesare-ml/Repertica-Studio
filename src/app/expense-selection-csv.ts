@@ -6,7 +6,9 @@ export function expenseSelectionCsv(rows: readonly Expense[], categoryLabel: (co
   if (!rows.length) return null;
   const cell = (value: string) => {
     // Quoting alone does not prevent spreadsheet formula evaluation.
-    const prefix = /^[\t\r\n]/u.test(value) || /^[=+\-@＝＋－＠]/u.test(value.trimStart()) ? "'" : '';
+    const trimmed = value.replace(/^[\p{White_Space}\uFEFF]+/u, '');
+    const leading = value.slice(0, value.length - trimmed.length);
+    const prefix = /[\t\r\n]/u.test(leading) || /^[=+\-@＝＋－＠]/u.test(trimmed) ? "'" : '';
     return '"' + prefix + value.replace(/"/g, '""') + '"';
   };
   const lines = ['expense_date;category;description;supplier;fund;amount_cents'];

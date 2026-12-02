@@ -12,8 +12,10 @@ fn error(e: impl std::fmt::Display) -> String { crate::util::friendly(e) }
 // Prefix user-controlled strings that Excel/LibreOffice could evaluate.
 fn append_text_cell(output: &mut String, value: &str) {
     let trimmed = value.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
+    let leading = &value[..value.len() - trimmed.len()];
     output.push('"');
-    if matches!(trimmed.chars().next(), Some('=' | '+' | '-' | '@')) {
+    if leading.chars().any(|ch| matches!(ch, '\t' | '\r' | '\n'))
+        || matches!(trimmed.chars().next(), Some('=' | '+' | '-' | '@' | '＝' | '＋' | '－' | '＠')) {
         output.push('\'');
     }
     for ch in value.chars() {
@@ -465,6 +467,43 @@ mod tests {
     use super::*;
     use crate::db;
 
+
+    #[test]
+    fn csv_text_cells_guard_formula_prefixes_and_leading_controls() {
+        for value in ["=1", "+1", "-1", "@text", "＝1", "＋1", "－1", "＠text",
+            " \u{feff}\u{0085}＝1", "\ttext", "\rtext", "\ntext",
+            " \u{feff}\ttext", " \r\ntext", " \n", "\t"] {
+            let mut cell = String::new();
+            append_text_cell(&mut cell, value);
+            assert_eq!(cell, format!("\"'{}\"", value), "{value:?}");
+        }
+        for (value, expected) in [
+            ("", "\"\""),
+            (" ordinary", "\" ordinary\""),
+            ("Café; \"oil\"\nsecond line", "\"Café; \"\"oil\"\"\nsecond line\""),
+            ("'=1", "\"'=1\""),
+            ("\u{0085}ordinary", "\"\u{0085}ordinary\""),
+        ] {
+            let mut cell = String::new();
+            append_text_cell(&mut cell, value);
+            assert_eq!(cell, expected, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn csv_register_uses_prefix_guard_for_persisted_text_without_changing_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = db::open(dir.path().join("archive")).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let value = " \u{feff}\t＠SUM(A1)";
+        conn.execute("INSERT INTO collectors(id,name,created_at,updated_at)
+            VALUES('c',?1,'t','t')", [value]).unwrap();
+        let csv = render_csv(&conn, "collectors").unwrap();
+        assert!(csv.contains(&format!("\"'{value}\"")));
+        let original: String = conn.query_row("SELECT name FROM collectors WHERE id='c'",
+            [], |row| row.get(0)).unwrap();
+        assert_eq!(original, value);
+    }
 
     #[test]
     fn corrupted_imported_dates_never_become_authoritative_csv_registers() {

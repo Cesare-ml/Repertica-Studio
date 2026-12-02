@@ -19,10 +19,17 @@ test('quotes separators, embedded quotes and multiline descriptions', () => {
 });
 
 test('neutralizes spreadsheet formulas even in labels and after whitespace', () => {
-  for (const value of ['=1+1', '  +SUM(A1)', '\ufeff-1', '@SUM(A1)', '\ttext', '\rtext', '\ntext', '＝1']) {
+  for (const value of ['=1+1', '  +SUM(A1)', '\ufeff-1', '@SUM(A1)', '\ttext', '\rtext', '\ntext', '＝1', '＋1', '－1', '＠text', ' \ufeff\u0085＝1', ' \ufeff\ttext', ' \r\ntext', ' \n', '\t']) {
     const escaped = '"\'' + value + '"';
     const result = expenseSelectionCsv([{ ...row, description: value, supplier: value }], () => value, () => value);
     assert.equal(result.split(escaped).length - 1, 4, JSON.stringify(value));
+  }
+});
+
+test('ordinary leading whitespace and embedded newlines stay unchanged, existing apostrophes are not duplicated', () => {
+  for (const value of [' ordinary', '\u0085ordinary', 'Café\nsecond line', "'=1"]) {
+    const result = csv([{ ...row, description: value }]);
+    assert.ok(result.includes(';"' + value + '";'), JSON.stringify(value));
   }
 });
 
