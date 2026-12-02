@@ -212,13 +212,13 @@
         </div></div>
       <div class="hint">{{ tr('I certificati sono documenti da controllare e firmare dall\'artista; non costituiscono da soli una verifica indipendente di autenticità.') }}</div>
 <div class="bulk-bar" *ngIf="pickedCertificates.length"><strong>{{ pickedCertificates.length }} {{ tr('selezionati') }}</strong>
-        <button type="button" class="small danger-text action-glyph action-glyph--delete" [disabled]="busy" (click)="deleteSelectedCertificates()">{{ tr('Elimina selezionati') }}</button>
+        <button type="button" class="small danger-text action-glyph action-glyph--delete" [disabled]="busy || loading" (click)="deleteSelectedCertificates()">{{ tr('Elimina selezionati') }}</button>
         <button type="button" class="small" (click)="selectedCertificateIds.clear()">{{ tr('Deseleziona') }}</button></div>
       <div class="panel table-scroll"><table><thead><tr><th class="pick"><input type="checkbox" [checked]="allPicked(certificates, selectedCertificateIds)" (change)="toggleAll(certificates, selectedCertificateIds)" [attr.aria-label]="tr('Seleziona tutti')"></th><th>{{ tr('Numero') }}</th><th>{{ tr('Opera') }}</th><th>{{ tr('Artista') }}</th><th>{{ tr('Emesso il') }}</th><th>{{ tr('Documento') }}</th></tr></thead>
         <tbody><tr *ngFor="let c of certificates"><td class="pick"><input type="checkbox" [checked]="selectedCertificateIds.has(c.id)" (change)="toggleId(selectedCertificateIds, c.id)" [attr.aria-label]="tr('Seleziona') + ': ' + c.serial"></td><td><strong>{{ c.serial }}</strong></td><td>{{ c.artwork_title }}</td><td>{{ c.artist_name }}</td>
           <td>{{ date(c.issued_at) }}</td><td class="actions"><button class="small" type="button" (click)="previewCertificate(c)">{{ tr('Anteprima') }}</button>
             <button class="small action-glyph action-glyph--print" type="button" (click)="printCertificate(c)">{{ tr('Stampa / PDF') }}</button>
-            <button class="small danger-text action-glyph action-glyph--delete" type="button" (click)="deleteCertificate(c)" [disabled]="busy">{{ tr('Elimina') }}</button></td></tr></tbody></table>
+            <button class="small danger-text action-glyph action-glyph--delete" type="button" (click)="deleteCertificate(c)" [disabled]="busy || loading">{{ tr('Elimina') }}</button></td></tr></tbody></table>
         <div class="empty-state" *ngIf="!certificates.length"><strong>{{ tr('Non hai ancora emesso certificati.') }}</strong><p>{{ tr('Il certificato congela i dati dell’opera al momento dell’emissione e poi non si può più modificare: controlla la scheda prima di emetterlo.') }}</p></div></div>
     </section>
 
@@ -665,9 +665,9 @@
               <ng-container *ngIf="rawByArtwork[artworkDraft.id] as raw; else noRawFile">
                 <span class="raw-name">{{ raw.original_name }}</span> <span class="file-name muted">({{ bytes(raw.size_bytes) }})</span></ng-container>
               <ng-template #noRawFile><span class="file-name muted">{{ tr('Nessun file RAW allegato') }}</span></ng-template></div>
-            <span class="photo-buttons"><button type="button" class="secondary small" (click)="attachRaw(artworkDraft.id)" [disabled]="busy">{{ rawByArtwork[artworkDraft.id] ? tr('Sostituisci file RAW…') : tr('Allega file RAW…') }}</button>
+            <span class="photo-buttons"><button type="button" class="secondary small" (click)="attachRaw(artworkDraft.id)" [disabled]="busy || loading || !initialized">{{ rawByArtwork[artworkDraft.id] ? tr('Sostituisci file RAW…') : tr('Allega file RAW…') }}</button>
               <button type="button" class="secondary small action-glyph action-glyph--export" *ngIf="rawByArtwork[artworkDraft.id]" (click)="exportRaw(artworkDraft.id)" [disabled]="busy">{{ tr('Salva una copia…') }}</button>
-              <button type="button" class="small danger-text" *ngIf="rawByArtwork[artworkDraft.id]" (click)="removeRaw(artworkDraft.id)" [disabled]="busy">{{ tr('Rimuovi') }}</button></span></div>
+              <button type="button" class="small danger-text" *ngIf="rawByArtwork[artworkDraft.id]" (click)="removeRaw(artworkDraft.id)" [disabled]="busy || loading || !initialized">{{ tr('Rimuovi') }}</button></span></div>
         </div>
       </div>
     </fieldset>
@@ -756,6 +756,7 @@
         <label class="full"><span>{{ tr('Note') }}</span><textarea [(ngModel)]="newSaleDraft.notes" rows="2"></textarea></label>
       </div>
     </fieldset>
+    <div class="alert error" role="alert" *ngIf="errorMessage">{{ errorMessage }}</div>
     <div class="dialog-bottom"><button class="secondary" type="button" (click)="cancelArtworkDialog()">{{ tr('Annulla') }}</button><button class="primary action-glyph action-glyph--confirm" type="button" [disabled]="busy || !artworkDraft.title.trim()" (click)="saveArtwork()">{{ tr('Salva opera') }}</button></div>
   </div>
 </div>
@@ -768,10 +769,10 @@
       [previewFn]="previewLibraryEdit" (applied)="applyLibraryEdit($event)" (cancelled)="closePhotoEditor()"></rp-media-editor></div>
 </div>
 
-<div class="overlay" *ngIf="libraryPicker" role="dialog" aria-modal="true" aria-label="Libreria immagini">
+<div class="overlay" *ngIf="libraryPicker as picker" role="dialog" aria-modal="true" aria-label="Libreria immagini">
   <div class="dialog wide"><div class="dialog-top"><h2>{{ tr('Scegli dalla libreria') }}</h2>
     <button type="button" class="close" (click)="libraryPicker = null" [attr.aria-label]="tr('Chiudi')">×</button></div>
-    <rp-media-center [pickerMode]="true" [language]="language" [artworks]="[]" (picked)="onLibraryPicked($event)"></rp-media-center></div>
+    <rp-media-center [pickerMode]="true" [language]="language" [artworks]="[]" (picked)="onLibraryPicked($event, picker)"></rp-media-center></div>
 </div>
 
 <div class="overlay" *ngIf="galleryArtwork" role="dialog" aria-modal="true" aria-labelledby="gallery-title">
@@ -783,8 +784,8 @@
     <p class="form-note">{{ tr('Puoi scegliere una fotografia aggiuntiva come nuova copertina.') }}</p>
     <div class="gallery-upload">
       <label class="settings-input"><span>{{ tr('Tipo di fotografia') }}</span>
-        <select [(ngModel)]="galleryKind"><option *ngFor="let k of photoKinds" [value]="k.code">{{ tr(k.label) }}</option></select></label>
-      <label class="settings-input"><span>{{ tr('Didascalia facoltativa') }}</span><input maxlength="300" [(ngModel)]="galleryCaption"></label>
+        <select [(ngModel)]="galleryKind" [disabled]="busy"><option *ngFor="let k of photoKinds" [value]="k.code">{{ tr(k.label) }}</option></select></label>
+      <label class="settings-input"><span>{{ tr('Didascalia facoltativa') }}</span><input maxlength="300" [(ngModel)]="galleryCaption" [disabled]="busy"></label>
       <button class="secondary action-glyph action-glyph--photo" type="button" [disabled]="busy || galleryImages.length >= 20" (click)="addGalleryPhoto()">{{ tr('Aggiungi fotografia') }}</button>
       <button class="secondary" type="button" [disabled]="busy || galleryImages.length >= 20" (click)="openLibraryPicker('existing-gallery', galleryArtwork.id)">{{ tr('Dalla libreria') }}</button>
     </div>
@@ -882,6 +883,7 @@
       </div></fieldset>
     <fieldset class="dialog-section"><legend>{{ tr('Note private') }}</legend>
       <label class="full"><textarea [(ngModel)]="collectorDraft.notes" rows="4" [attr.aria-label]="tr('Note private')"></textarea></label></fieldset>
+    <div class="alert error" role="alert" *ngIf="errorMessage">{{ errorMessage }}</div>
     <div class="dialog-bottom"><button class="secondary" type="button" (click)="collectorDialog=false">{{ tr('Annulla') }}</button><button class="primary action-glyph action-glyph--confirm" type="button" [disabled]="busy || !collectorDraft.first_name.trim()" (click)="saveCollector()">{{ tr('Salva contatto') }}</button></div>
   </div>
 </div>

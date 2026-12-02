@@ -221,6 +221,7 @@ export class AppComponent implements OnInit {
 
   thumbnails: Record<string, string> = {};
   galleryArtwork: Artwork | null = null;
+  private galleryFileOperation: object | null = null;
   galleryImages: GalleryImage[] = [];
   galleryPreviews: Record<string, string> = {};
   galleryCaption = '';
@@ -228,6 +229,7 @@ export class AppComponent implements OnInit {
   readonly photoKinds = PHOTO_KINDS;
   editingGalleryCaptionId: string | null = null;
   editingGalleryCaption = '';
+  private editingGalleryCaptionSnapshot: string | null = null;
   artworkDialog = false;
   collectorDialog = false;
   saleDialog = false;
@@ -242,7 +244,7 @@ export class AppComponent implements OnInit {
   photoEditor: { mediaId: string; label: string; source: PreviewData; done: () => Promise<void> | void } | null = null;
   /** Pictures imported while the artwork dialog is open: unused ones are moved to the trash afterwards. */
   private readonly sessionImports = new Set<string>();
-  libraryPicker: { purpose: 'new-cover' | 'new-gallery' | 'existing-cover' | 'existing-gallery'; artworkId?: string } | null = null;
+  libraryPicker: { purpose: 'new-cover' | 'new-gallery' | 'existing-cover' | 'existing-gallery'; artworkId?: string; coverCurrent?: () => boolean; galleryCurrent?: () => boolean } | null = null;
   rawByArtwork: Record<string, RawFile> = {};
   mediaOpenId: string | null = null;
   readonly rawExtensions = ['cr2', 'cr3', 'crw', 'nef', 'nrw', 'arw', 'srf', 'sr2', 'dng', 'orf', 'rw2', 'raf', 'pef', 'srw', '3fr',
@@ -411,6 +413,14 @@ export class AppComponent implements OnInit {
     this.navigate('mail');
   }
   navigate(section: Section): void {
+    if (section !== this.section) {
+      this.galleryFileOperation = null;
+      this.editingGalleryCaptionId = null;
+      this.editingGalleryCaption = '';
+      this.editingGalleryCaptionSnapshot = null;
+    }
+    if (section !== this.section && (this.libraryPicker?.purpose === 'existing-cover' ||
+        this.libraryPicker?.purpose === 'existing-gallery')) this.libraryPicker = null;
     this.section = section;
     this.mediaOpenId = null;
     this.search = '';
@@ -595,7 +605,16 @@ export class AppComponent implements OnInit {
     }
   }
   private error(error: unknown): string {
-    return typeof error === 'string' ? error : error instanceof Error ? error.message : 'Operazione non riuscita';
+    const message = typeof error === 'string' ? error : error instanceof Error ? error.message : 'Operazione non riuscita';
+    return message === 'La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.' ? this.tr(message) : message;
+  }
+  private async refreshAfterStaleEdit(): Promise<void> {
+    const message = this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+    if (this.errorMessage !== message || this.busy) return;
+    // Refresh the list only: keep the unsaved draft and its original revision.
+    await this.refresh();
+    this.errorMessage = message;
+    this.change.detectChanges();
   }
   private async run(action: () => Promise<unknown>, success: string): Promise<boolean> {
     if (this.busy) return false;
@@ -1066,11 +1085,138 @@ export class AppComponent implements OnInit {
     });
   }
   openLibraryPicker(purpose: 'new-cover' | 'new-gallery' | 'existing-cover' | 'existing-gallery', artworkId?: string): void {
+    if (this.busy) return;
+    if (purpose === 'existing-cover') {
+      const artwork = this.artworks.find(a => a.id === artworkId);
+      if (!this.initialized || this.loading || !this.artworkDialog ||
+          !artwork || this.artworkDraft.id !== artworkId) return;
+      const section = this.section;
+      const draft = this.artworkDraft;
+      const artworks = this.artworks;
+      const snapshot = JSON.stringify(artwork);
+      const coverCurrent = () => this.initialized && !this.loading && this.artworkDialog &&
+        this.section === section && this.artworkDraft === draft && draft.id === artworkId &&
+        this.artworks === artworks && artworks.includes(artwork) && JSON.stringify(artwork) === snapshot;
+      this.libraryPicker = { purpose, artworkId, coverCurrent };
+      return;
+    }
+    if (purpose === 'existing-gallery') {
+      const artwork = this.galleryArtwork;
+      const artworks = this.artworks;
+      const entry = artworks.find(a => a.id === artworkId);
+      if (!this.initialized || this.loading || !artwork || artwork.id !== artworkId ||
+          !entry || this.galleryImages.length >= 20) return;
+      const section = this.section;
+      const images = this.galleryImages;
+      const snapshot = JSON.stringify(images);
+      const artworkSnapshot = JSON.stringify(entry);
+      const caption = this.galleryCaption;
+      const kind = this.galleryKind;
+      const galleryCurrent = () => this.initialized && !this.loading && this.section === section &&
+        this.galleryArtwork === artwork && artwork.id === artworkId &&
+        this.artworks === artworks && artworks.includes(entry) && JSON.stringify(entry) === artworkSnapshot &&
+        this.galleryImages === images && JSON.stringify(images) === snapshot && images.length < 20 &&
+        this.galleryCaption === caption && this.galleryKind === kind;
+      this.libraryPicker = { purpose, artworkId, galleryCurrent };
+      return;
+    }
     this.libraryPicker = { purpose, artworkId };
   }
-  async onLibraryPicked(item: MediaItem): Promise<void> {
-    const picker = this.libraryPicker;
-    if (!picker) return;
+  async onLibraryPicked(item: MediaItem, picker = this.libraryPicker): Promise<void> {
+    if (!picker || picker !== this.libraryPicker || this.busy) return;
+    if (picker.purpose === 'existing-cover') {
+      const current = () => this.libraryPicker === picker && picker.coverCurrent?.() === true;
+      if (!current()) { this.libraryPicker = null; this.change.detectChanges(); return; }
+      const artwork = this.artworks.find(a => a.id === picker.artworkId);
+      if (!artwork || item.state !== 'ACTIVE') return;
+      const mediaId = item.id;
+      const revision = item.current_revision_id;
+      const imagePath = item.image_path;
+      const name = item.original_name;
+      this.busy = true;
+      try {
+        this.change.detectChanges();
+        if (artwork.image_path && (!(await confirmed(this.tr('Cambia copertina…') + ': ' +
+            artwork.title + '\n' + this.fileName(artwork.image_path) + ' → ' + name + '?')) || !current())) return;
+        this.errorMessage = ''; this.notice = '';
+        const detail = await api.mediaDetail(mediaId);
+        if (!current()) return;
+        if (detail.item.id !== mediaId || detail.item.state !== 'ACTIVE' ||
+            detail.item.current_revision_id !== revision || detail.item.image_path !== imagePath ||
+            detail.item.original_name !== name) {
+          this.errorMessage = this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+          return;
+        }
+        delete this.thumbnails[artwork.id];
+        try {
+          await api.artworkSetCoverFromMedia(artwork.id, mediaId);
+        } catch (error) {
+          try { await this.refresh(); } catch { /* preserve original error */ }
+          this.errorMessage = this.error(error);
+          return;
+        }
+        await this.refresh();
+        if (!this.errorMessage) this.notice = this.tr('Copertina aggiornata');
+      } catch (error) {
+        this.errorMessage = this.error(error);
+      } finally {
+        if (this.libraryPicker === picker) this.libraryPicker = null;
+        this.busy = false;
+        this.change.detectChanges();
+      }
+      return;
+    }
+    if (picker.purpose === 'existing-gallery') {
+      const current = () => this.libraryPicker === picker && picker.galleryCurrent?.() === true;
+      if (!current()) { this.libraryPicker = null; this.change.detectChanges(); return; }
+      const artworkId = picker.artworkId;
+      if (!artworkId || item.state !== 'ACTIVE') return;
+      const mediaId = item.id;
+      const revision = item.current_revision_id;
+      const path = item.image_path;
+      const name = item.original_name;
+      const caption = this.galleryCaption || null;
+      const kind = this.galleryKind;
+      this.busy = true;
+      try {
+        this.errorMessage = ''; this.notice = '';
+        this.change.detectChanges();
+        const detail = await api.mediaDetail(mediaId);
+        if (!current()) return;
+        if (detail.item.id !== mediaId || detail.item.state !== 'ACTIVE' ||
+            detail.item.current_revision_id !== revision || detail.item.image_path !== path ||
+            detail.item.original_name !== name) {
+          this.errorMessage = this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+          return;
+        }
+        try {
+          await api.artworkAddGalleryFromMedia(artworkId, mediaId, caption, kind);
+        } catch (error) {
+          // A write may have succeeded before an error was delivered. Read back, never retry it.
+          if (current()) {
+            try {
+              const images = await api.listArtworkGallery(artworkId);
+              if (current()) this.galleryImages = images;
+            } catch { /* preserve original error */ }
+          }
+          this.errorMessage = this.error(error);
+          return;
+        }
+        if (!current()) return;
+        const images = await api.listArtworkGallery(artworkId);
+        if (!current()) return;
+        this.galleryImages = images;
+        this.galleryCaption = '';
+        this.notice = this.tr('Fotografia aggiunta alla galleria');
+      } catch (error) {
+        this.errorMessage = this.error(error);
+      } finally {
+        if (this.libraryPicker === picker) this.libraryPicker = null;
+        this.busy = false;
+        this.change.detectChanges();
+      }
+      return;
+    }
     this.libraryPicker = null;
     const label = item.title || item.original_name;
     try {
@@ -1079,16 +1225,6 @@ export class AppComponent implements OnInit {
       } else if (picker.purpose === 'new-gallery') {
         if (this.newGallery.length < 20 && !this.newGallery.some(g => g.mediaId === item.id)) {
           this.newGallery = [...this.newGallery, await this.toPending(item.id, label, false)];
-        }
-      } else if (picker.artworkId) {
-        const artworkId = picker.artworkId;
-        if (picker.purpose === 'existing-cover') {
-          if (await this.run(() => api.artworkSetCoverFromMedia(artworkId, item.id), this.tr('Copertina aggiornata'))) {
-            delete this.thumbnails[artworkId]; await this.refresh();
-          }
-        } else if (await this.run(() => api.artworkAddGalleryFromMedia(artworkId, item.id, this.galleryCaption || null, this.galleryKind), this.tr('Fotografia aggiunta alla galleria'))) {
-          this.galleryImages = await api.listArtworkGallery(artworkId);
-          this.galleryCaption = '';
         }
       }
     } catch (error) { this.errorMessage = this.error(error); }
@@ -1136,17 +1272,58 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
   }
   async attachRaw(artworkId: string): Promise<void> {
-    if (this.busy) return;
-    try {
-      const selected = await open({ directory: false, multiple: false, title: this.tr('Scegli file RAW…'),
-        filters: [{ name: 'RAW', extensions: this.rawExtensions }] });
-      if (typeof selected !== 'string') return;
-      await this.run(() => api.attachArtworkRaw(artworkId, selected), this.tr('File RAW allegato'));
-    } catch (error) { this.errorMessage = this.error(error); }
+    await this.changeRaw(artworkId, false);
   }
   async removeRaw(artworkId: string): Promise<void> {
-    if (!(await confirmed(this.tr('Rimuovere il file RAW allegato? Il file dell’archivio verrà eliminato.')))) return;
-    await this.run(() => api.removeArtworkRaw(artworkId), this.tr('File RAW rimosso'));
+    await this.changeRaw(artworkId, true);
+  }
+  private async changeRaw(artworkId: string, removing: boolean): Promise<void> {
+    if (this.busy || this.loading || !this.initialized || !this.artworkDialog ||
+        this.artworkDraft.id !== artworkId || !this.editingArtwork) return;
+    const draft = this.artworkDraft;
+    const artworks = this.artworks;
+    const artwork = this.editingArtwork;
+    const rawIndex = this.rawByArtwork;
+    const raw = rawIndex[artworkId];
+    if (removing && !raw) return;
+    const snapshot = JSON.stringify(raw);
+    const section = this.section;
+    const current = () => this.initialized && !this.loading && this.artworkDialog &&
+      this.section === section && this.artworkDraft === draft && draft.id === artworkId &&
+      this.artworks === artworks && this.editingArtwork === artwork &&
+      this.rawByArtwork === rawIndex && JSON.stringify(rawIndex[artworkId]) === snapshot;
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      let selected: string | null = null;
+      if (removing) {
+        if (!(await confirmed(this.tr('Rimuovere il file RAW allegato? Il file dell’archivio verrà eliminato.') +
+            '\n\n' + raw.original_name)) || !current()) return;
+      } else {
+        const path = await open({ directory: false, multiple: false, title: this.tr('Scegli file RAW…'),
+          filters: [{ name: 'RAW', extensions: this.rawExtensions }] });
+        if (typeof path !== 'string' || !path || !current()) return;
+        selected = path;
+        if (raw && (!(await confirmed(this.tr('Sostituisci file RAW…') + ': ' +
+            raw.original_name + ' → ' + this.fileName(path) + '?')) || !current())) return;
+      }
+      this.errorMessage = ''; this.notice = '';
+      try {
+        if (removing) await api.removeArtworkRaw(artworkId);
+        else if (selected !== null) await api.attachArtworkRaw(artworkId, selected);
+      } catch (error) {
+        try { await this.refresh(); } catch { /* preserve the original error */ }
+        this.errorMessage = this.error(error);
+        return;
+      }
+      await this.refresh();
+      if (!this.errorMessage) this.notice = this.tr(removing ? 'File RAW rimosso' : 'File RAW allegato');
+    } catch (error) {
+      this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   async exportRaw(artworkId: string): Promise<void> {
     const raw = this.rawByArtwork[artworkId];
@@ -1188,7 +1365,7 @@ export class AppComponent implements OnInit {
   }
   editArtwork(a: Artwork): void {
     this.artworkDraft = {
-      id: a.id, code: a.code, title: a.title, year: a.year, technique: a.technique,
+      id: a.id, expected_updated_at: a.updated_at, code: a.code, title: a.title, year: a.year, technique: a.technique,
       support: a.support, width_cm: a.width_cm, height_cm: a.height_cm,
       depth_cm: a.depth_cm, description: a.description, location: a.location, status: a.status,
       signed: a.signed, final_varnish: a.final_varnish, framed: a.framed,
@@ -1204,6 +1381,7 @@ export class AppComponent implements OnInit {
     this.artworkDraft = { ...this.artworkDraft, ...priced };
     if (this.artworkDraft.id) {
       if (await this.run(() => api.saveArtwork(this.artworkDraft), this.tr('Opera salvata'))) this.artworkDialog = false;
+      else await this.refreshAfterStaleEdit();
       return;
     }
     let sale: NewArtworkInput['sale'] = null;
@@ -1290,15 +1468,54 @@ export class AppComponent implements OnInit {
   }
 
   /** One confirmation for the whole selection, then the records are deleted one after the other. */
-  private async deleteMany(steps: (() => Promise<void>)[], success: string): Promise<boolean> {
-    return this.run(async () => {
-      let done = 0;
-      try { for (const step of steps) { await step(); done++; } }
-      catch (error) {
-        await this.refresh();
-        throw new Error(`${done}/${steps.length} ${this.tr('eliminati')}: ${this.error(error)}`);
+  private async confirmCertificateDeletion(
+    items: Certificate[], isCurrent: () => boolean, ask: () => Promise<boolean>, success: string
+  ): Promise<void> {
+    if (this.busy || this.loading || !this.initialized || this.section !== 'certificates' ||
+        !items.length || !isCurrent() || !items.every(c => this.certificates.includes(c))) return;
+    const certificates = this.certificates;
+    const selected = this.selectedCertificate;
+    const preview = this.certificatePreview;
+    const snapshot = JSON.stringify(items);
+    const targets = items.map(c => ({ id: c.id }));
+    const current = () => this.initialized && !this.loading && this.section === 'certificates' &&
+      this.certificates === certificates && this.selectedCertificate === selected &&
+      this.certificatePreview === preview && isCurrent() &&
+      items.every(c => certificates.includes(c)) && JSON.stringify(items) === snapshot;
+    const deleted = new Set<string>();
+    let attempted = false;
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await ask()) || !current()) return;
+      this.errorMessage = ''; this.notice = '';
+      for (const c of targets) {
+        attempted = true;
+        await api.deleteCertificate(c.id);
+        deleted.add(c.id);
       }
-    }, success);
+      await this.refresh();
+      this.notice = this.tr(success);
+    } catch (error) {
+      if (attempted) {
+        try { await this.refresh(); } catch { /* preserve the original error */ }
+      }
+      const detail = this.tr(this.error(error));
+      this.errorMessage = targets.length > 1 && attempted
+        ? `${deleted.size}/${targets.length} ${this.tr('eliminati')}: ${detail}`
+        : detail;
+    } finally {
+      for (const id of deleted) {
+        this.selectedCertificateIds.delete(id);
+        if (this.selectedCertificate?.id === id) {
+          this.selectedCertificate = null;
+          this.selectedSnapshot = null;
+          this.certificatePreview = false;
+        }
+      }
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   async deleteSelectedArtworks(): Promise<void> {
     const items = this.pickedArtworks;
@@ -1323,19 +1540,22 @@ export class AppComponent implements OnInit {
 
   async deleteSelectedCertificates(): Promise<void> {
     const items = this.pickedCertificates;
-    if (!items.length) return;
+    const current = () => {
+      const picked = this.pickedCertificates;
+      return picked.length === items.length && items.every((c, i) => picked[i] === c);
+    };
     const none: DeletionImpact = { certificates: [], sales: [], receipts: 0, attachments: 0 };
-    if (!(await confirmed(bulkDeletionMessage('certificates', items.map(c => `${c.serial} (${c.artwork_title})`), none, this.formatters())))) return;
-    if (await this.deleteMany(items.map(c => () => api.deleteCertificate(c.id)), 'Certificati eliminati')) {
-      items.forEach(c => { this.selectedCertificateIds.delete(c.id); if (this.selectedCertificate?.id === c.id) this.selectedCertificate = null; });
-    }
+    await this.confirmCertificateDeletion(items, current,
+      async () => await confirmed(bulkDeletionMessage('certificates', items.map(c => `${c.serial} (${c.artwork_title})`), none, this.formatters())),
+      'Certificati eliminati');
   }
   private formatters() {
     return { t: (key: string) => this.tr(key), money: (cents: number) => this.euros(cents), date: (value: string) => this.date(value) };
   }
   async deleteCertificate(c: Certificate): Promise<void> {
-    if (!(await confirmed(`${this.tr('Eliminare il certificato')} ${c.serial} (${c.artwork_title})?\n\n${this.tr('L’opera e la sua vendita non vengono modificate. Questa operazione non è reversibile.')}`))) return;
-    if (await this.run(() => api.deleteCertificate(c.id), 'Certificato eliminato') && this.selectedCertificate?.id === c.id) this.selectedCertificate = null;
+    await this.confirmCertificateDeletion([c], () => this.certificates.includes(c),
+      async () => await confirmed(`${this.tr('Eliminare il certificato')} ${c.serial} (${c.artwork_title})?\n\n${this.tr('L’opera e la sua vendita non vengono modificate. Questa operazione non è reversibile.')}`),
+      'Certificato eliminato');
   }
   private async pickPhoto(title: string): Promise<string | null> {
     const selected = await open({
@@ -1345,22 +1565,57 @@ export class AppComponent implements OnInit {
     return typeof selected === 'string' ? selected : null;
   }
   async chooseCoverPhoto(artwork: Artwork): Promise<void> {
-    if (this.busy || !this.initialized) return;
+    if (this.busy || this.loading || !this.initialized || !this.artworks.includes(artwork) ||
+        (this.artworkDialog && this.artworkDraft.id !== artwork.id)) return;
+    const section = this.section;
+    const dialog = this.artworkDialog;
+    const draft = this.artworkDraft;
+    const artworks = this.artworks;
+    const snapshot = JSON.stringify(artwork);
+    const sameView = () => this.initialized && !this.loading && this.section === section &&
+      this.artworkDialog === dialog && this.artworkDraft === draft &&
+      (!dialog || draft.id === artwork.id);
+    const current = () => sameView() && this.artworks === artworks &&
+      artworks.includes(artwork) && JSON.stringify(artwork) === snapshot;
+    this.busy = true;
     try {
+      this.change.detectChanges();
       const path = await this.pickPhoto(this.tr('Foto'));
-      if (!path) return;
-      const [item] = await this.importToLibrary([path]);
-      if (!item) return;
-      if (!(await this.run(() => api.artworkSetCoverFromMedia(artwork.id, item.id), this.tr('Immagine principale salvata')))) return;
-      this.sessionImports.delete(item.id);
+      if (!path || !current()) return;
+      if (artwork.image_path && (!(await confirmed(this.tr('Cambia copertina…') + ': ' +
+          artwork.title + '\n' + this.fileName(artwork.image_path) + ' → ' + this.fileName(path) + '?')) || !current())) return;
+      this.errorMessage = ''; this.notice = '';
+      // Existing artwork imports belong to the library, not an unsaved artwork session.
+      const result = await api.mediaImport([path]);
+      if (result.failed.length) {
+        this.errorMessage = result.failed.map(f => `${f.path}: ${f.message}`).join(' · ');
+        return;
+      }
+      const [item] = result.imported;
+      if (!item || !current()) return;
+      delete this.thumbnails[artwork.id];
+      try {
+        await api.artworkSetCoverFromMedia(artwork.id, item.id);
+      } catch (error) {
+        try { await this.refresh(); } catch { /* preserve original error */ }
+        this.errorMessage = this.error(error);
+        return;
+      }
+      await this.refresh();
+      if (this.errorMessage) return;
+      this.notice = this.tr('Immagine principale salvata');
+      if (!sameView() || !this.artworks.some(a => a.id === artwork.id)) return;
+      const refreshed = this.artworks;
+      const source = await api.mediaPreview(item.id, 1400);
+      if (!sameView() || this.artworks !== refreshed) return;
       const reload = async () => { delete this.thumbnails[artwork.id]; await this.refresh(); };
-      await reload();
-      // The picture is in the library: it can be cropped and corrected right away.
-      await this.openPhotoEditor(item.id, item.title || item.original_name, reload);
+      this.photoEditor = { mediaId: item.id, label: item.title || item.original_name, source, done: reload };
     } catch (error) {
       this.errorMessage = this.error(error);
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
     }
-    this.change.detectChanges();
   }
   async openGallery(artwork: Artwork): Promise<void> {
     if (this.busy) return;
@@ -1379,6 +1634,8 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
   }
   closeGallery(): void {
+    this.galleryFileOperation = null;
+    if (this.libraryPicker?.purpose === 'existing-gallery') this.libraryPicker = null;
     this.galleryArtwork = null;
     this.galleryImages = [];
     this.galleryPreviews = {};
@@ -1390,39 +1647,154 @@ export class AppComponent implements OnInit {
     this.newGallery = this.newGallery.map((p, i) => i === index ? { ...p, kind } : p);
   }
   async setGalleryKind(image: GalleryImage, kind: PhotoKind): Promise<void> {
-    if (this.busy || image.kind === kind) return;
-    await this.run(async () => {
-      const saved = await api.updateArtworkGalleryKind(image.id, kind);
-      this.galleryImages = this.galleryImages.map(i => i.id === image.id ? saved : i);
-    }, this.tr('Tipo di fotografia aggiornato'));
+    if (image.kind === kind || !PHOTO_KINDS.some(item => item.code === kind)) return;
+    await this.updateGalleryMetadata(image, 'kind', kind);
   }
   startGalleryCaptionEdit(image: GalleryImage): void {
-    if (this.busy) return;
+    if (!this.initialized || this.loading || this.busy ||
+        this.galleryArtwork?.id !== image.artwork_id || !this.galleryImages.includes(image)) return;
     this.editingGalleryCaptionId = image.id;
     this.editingGalleryCaption = image.caption ?? '';
+    this.editingGalleryCaptionSnapshot = JSON.stringify(image);
   }
   cancelGalleryCaptionEdit(): void {
     this.editingGalleryCaptionId = null;
     this.editingGalleryCaption = '';
+    this.editingGalleryCaptionSnapshot = null;
   }
   async saveGalleryCaption(image: GalleryImage): Promise<void> {
-    if (this.editingGalleryCaptionId !== image.id || this.galleryArtwork?.id !== image.artwork_id) return;
-    const caption = this.editingGalleryCaption;
-    await this.run(async () => {
-      const saved = await api.updateArtworkGalleryCaption(image.id, caption);
-      if (this.galleryArtwork?.id === saved.artwork_id) {
-        this.galleryImages = this.galleryImages.map(item => item.id === saved.id ? saved : item);
+    if (this.editingGalleryCaptionId !== image.id ||
+        this.editingGalleryCaptionSnapshot !== JSON.stringify(image)) return;
+    await this.updateGalleryMetadata(image, 'caption', this.editingGalleryCaption);
+  }
+  private async updateGalleryMetadata(image: GalleryImage, field: 'caption' | 'kind', value: string): Promise<void> {
+    const artwork = this.galleryArtwork;
+    const images = this.galleryImages;
+    if (!this.initialized || this.loading || this.busy || !artwork ||
+        image.artwork_id !== artwork.id || !images.includes(image)) return;
+    const section = this.section;
+    const snapshot = JSON.stringify(images);
+    const caption = value.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '') || null;
+    const expected = images.map(item => item === image ? {
+      ...item, ...(field === 'caption' ? { caption } : { kind: value })
+    } : item);
+    const operation = {};
+    this.galleryFileOperation = operation;
+    const current = () => this.galleryFileOperation === operation && this.initialized && !this.loading &&
+      this.section === section && this.galleryArtwork === artwork && this.galleryImages === images &&
+      JSON.stringify(images) === snapshot;
+    const stale = () => this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+    this.busy = true;
+    this.errorMessage = ''; this.notice = '';
+    try {
+      this.change.detectChanges();
+      const before = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      if (JSON.stringify(before) !== snapshot) {
+        this.galleryImages = before;
         this.cancelGalleryCaptionEdit();
+        this.errorMessage = stale();
+        return;
       }
-    }, this.tr('Didascalia aggiornata'));
+      if (field === 'caption' && (this.editingGalleryCaptionId !== image.id ||
+          this.editingGalleryCaption !== value || this.editingGalleryCaptionSnapshot !== JSON.stringify(image))) return;
+      let saved: GalleryImage;
+      try {
+        saved = field === 'caption' ? await api.updateArtworkGalleryCaption(image.id, value) :
+          await api.updateArtworkGalleryKind(image.id, value as PhotoKind);
+      } catch (error) {
+        if (current()) {
+          this.errorMessage = this.error(error);
+          try {
+            const updated = await api.listArtworkGallery(artwork.id);
+            if (current()) {
+              this.galleryImages = updated;
+              if (JSON.stringify(updated) !== snapshot) this.cancelGalleryCaptionEdit();
+            }
+          } catch { /* preserve original error */ }
+        }
+        return;
+      }
+      if (!current()) return;
+      const updated = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      this.galleryImages = updated;
+      this.cancelGalleryCaptionEdit();
+      if (JSON.stringify(saved) !== JSON.stringify(expected[images.indexOf(image)]) ||
+          JSON.stringify(updated) !== JSON.stringify(expected)) {
+        this.errorMessage = stale();
+        return;
+      }
+      this.notice = this.tr(field === 'caption' ? 'Didascalia aggiornata' : 'Tipo di fotografia aggiornato');
+    } catch (error) {
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      if (this.galleryFileOperation === operation) this.galleryFileOperation = null;
+      this.busy = false;
+      this.change.detectChanges();
+    }
   }
   async moveGalleryPhoto(image: GalleryImage, direction: 'up' | 'down'): Promise<void> {
     const artwork = this.galleryArtwork;
-    if (!artwork || this.busy || image.artwork_id !== artwork.id) return;
-    const moved = await this.run(() => api.moveArtworkGalleryImage(artwork.id, image.id, direction),
-      this.tr('Ordine fotografie aggiornato'));
-    if (moved && this.galleryArtwork?.id === artwork.id) {
-      this.galleryImages = await api.listArtworkGallery(artwork.id);
+    const images = this.galleryImages;
+    if (!this.initialized || this.loading || this.busy || !artwork ||
+        image.artwork_id !== artwork.id || !images.includes(image) ||
+        (direction !== 'up' && direction !== 'down')) return;
+    const index = images.indexOf(image);
+    const neighbor = index + (direction === 'up' ? -1 : 1);
+    if (neighbor < 0 || neighbor >= images.length) return;
+    const section = this.section;
+    const snapshot = JSON.stringify(images);
+    const expected = images.map(item => item.id);
+    [expected[index], expected[neighbor]] = [expected[neighbor], expected[index]];
+    const operation = {};
+    this.galleryFileOperation = operation;
+    const current = () => this.galleryFileOperation === operation && this.initialized && !this.loading &&
+      this.section === section && this.galleryArtwork === artwork && this.galleryImages === images &&
+      JSON.stringify(images) === snapshot;
+    const stale = () => this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+    this.busy = true;
+    this.errorMessage = ''; this.notice = '';
+    try {
+      this.change.detectChanges();
+      // Confirm the displayed neighbor is still current before issuing the relative move.
+      const before = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      if (JSON.stringify(before) !== snapshot) {
+        this.galleryImages = before;
+        this.cancelGalleryCaptionEdit();
+        this.errorMessage = stale();
+        return;
+      }
+      try {
+        await api.moveArtworkGalleryImage(artwork.id, image.id, direction);
+      } catch (error) {
+        // A lost response does not authorize repeating a relative move.
+        if (current()) {
+          this.errorMessage = this.error(error);
+          try {
+            const updated = await api.listArtworkGallery(artwork.id);
+            if (current()) this.galleryImages = updated;
+          } catch { /* preserve original error */ }
+        }
+        return;
+      }
+      if (!current()) return;
+      const updated = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      this.galleryImages = updated;
+      if (JSON.stringify(updated.map(item => item.id)) !== JSON.stringify(expected) ||
+          updated.some((item, position) => item.artwork_id !== artwork.id || item.sort_order !== position + 1)) {
+        this.cancelGalleryCaptionEdit();
+        this.errorMessage = stale();
+        return;
+      }
+      this.notice = this.tr('Ordine fotografie aggiornato');
+    } catch (error) {
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      if (this.galleryFileOperation === operation) this.galleryFileOperation = null;
+      this.busy = false;
       this.change.detectChanges();
     }
   }
@@ -1438,21 +1810,71 @@ export class AppComponent implements OnInit {
   }
   async addGalleryPhoto(): Promise<void> {
     const artwork = this.galleryArtwork;
-    if (!artwork || this.busy || this.galleryImages.length >= 20) return;
+    const artworks = this.artworks;
+    const entry = artworks.find(a => a.id === artwork?.id);
+    const images = this.galleryImages;
+    if (!this.initialized || this.loading || !artwork || !entry || this.busy || images.length >= 20) return;
+    const section = this.section;
+    const snapshot = JSON.stringify(images);
+    const artworkSnapshot = JSON.stringify(entry);
+    const caption = this.galleryCaption;
+    const kind = this.galleryKind;
+    const operation = {};
+    this.galleryFileOperation = operation;
+    const current = () => this.galleryFileOperation === operation && this.initialized && !this.loading &&
+      this.section === section && this.galleryArtwork === artwork && this.artworks === artworks &&
+      artworks.includes(entry) && JSON.stringify(entry) === artworkSnapshot &&
+      this.galleryImages === images && JSON.stringify(images) === snapshot && images.length < 20 &&
+      this.galleryCaption === caption && this.galleryKind === kind;
+    this.busy = true;
     try {
+      this.change.detectChanges();
       const path = await this.pickPhoto(this.tr('Aggiungi fotografia'));
-      if (!path || this.galleryArtwork?.id !== artwork.id) return;
-      const [item] = await this.importToLibrary([path]);
-      if (!item) return;
-      if (await this.run(() => api.artworkAddGalleryFromMedia(artwork.id, item.id, this.galleryCaption || null, this.galleryKind), this.tr('Fotografia aggiunta alla galleria'))) {
-        this.sessionImports.delete(item.id);
-        this.galleryImages = await api.listArtworkGallery(artwork.id);
-        this.galleryCaption = '';
+      if (!path || !current()) return;
+      this.errorMessage = ''; this.notice = '';
+      // Keep imports for existing artworks in the library, even when the gallery closes.
+      const result = await api.mediaImport([path]);
+      if (!current()) return;
+      if (result.failed.length) {
+        this.errorMessage = result.failed.map(f => f.path + ': ' + f.message).join(' · ');
+        return;
       }
+      const [item] = result.imported;
+      if (result.imported.length !== 1 || !item || item.state !== 'ACTIVE') return;
+      const detail = await api.mediaDetail(item.id);
+      if (!current()) return;
+      if (detail.item.id !== item.id || detail.item.state !== 'ACTIVE' ||
+          detail.item.current_revision_id !== item.current_revision_id ||
+          detail.item.image_path !== item.image_path || detail.item.original_name !== item.original_name) {
+        this.errorMessage = this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+        return;
+      }
+      try {
+        await api.artworkAddGalleryFromMedia(artwork.id, item.id, caption || null, kind);
+      } catch (error) {
+        // Read back an uncertain write; never repeat it automatically.
+        if (current()) {
+          this.errorMessage = this.error(error);
+          try {
+            const updated = await api.listArtworkGallery(artwork.id);
+            if (current()) this.galleryImages = updated;
+          } catch { /* preserve original error */ }
+        }
+        return;
+      }
+      if (!current()) return;
+      const updated = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      this.galleryImages = updated;
+      this.galleryCaption = '';
+      this.notice = this.tr('Fotografia aggiunta alla galleria');
     } catch (error) {
-      this.errorMessage = this.error(error);
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      if (this.galleryFileOperation === operation) this.galleryFileOperation = null;
+      this.busy = false;
+      this.change.detectChanges();
     }
-    this.change.detectChanges();
   }
   // Keep the archive busy while consent is pending. A closed/reopened editor,
   // changed photo list or another record must never inherit that consent.
@@ -1470,47 +1892,163 @@ export class AppComponent implements OnInit {
   async makeGalleryPrimary(image: GalleryImage): Promise<void> {
     const artwork = this.galleryArtwork;
     const images = this.galleryImages;
-    const isCurrent = () => !!artwork && this.galleryArtwork === artwork &&
-      image.artwork_id === artwork.id && this.galleryImages === images && images.includes(image);
-    if (!artwork || !(await this.confirmPhotoChange(this.tr('Impostare questa foto come principale? La precedente, se presente, resterà in galleria. La didascalia della foto scelta non verrà trasferita.'), isCurrent))) return;
-    if (this.busy || !isCurrent()) return;
-    const promoted = await this.run(async () => {
-      await api.promoteArtworkGalleryImage(artwork.id, image.id);
-      // Refresh must reload the cover instead of reusing the previous thumbnail.
-      delete this.thumbnails[artwork.id];
-    }, this.tr('Fotografia principale aggiornata'));
-    if (!promoted || !isCurrent()) return;
+    const archive = this.artworks;
+    if (!this.initialized || this.loading || this.busy || !artwork ||
+        image.artwork_id !== artwork.id || !images.includes(image) ||
+        !image.image_path || artwork.image_path === image.image_path) return;
+    const section = this.section;
+    const artworkSnapshot = JSON.stringify(artwork);
+    const gallerySnapshot = JSON.stringify(images);
+    const expected = artwork.image_path ? images.map(item => item === image ?
+      { ...item, image_path: artwork.image_path, caption: null, kind: 'OTHER' } : item) :
+      images.filter(item => item !== image);
+    const operation = {};
+    this.galleryFileOperation = operation;
+    const current = () => this.galleryFileOperation === operation && this.initialized && !this.loading &&
+      this.section === section && this.galleryArtwork === artwork && this.galleryImages === images &&
+      this.artworks === archive && JSON.stringify(artwork) === artworkSnapshot &&
+      JSON.stringify(images) === gallerySnapshot;
+    const stale = () => this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+    this.busy = true;
+    this.errorMessage = ''; this.notice = '';
     try {
-      const updated = await api.listArtworkGallery(artwork.id);
-      if (!isCurrent()) return;
-      this.galleryArtwork = this.artworks.find(item => item.id === artwork.id) ?? artwork;
-      this.galleryPreviews = {};
-      this.cancelGalleryCaptionEdit();
-      this.galleryImages = updated;
-      if (updated.length) await this.loadGalleryPreview(updated[0]);
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Impostare questa foto come principale? La precedente, se presente, resterà in galleria. La didascalia della foto scelta non verrà trasferita.'))) || !current()) return;
+      let [latestArtworks, latestImages] = await Promise.all([
+        api.listArtworks(), api.listArtworkGallery(artwork.id)
+      ]);
+      if (!current()) return;
+      const applyReadback = () => {
+        const latest = latestArtworks.find(item => item.id === artwork.id) ?? null;
+        if (latest?.image_path !== artwork.image_path) delete this.thumbnails[artwork.id];
+        this.artworks = latestArtworks;
+        this.galleryArtwork = latest;
+        this.galleryImages = latest ? latestImages : [];
+        this.galleryPreviews = {};
+        this.cancelGalleryCaptionEdit();
+      };
+      if (JSON.stringify(latestArtworks.find(item => item.id === artwork.id)) !== artworkSnapshot ||
+          JSON.stringify(latestImages) !== gallerySnapshot) {
+        applyReadback();
+        this.errorMessage = stale();
+        return;
+      }
+      // A lost response might still mean the swap was committed. Invalidate the
+      // cached cover before dispatch, and never retry an uncertain write.
+      delete this.thumbnails[artwork.id];
+      let writeFailed = false;
+      let failure = '';
+      try {
+        await api.promoteArtworkGalleryImage(artwork.id, image.id);
+      } catch (error) {
+        writeFailed = true;
+        failure = this.error(error);
+      }
+      if (!current()) return;
+      try {
+        [latestArtworks, latestImages] = await Promise.all([
+          api.listArtworks(), api.listArtworkGallery(artwork.id)
+        ]);
+      } catch (error) {
+        if (current()) this.errorMessage = writeFailed ? failure : this.error(error);
+        return;
+      }
+      if (!current()) return;
+      const latest = latestArtworks.find(item => item.id === artwork.id);
+      const verified = !!latest && latest.image_path === image.image_path &&
+        latest.updated_at !== artwork.updated_at &&
+        JSON.stringify({ ...latest, image_path: artwork.image_path, updated_at: artwork.updated_at }) === artworkSnapshot &&
+        JSON.stringify(latestImages) === JSON.stringify(expected);
+      // Preview failures do not hide an otherwise readable archive.
+      const [cover, firstPreview] = await Promise.all([
+        latest?.image_path ? api.artworkImage(artwork.id).catch(() => null) : Promise.resolve(null),
+        latestImages.length ? api.artworkGalleryImageData(latestImages[0].id).catch(() => null) : Promise.resolve(null)
+      ]);
+      if (!current()) return;
+      applyReadback();
+      if (cover) this.thumbnails[artwork.id] = cover;
+      if (latest && firstPreview && latestImages.length) this.galleryPreviews[latestImages[0].id] = firstPreview;
+      if (writeFailed || !verified) {
+        this.errorMessage = writeFailed ? failure : stale();
+        return;
+      }
+      this.notice = this.tr('Fotografia principale aggiornata');
     } catch (error) {
-      if (isCurrent()) this.errorMessage = this.error(error);
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      if (this.galleryFileOperation === operation) this.galleryFileOperation = null;
+      this.busy = false;
+      this.change.detectChanges();
     }
-    this.change.detectChanges();
   }
   async removeGalleryPhoto(image: GalleryImage): Promise<void> {
     const artwork = this.galleryArtwork;
     const images = this.galleryImages;
-    const isCurrent = () => !!artwork && this.galleryArtwork === artwork &&
-      image.artwork_id === artwork.id && this.galleryImages === images && images.includes(image);
-    if (!artwork || !(await this.confirmPhotoChange(this.tr('Eliminare questa fotografia aggiuntiva?'), isCurrent))) return;
-    if (this.busy || !isCurrent()) return;
-    if (!(await this.run(() => api.deleteArtworkGalleryImage(image.id), this.tr('Fotografia eliminata'))) || !isCurrent()) return;
+    if (!this.initialized || this.loading || this.busy || !artwork ||
+        image.artwork_id !== artwork.id || !images.includes(image)) return;
+    const section = this.section;
+    const snapshot = JSON.stringify(images);
+    const expected = JSON.stringify(images.filter(item => item !== image));
+    const operation = {};
+    this.galleryFileOperation = operation;
+    const current = () => this.galleryFileOperation === operation && this.initialized && !this.loading &&
+      this.section === section && this.galleryArtwork === artwork && this.galleryImages === images &&
+      JSON.stringify(images) === snapshot;
+    const stale = () => this.tr('La scheda è cambiata dopo l’apertura. Chiudi e riapri la modifica per vedere i dati aggiornati.');
+    this.busy = true;
+    this.errorMessage = ''; this.notice = '';
     try {
-      const updated = await api.listArtworkGallery(artwork.id);
-      if (!isCurrent()) return;
-      delete this.galleryPreviews[image.id];
-      if (this.editingGalleryCaptionId === image.id) this.cancelGalleryCaptionEdit();
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Eliminare questa fotografia aggiuntiva?'))) || !current()) return;
+      const before = await api.listArtworkGallery(artwork.id);
+      if (!current()) return;
+      if (JSON.stringify(before) !== snapshot) {
+        this.galleryImages = before;
+        this.galleryPreviews = {};
+        this.cancelGalleryCaptionEdit();
+        this.errorMessage = stale();
+        return;
+      }
+      // The write may have succeeded even if its IPC response was lost.
+      // Keep the lock through readback and never repeat the deletion.
+      let writeFailed = false;
+      let failure = '';
+      try {
+        await api.deleteArtworkGalleryImage(image.id);
+      } catch (error) {
+        writeFailed = true;
+        failure = this.error(error);
+      }
+      if (!current()) return;
+      let updated;
+      try {
+        updated = await api.listArtworkGallery(artwork.id);
+      } catch (error) {
+        if (current()) this.errorMessage = writeFailed ? failure : this.error(error);
+        return;
+      }
+      if (!current()) return;
+      const verified = JSON.stringify(updated) === expected;
       this.galleryImages = updated;
+      if (verified) {
+        delete this.galleryPreviews[image.id];
+        if (this.editingGalleryCaptionId === image.id) this.cancelGalleryCaptionEdit();
+      } else {
+        this.galleryPreviews = {};
+        this.cancelGalleryCaptionEdit();
+      }
+      if (writeFailed || !verified) {
+        this.errorMessage = writeFailed ? failure : stale();
+        return;
+      }
+      this.notice = this.tr('Fotografia eliminata');
     } catch (error) {
-      if (isCurrent()) this.errorMessage = this.error(error);
+      if (current()) this.errorMessage = this.error(error);
+    } finally {
+      if (this.galleryFileOperation === operation) this.galleryFileOperation = null;
+      this.busy = false;
+      this.change.detectChanges();
     }
-    this.change.detectChanges();
   }
   initials(c: Collector): string {
     return ((c.first_name.slice(0, 1) + (c.last_name ?? '').slice(0, 1)) || c.name.slice(0, 1)).toUpperCase();
@@ -1526,7 +2064,7 @@ export class AppComponent implements OnInit {
   }
   editCollector(c: Collector): void {
     this.collectorDraft = {
-      id: c.id, first_name: c.first_name, last_name: c.last_name, email: c.email, phone: c.phone,
+      id: c.id, expected_updated_at: c.updated_at, first_name: c.first_name, last_name: c.last_name, email: c.email, phone: c.phone,
       address: c.address, notes: c.notes, birth_date: c.birth_date, birth_time: c.birth_time,
       birth_place: c.birth_place, instagram: c.instagram, facebook: c.facebook, tiktok: c.tiktok,
       website: c.website, linkedin: c.linkedin
@@ -1557,6 +2095,7 @@ export class AppComponent implements OnInit {
   async saveCollector(): Promise<void> {
     if (this.collectorDraft.id) {
       if (await this.run(() => api.saveCollector(this.collectorDraft), this.tr('Collezionista salvato'))) this.collectorDialog = false;
+      else await this.refreshAfterStaleEdit();
       return;
     }
     const { id: _unused, ...record } = this.collectorDraft;
