@@ -27,7 +27,7 @@ import type { ArtworkOrder, CollectorFilter } from './archive-filters';
 import { PHOTO_KINDS } from './models';
 import { MenuState, SUPPORTS, TECHNIQUES, menuStateFor, valueFor } from './artwork-options';
 import { EXAMPLE_SIZES, MAX_HOURLY_RATE_CENTS, draftPriceFor, examplePriceCents, fixedPriceCentsFromEuros, hourlyRateFor, laborInputError, priceFieldsFor, priceModeOf, priceOf, validHours, valuePerHourCents } from './pricing';
-import type { PriceMethod, PriceMode, PriceRules } from './pricing';
+import type { PriceMode, PriceRules } from './pricing';
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
 import { badgeText, notificationContent } from './mail-sync';
 import { mailText } from './mail-i18n';
