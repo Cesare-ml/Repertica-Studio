@@ -103,7 +103,7 @@ test('import confirmation handlers wait, refuse cancellation and reject stale pr
       const host = {busy:false, initialized:true, section:'settings', settingsTab:name==='restoreSelectedBackup'?'backup':'export', batchState:name.includes('Batch')?state:null,
         batchPreview, metadataImport:{digest:'b',artworks:[{}]}, metadataSource:'source', restoreCandidate:{directory:'synthetic',verified:true},
         tr:x=>x, batchAction:async f=>f(), batchSession:{busy:false,state:structuredClone(state),preview:structuredClone(batchPreview),commitReviewed:async()=>{writes++;},reset:()=>{writes++;}},
-        syncBatch(){}, refresh:async()=>{}, loadAllocationPlan:async()=>{}, loadSchedule:async()=>{}, closeGallery(){},
+        syncBatch(){}, refresh:async()=>{}, loadAllocationPlan:async()=>{}, loadSchedule:async()=>{}, loadRestoredSettings:async()=>{}, loadRestoredCodePolicy:async()=>{}, closeGallery(){},
         clearMetadataImport(){cleared++;this.metadataImport=null;this.metadataSource=null;},
         change:{detectChanges(){}}, showMetadataImportError(e){throw e;}, error:e=>String(e)};
       const handler = new Function('confirmed','api','return ({'+code+'})')['call'](null,confirmed,api)[name];
@@ -233,7 +233,7 @@ test('restore owns the archive lock across native consent and replacement', asyn
       clearMetadataImport(){this.metadataImport=null;this.metadataSource=null;},
       closeGallery(){reads.push('close');},
       async refresh(){reads.push('archive');assert.equal(this.busy,true);assert.equal(this.selectedArtworkIds.size,0);assert.equal(this.selectedCollectorIds.size,0);assert.equal(this.selectedCertificateIds.size,0);assert.deepEqual(this.thumbnails,{});assert.deepEqual(this.collectorThumbs,{});await new Promise(resolve=>{finishRefresh=resolve;});if(scenario.endsWith('readback-error'))this.errorMessage='archive read failed';},
-      async loadAllocationPlan(){reads.push('allocation');assert.equal(this.busy,true);},async loadSchedule(){reads.push('schedule');assert.equal(this.busy,true);}};
+      async loadAllocationPlan(){reads.push('allocation');assert.equal(this.busy,true);},async loadSchedule(){reads.push('schedule');assert.equal(this.busy,true);},async loadRestoredSettings(){reads.push('settings');assert.equal(this.busy,true);},async loadRestoredCodePolicy(){reads.push('policy');assert.equal(this.busy,true);}};
     const pending=handler.call(host);
     const duplicate=handler.call(host);
     assert.equal(dialogs.length,1,scenario+' exclusive dialog');
@@ -269,7 +269,7 @@ test('restore owns the archive lock across native consent and replacement', asyn
     assert.equal(writes.length,submitted?1:0,scenario+' writes');
     if(submitted) assert.equal(host.restoreCandidate,null);
     else assert.ok(host.restoreCandidate,scenario+' candidate retained');
-    assert.deepEqual(reads,submitted?['close','archive','allocation','schedule']:[]);
+    assert.deepEqual(reads,submitted?['close','archive','allocation','schedule','settings','policy']:[]);
     if(scenario==='dialog-error') assert.match(host.errorMessage,/dialog failed/);
     if(['restore-error','restore-and-readback-error'].includes(scenario)) assert.match(host.errorMessage,/restore failed/);
     if(scenario.endsWith('readback-error')){assert.match(host.errorMessage,/archive read failed/);assert.match(host.errorMessage,/Rilettura archivio non riuscita/);assert.equal(host.initialized,false);assert.equal(host.notice,'');}

@@ -97,7 +97,7 @@ test('restore owns busy state and rechecks the inspected candidate after native 
       batchState: null, metadataImportUnknown: false, metadataImport: null, metadataSource: null,
       selectedArtworkIds:new Set(['old-art']), selectedCollectorIds:new Set(['old-collector']), selectedCertificateIds:new Set(['old-cert']), certificateRequest:0, receiptAttachmentLoadVersion:0, tr:x=>x, restoreCandidate: { directory: 'backup-A', verified: true }, lastRestore: { previousArchive: 'old-receipt' }, closeGallery() {},
       clearMetadataImport() { cleared++; this.metadataImport = null; this.metadataSource = null; },
-      refresh: async () => {}, loadAllocationPlan: async () => {}, loadSchedule: async () => {},
+      refresh: async () => {}, loadAllocationPlan: async () => {}, loadSchedule: async () => {}, loadRestoredSettings: async () => {}, loadRestoredCodePolicy: async () => {},
       error: String, change: { detectChanges() {} } };
     if (['preview-changed', 'source-changed', 'clear-preview'].includes(scenario)) {
       ctx.metadataImport = { digest: 'original' };

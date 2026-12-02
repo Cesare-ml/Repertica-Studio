@@ -128,6 +128,8 @@ export class AppComponent implements OnInit {
   ];
   section: Section = 'overview';
   initialized = false;
+  // A failed post-restore readback requires a fresh process, not another write.
+  archiveRecoveryError = '';
   loading = true;
   busy = false;
   errorMessage = '';
@@ -406,6 +408,7 @@ export class AppComponent implements OnInit {
     } catch { /* notifications are a convenience: the badge still shows the new mail */ }
   }
   async setMailNotifications(on: boolean): Promise<void> {
+    if (this.archiveRecoveryError || this.busy) return;
     try {
       this.settings = await api.saveSettings({ ...this.settings, mail_notifications: on });
       this.settingsDraft = { ...this.settingsDraft, mail_notifications: this.settings.mail_notifications };
@@ -450,6 +453,7 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
   }
   async installUpdate(skipBackup = false): Promise<void> {
+    if (this.archiveRecoveryError) return;
     const version = this.update?.version;
     if (!version || this.updateInstalling || this.busy) return;
     this.updateInstalling = true; this.updateProgress = null; this.errorMessage = '';
@@ -482,6 +486,7 @@ export class AppComponent implements OnInit {
     this.navigate('mail');
   }
   navigate(section: Section): void {
+    if (this.archiveRecoveryError) return;
     if (section !== this.section) {
       this.csvExportContext++;
       this.galleryFileOperation = null;
@@ -688,6 +693,7 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
   }
   private async run(action: () => Promise<unknown>, success: string): Promise<boolean> {
+    if (this.archiveRecoveryError) return false;
     if (this.busy) return false;
     this.busy = true; this.errorMessage = ''; this.notice = '';
     try {
@@ -1116,7 +1122,8 @@ export class AppComponent implements OnInit {
       this.closeGallery();
       const readErrors = [];
       // Some loaders report failures through errorMessage instead of rejecting.
-      for (const read of [() => this.refresh(), () => this.loadAllocationPlan(), () => this.loadSchedule()]) {
+      for (const read of [() => this.refresh(), () => this.loadAllocationPlan(), () => this.loadSchedule(),
+        () => this.loadRestoredSettings(), () => this.loadRestoredCodePolicy()]) {
         this.errorMessage = '';
         try { await read(); }
         catch (error) { this.errorMessage = this.error(error); }
@@ -1127,12 +1134,18 @@ export class AppComponent implements OnInit {
       if (readErrors.length) {
         this.errorMessage = [restoreError, this.tr('Rilettura archivio non riuscita dopo il ripristino. Riavvia Repertica Studio prima di proseguire.'), ...readErrors].filter(Boolean).join(' — ');
         this.initialized = false;
+        this.archiveRecoveryError = this.errorMessage;
       } else if (!restoreError && this.lastRestore) {
         this.notice = this.tr('Archivio ripristinato e verificato. Copia precedente:') + ' ' + this.lastRestore.previousArchive;
       }
     } catch (error) {
       // Ignore an obsolete consent-dialog error, but never hide uncertainty after submission.
-      if (submitted || (this.csvExportContext === context && this.section === 'settings' && this.settingsTab === 'backup')) {
+      if (submitted) {
+        this.initialized = false;
+        this.notice = '';
+        this.archiveRecoveryError = [this.errorMessage, this.error(error), this.tr('Rilettura archivio non riuscita dopo il ripristino. Riavvia Repertica Studio prima di proseguire.')].filter(Boolean).join(' — ');
+        this.errorMessage = this.archiveRecoveryError;
+      } else if (this.csvExportContext === context && this.section === 'settings' && this.settingsTab === 'backup') {
         this.errorMessage = this.error(error);
       }
     } finally {
@@ -1142,6 +1155,19 @@ export class AppComponent implements OnInit {
   }
   bytes(value: number): string {
     return new Intl.NumberFormat('it-IT', { maximumFractionDigits: 1 }).format(value / 1048576) + ' MiB';
+  }
+  private async loadRestoredSettings(): Promise<void> {
+    const stored = await api.getSettings();
+    this.settings = stored;
+    this.settingsDraft = {...stored};
+    this.rateEuro = stored.base_price_cm2_cents / 100;
+    this.defaultTaxPercent = stored.default_tax_bp / 100;
+    this.profileDraft = { name: '', alias: '', coefficient: stored.artist_coefficient };
+    this.languageChoice = stored.ui_language ?? 'system';
+    this.selectLanguage();
+  }
+  private async loadRestoredCodePolicy(): Promise<void> {
+    this.codePolicy = await api.getArchiveCodePolicy();
   }
   async loadFinanceYear(): Promise<void> {
     try {

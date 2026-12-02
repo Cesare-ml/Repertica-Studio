@@ -68,7 +68,7 @@ for (const scenario of ['picker-return','picker-return-error','inspect-return','
     const ctx = {busy:false,initialized:true,section:'settings',settingsTab:'backup',csvExportContext:0,
       batchState:null,metadataImportUnknown:false,metadataImport:null,metadataSource:null,restoreCandidate:previous,
       selectedArtworkIds:new Set(['old-art']), selectedCollectorIds:new Set(['old-collector']), selectedCertificateIds:new Set(['old-cert']), certificateRequest:0, receiptAttachmentLoadVersion:0, tr:x=>x, lastRestore:{previousArchive:'previous'}, errorMessage:'old error',notice:'old notice',error:String,
-      change:{detectChanges(){}}, closeGallery(){}, refresh:async()=>{},loadAllocationPlan:async()=>{},loadSchedule:async()=>{}};
+      change:{detectChanges(){}}, closeGallery(){}, refresh:async()=>{},loadAllocationPlan:async()=>{},loadSchedule:async()=>{},loadRestoredSettings:async()=>{},loadRestoredCodePolicy:async()=>{}};
     const reads=[],writes=[];
     const api={inspectBackup(path){reads.push(path);return inspection.promise;},
       restoreBackup(path){writes.push(path);return write.promise;}};
@@ -118,7 +118,7 @@ for (const scenario of ['picker-return','picker-return-error','inspect-return','
   });
 }
 
-for (const scenario of ['success','uncertain','malformed','refresh-reported','allocation-rejected','schedule-reported','uncertain-and-read-error']) {
+for (const scenario of ['success','uncertain','malformed','refresh-reported','allocation-rejected','schedule-reported','uncertain-and-read-error','settings-rejected','policy-rejected']) {
   test('restore readback: '+scenario, async () => {
     const reads=[], writes=[];
     const ctx={busy:false,initialized:true,section:'settings',settingsTab:'backup',csvExportContext:0,
@@ -138,17 +138,30 @@ for (const scenario of ['success','uncertain','malformed','refresh-reported','al
         if(scenario==='refresh-reported'||scenario==='uncertain-and-read-error')this.errorMessage='archive read failed';
       },
       async loadAllocationPlan(){reads.push('allocation');if(scenario==='allocation-rejected')throw Error('allocation read failed');},
-      async loadSchedule(){reads.push('schedule');if(scenario==='schedule-reported')this.errorMessage='schedule read failed';}
+      async loadSchedule(){reads.push('schedule');if(scenario==='schedule-reported')this.errorMessage='schedule read failed';},
+      selectLanguage(){reads.push('language');assert.equal(this.languageChoice,'de');}
     };
     const api={async restoreBackup(path){
       writes.push(path);
       if(scenario.startsWith('uncertain'))throw Error('restore IPC lost');
       return scenario==='malformed'?{}:{previousArchive:'saved-before-restore'};
-    }};
+    }, async getSettings(){reads.push('settings');assert.equal(ctx.busy,true);if(scenario==='settings-rejected')throw Error('settings read failed');return {artist_name:'Restored artist',artist_coefficient:3,base_price_cm2_cents:25,default_tax_bp:1200,ui_language:'de'};},
+      async getArchiveCodePolicy(){reads.push('policy');assert.equal(ctx.busy,true);if(scenario==='policy-rejected')throw Error('policy read failed');return {prefix:'NEW',scope:'YEAR',padding:5,separator:'-'};}};
+    for (const [name,end] of [['loadRestoredSettings','  private async loadRestoredCodePolicy'],['loadRestoredCodePolicy','  async loadFinanceYear']]) {
+      const first=source.indexOf('  private async '+name+'()'), last=source.indexOf(end,first+1);
+      assert.ok(first>=0 && last>first);
+      ctx[name]=new Function('api','return ({'+source.slice(first,last).replace('private async','async').replace('(): Promise<void>','()')+'}).'+name)(api);
+    }
     const restore=handler('restoreSelectedBackup','\n  bytes(',null,api,async()=>true);
     await restore.call(ctx);
     assert.deepEqual(writes,['backup-A']);
-    assert.deepEqual(reads,['close','archive','allocation','schedule']);
+    assert.deepEqual(reads,['close','archive','allocation','schedule','settings',...(scenario==='settings-rejected'?[]:['language']),'policy']);
+    if(scenario!=='settings-rejected'){
+      assert.equal(ctx.settings.artist_name,'Restored artist');assert.equal(ctx.settingsDraft.artist_name,'Restored artist');
+      assert.notEqual(ctx.settings,ctx.settingsDraft);assert.equal(ctx.rateEuro,.25);assert.equal(ctx.defaultTaxPercent,12);
+      assert.equal(ctx.profileDraft.coefficient,3);assert.equal(ctx.profileDraft.name,'');
+    }
+    if(scenario!=='policy-rejected')assert.equal(ctx.codePolicy.prefix,'NEW');
     assert.equal(ctx.restoreCandidate,null);
     assert.equal(ctx.busy,false);
     if(scenario==='success'){
@@ -162,9 +175,27 @@ for (const scenario of ['success','uncertain','malformed','refresh-reported','al
         assert.match(ctx.errorMessage,/Rilettura archivio non riuscita/);
         assert.match(ctx.errorMessage,/read failed/);
         assert.equal(ctx.initialized,false);
-      }
+        assert.equal(ctx.archiveRecoveryError,ctx.errorMessage);
+      } else assert.ok(!ctx.archiveRecoveryError);
     }
     await restore.call(ctx);
     assert.deepEqual(writes,['backup-A']);
   });
 }
+
+// The persistent recovery screen must not leave the old archive controls mounted.
+test('failed recovery blocks the UI and shared mutation runner', async () => {
+  const template=readFileSync(new URL('../src/app/app.component.html',import.meta.url),'utf8');
+  assert.ok(template.startsWith('<ng-container *ngIf="!archiveRecoveryError; else archiveRecoveryBlocked">'));
+  assert.match(template, /<\/ng-container>\s*<ng-template #archiveRecoveryBlocked>\s*<main class="workspace">\s*<div class="alerts" role="alert">\s*<div class="alert error">\{\{ archiveRecoveryError \}\}/);
+  const first=source.indexOf('  private async run(action:'), last=source.indexOf('  async verifyArtworkMedia()',first);
+  const code=source.slice(first,last).replace('private async run(action: () => Promise<unknown>, success: string): Promise<boolean>','async run(action, success)');
+  const run=new Function('return ({'+code+'}).run')();
+  let writes=0, reads=0;
+  const ctx={archiveRecoveryError:'restart required',busy:false,notice:'',errorMessage:'',change:{detectChanges(){}},refresh:async()=>{reads++;}};
+  assert.equal(await run.call(ctx,async()=>{writes++;},'success'),false);
+  assert.equal(writes,0);assert.equal(reads,0);assert.equal(ctx.archiveRecoveryError,'restart required');
+  ctx.archiveRecoveryError='';
+  assert.equal(await run.call(ctx,async()=>{writes++;},'success'),true);
+  assert.equal(writes,1);assert.equal(reads,1);
+});

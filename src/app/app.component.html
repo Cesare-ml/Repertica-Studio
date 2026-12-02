@@ -1,3 +1,4 @@
+<ng-container *ngIf="!archiveRecoveryError; else archiveRecoveryBlocked">
 <div class="shell">
   <aside class="sidebar">
     <div class="brand"><img class="brand-mark" src="assets/icons/repertica-mark.svg" width="39" height="39" alt=""><div><strong>Repertica</strong><span>STUDIO</span></div></div>
@@ -1186,3 +1187,11 @@
       <button class="primary action-glyph action-glyph--print" type="button" (click)="printCertificate(selectedCertificate)">{{ tr('Stampa / PDF') }}</button></div>
   </div>
 </div>
+</ng-container>
+<ng-template #archiveRecoveryBlocked>
+  <main class="workspace">
+    <div class="alerts" role="alert">
+      <div class="alert error">{{ archiveRecoveryError }}</div>
+    </div>
+  </main>
+</ng-template>
