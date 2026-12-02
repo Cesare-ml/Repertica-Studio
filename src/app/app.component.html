@@ -1045,7 +1045,7 @@
 
 <div class="overlay" *ngIf="selectedReceiptSale as sale" role="dialog" aria-modal="true" aria-labelledby="receipts-title">
   <div class="dialog"><div class="dialog-top"><h2 id="receipts-title">{{ tr('Incassi registrati') }} — {{ sale.artwork_title }}</h2>
-    <button type="button" class="close" (click)="selectedReceiptSale=null" [attr.aria-label]="tr('Chiudi')">×</button></div>
+    <button type="button" class="close" [disabled]="busy || loading" (click)="selectedReceiptSale=null" [attr.aria-label]="tr('Chiudi')">×</button></div>
     <p class="form-note">{{ tr('Gli incassi sono registrati manualmente e non verificati dalla banca.') }}</p>
     <p>{{ tr('Incassato') }}: <strong>{{ euros(balanceForSale(sale).received_cents) }}</strong> ·
       {{ tr('Da incassare') }}: <strong>{{ euros(balanceForSale(sale).outstanding_cents) }}</strong></p>
@@ -1110,15 +1110,15 @@
       <h3>{{ tr('Nuovo incasso') }}</h3>
       <div class="form-grid">
         <label><span>{{ tr('Importo incassato (€)') }}</span><input type="number" min="0.01" step="0.01"
-          [max]="balanceForSale(sale).outstanding_cents/100" [(ngModel)]="receiptDraft.amount_eur"></label>
-        <label><span>{{ tr('Data incasso') }}</span><input type="date" [(ngModel)]="receiptDraft.received_at"></label>
-        <label><span>{{ tr('Metodo') }}</span><select [(ngModel)]="receiptDraft.method">
+          [max]="balanceForSale(sale).outstanding_cents/100" [disabled]="busy || loading" [(ngModel)]="receiptDraft.amount_eur"></label>
+        <label><span>{{ tr('Data incasso') }}</span><input type="date" [disabled]="busy || loading" [(ngModel)]="receiptDraft.received_at"></label>
+        <label><span>{{ tr('Metodo') }}</span><select [disabled]="busy || loading" [(ngModel)]="receiptDraft.method">
           <option value="bank_transfer">{{ tr('Bonifico') }}</option><option value="cash">{{ tr('Contanti') }}</option>
           <option value="card">{{ tr('Carta') }}</option><option value="other">{{ tr('Altro') }}</option></select></label>
-        <label><span>{{ tr('Riferimento') }}</span><input maxlength="200" [(ngModel)]="receiptDraft.reference"></label>
-        <label class="full"><span>{{ tr('Note') }}</span><textarea maxlength="2000" rows="2" [(ngModel)]="receiptDraft.notes"></textarea></label>
+        <label><span>{{ tr('Riferimento') }}</span><input maxlength="200" [disabled]="busy || loading" [(ngModel)]="receiptDraft.reference"></label>
+        <label class="full"><span>{{ tr('Note') }}</span><textarea maxlength="2000" rows="2" [disabled]="busy || loading" [(ngModel)]="receiptDraft.notes"></textarea></label>
       </div>
-      <div class="dialog-bottom"><button type="button" class="primary action-glyph action-glyph--confirm" [disabled]="busy || !receiptDraft.amount_eur || !receiptDraft.received_at"
+      <div class="dialog-bottom"><button type="button" class="primary action-glyph action-glyph--confirm" [disabled]="busy || loading || !initialized || !receiptDraft.amount_eur || !receiptDraft.received_at"
         (click)="saveSaleReceipt()">{{ tr('Registra incasso') }}</button></div>
     </div>
   </div>

@@ -2895,19 +2895,77 @@ export class AppComponent implements OnInit {
     void this.loadReceiptAttachments(sale.id);
   }
   async saveSaleReceipt(): Promise<void> {
-    const sale=this.selectedReceiptSale;
-    const value=this.receiptDraft.amount_eur;
-    const cents=value===null?NaN:Math.round(value*100);
-    if (!sale || !Number.isFinite(cents) || !Number.isSafeInteger(cents) ||
-        cents<=0 || cents>this.balanceForSale(sale).outstanding_cents) {
-      this.errorMessage=this.tr('Importo incasso non valido');return;
+    if (this.busy || this.loading || !this.initialized || this.archiveRecoveryError) return;
+    const sale = this.selectedReceiptSale;
+    const balance = sale && this.balancesBySale[sale.id];
+    const draft = this.receiptDraft;
+    const value = draft.amount_eur;
+    const cents = typeof value === 'number' ? Math.round(value * 100) : NaN;
+    if (!sale || !balance || balance.sale_id !== sale.id ||
+        !this.sales.some(s => s.id === sale.id && s.amount_cents === sale.amount_cents) ||
+        balance.sale_cents !== sale.amount_cents ||
+        !Number.isSafeInteger(balance.received_cents) || balance.received_cents < 0 ||
+        !Number.isSafeInteger(balance.outstanding_cents) ||
+        balance.received_cents + balance.outstanding_cents !== balance.sale_cents ||
+        !Number.isSafeInteger(cents) || cents <= 0 || cents > 100_000_000_000 ||
+        cents > balance.outstanding_cents) {
+      this.errorMessage = this.tr('Importo incasso non valido'); return;
     }
-    const input: SaleReceiptInput={sale_id:sale.id,amount_cents:cents,
-      received_at:this.receiptDraft.received_at,method:this.receiptDraft.method,
-      reference:this.receiptDraft.reference,notes:this.receiptDraft.notes};
-    if (await this.run(()=>api.recordSaleReceipt(input),this.tr('Incasso registrato'))) {
-      const remaining=this.balanceForSale(sale).outstanding_cents;
-      this.receiptDraft.amount_eur=remaining>0?remaining/100:null;
+    const day = Date.parse(draft.received_at);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.received_at) || !Number.isFinite(day) ||
+        new Date(day).toISOString().slice(0, 10) !== draft.received_at ||
+        !['bank_transfer', 'cash', 'card', 'other'].includes(draft.method) ||
+        (draft.reference !== null && [...draft.reference].length > 200) ||
+        (draft.notes !== null && [...draft.notes].length > 2000)) {
+      this.errorMessage = this.tr('Dati incasso non validi'); return;
+    }
+    const input: SaleReceiptInput = {
+      sale_id: sale.id, amount_cents: cents, received_at: draft.received_at, method: draft.method,
+      reference: draft.reference?.trim() || null, notes: draft.notes?.trim() || null
+    };
+    const previousIds = new Set(this.receipts.map(r => r.id));
+    const received = balance.received_cents + cents;
+    this.busy = true; this.errorMessage = ''; this.notice = '';
+    try {
+      let saved: SaleReceipt | undefined;
+      let writeError = '';
+      try { saved = await api.recordSaleReceipt(input); }
+      catch (error) { writeError = this.error(error) || this.tr('Esito della registrazione incasso non verificabile. Riavvia Repertica Studio e controlla gli incassi registrati prima di riprovare.'); }
+      // A rejected IPC can still have committed. Never retry the write automatically.
+      try { await this.refresh(); }
+      catch (error) { this.errorMessage = this.error(error); }
+      const persisted = saved ? this.receipts.filter(r => r.id === saved?.id) : [];
+      const current = this.balancesBySale[sale.id];
+      const matches = saved && typeof saved.id === 'string' && !!saved.id && !previousIds.has(saved.id) &&
+        saved.sale_id === input.sale_id && saved.amount_cents === input.amount_cents &&
+        saved.received_at === input.received_at && saved.method === input.method &&
+        saved.reference === input.reference && saved.notes === input.notes &&
+        persisted.length === 1 && persisted[0].sale_id === saved.sale_id &&
+        persisted[0].amount_cents === saved.amount_cents && persisted[0].received_at === saved.received_at &&
+        persisted[0].method === saved.method && persisted[0].reference === saved.reference &&
+        persisted[0].notes === saved.notes && persisted[0].created_at === saved.created_at &&
+        current?.sale_id === sale.id && current.sale_cents === balance.sale_cents &&
+        current.received_cents === received && current.outstanding_cents === balance.sale_cents - received;
+      if (writeError || this.errorMessage || !matches) {
+        this.initialized = false;
+        this.archiveRecoveryError = [this.tr('Esito della registrazione incasso non verificabile. Riavvia Repertica Studio e controlla gli incassi registrati prima di riprovare.'), writeError, this.errorMessage].filter(Boolean).join(' — ');
+        this.errorMessage = this.archiveRecoveryError;
+        return;
+      }
+      this.notice = this.tr('Incasso registrato');
+      if (this.selectedReceiptSale === sale && this.receiptDraft === draft) {
+        // A second receipt requires a fresh amount and reference, not a resubmission.
+        this.receiptDraft = { ...draft, amount_eur: null, reference: null, notes: null };
+        await this.loadReceiptAttachments(sale.id);
+      }
+    } catch (error) {
+      this.notice = '';
+      this.initialized = false;
+      this.archiveRecoveryError = [this.tr('Esito della registrazione incasso non verificabile. Riavvia Repertica Studio e controlla gli incassi registrati prima di riprovare.'), this.error(error)].filter(Boolean).join(' — ');
+      this.errorMessage = this.archiveRecoveryError;
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
     }
   }
   async deleteSaleReceipt(receipt: SaleReceipt): Promise<void> {
