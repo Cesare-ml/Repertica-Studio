@@ -36,8 +36,12 @@ export interface PaymentView extends PaymentTerms {
 export interface AuctionSummary {
   readonly auctionId: string;
   readonly tenantId: string;
+  readonly personalSite?: { readonly host: string; readonly alsoRepertica: boolean };
   readonly slug: string;
   readonly title: string;
+  readonly description: string;
+  readonly closedWithoutAward: boolean;
+  readonly closedAt: string | null;
   readonly state: AuctionState;
   readonly startsAt: string;
   /** Current close, including anti-sniping extensions already granted by the server. */
@@ -72,7 +76,8 @@ export interface AuctionBid {
   readonly placedAt: string;
   /** Stable per auction (#1, #2…), never an identity. */
   readonly bidderLabel: string;
-  /** Private: only for the authorised artist, never logged, cached on disk or shown publicly. Null when the
+  /** Private: only for the authorised artist, never logged or shown publicly. The local archive retains the last
+   * verified copy, including contacts, for offline use and backups. Null when the
    * server cannot decrypt the contact. */
   readonly bidderEmail: string | null;
   /** Name the bidder gave when verifying (private, like the e-mail). */
@@ -118,18 +123,25 @@ const nullable = <T>(value: unknown, read: (v: unknown) => T): T | null => value
 
 export function parseAuction(input: unknown): AuctionSummary {
   const o = record(input);
+  const personal = o['personalSite'] === undefined ? undefined : record(o['personalSite']);
+  if (personal && (typeof personal['host'] !== 'string' || personal['host'].length > 253
+      || !/^[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?)+$/.test(personal['host']))) fail();
   const state = typeof o['state'] === 'string' && STATES.includes(o['state']) ? o['state'] as AuctionState : 'unknown';
   const startsAt = utcInstant(o['startsAt']), endsAt = utcInstant(o['endsAt']), maxEndsAt = utcInstant(o['maxEndsAt']);
   if (Date.parse(endsAt) <= Date.parse(startsAt) || Date.parse(maxEndsAt) < Date.parse(endsAt)) fail();
   if (o['currency'] !== 'EUR') fail();
-  // An award is never a payment: only the artist's own record makes it one, and the two fields must agree.
+  // When payment details are supplied they must agree with the recorded flag.
   const paymentRecorded = bool(o['paymentRecorded']);
   const payment = o['payment'] === undefined || o['payment'] === null ? null : parsePayment(o['payment']);
-  if (paymentRecorded !== (payment?.status === 'paid')) fail();
+  if (payment && paymentRecorded !== (payment.status === 'paid')) fail();
   const studioArtworkId = nullable(o['studioArtworkId'], v =>
     typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : fail());
   return Object.freeze({
     auctionId: id(o['auctionId']), tenantId: id(o['tenantId']), slug: text(o['slug'], 100), title: text(o['title'], 160),
+    description: o['description'] === undefined ? '' : text(o['description'], 1500, 0),
+    closedWithoutAward: o['closedWithoutAward'] === undefined ? false : bool(o['closedWithoutAward']),
+    closedAt: o['closedAt'] === undefined ? null : utcInstant(o['closedAt']),
+    ...(personal ? { personalSite: { host:personal['host'] as string, alsoRepertica:bool(personal['alsoRepertica']) } } : {}),
     state, startsAt, endsAt, maxEndsAt,
     startingAmount: cents(o['startingAmount']), minimumIncrementAmount: cents(o['minimumIncrementAmount']),
     reserveAmount: nullable(o['reserveAmount'], cents), reserveMet: bool(o['reserveMet']),
@@ -262,7 +274,8 @@ export function cancelOutcomeFromError(bidId: string, status: number, body: unkn
   return null;
 }
 
-export interface ArtistTenant { readonly id: string; readonly name: string; readonly role: string; readonly canPublish: boolean }
+export interface ArtistTenant { readonly id: string; readonly name: string; readonly role: string; readonly canPublish: boolean;
+  readonly personalSite?: { readonly slug: string } }
 
 /** GET /api/artist/tenants: the artist profiles the signed-in account manages. */
 export function parseTenants(input: unknown): ArtistTenant[] {
@@ -273,8 +286,10 @@ export function parseTenants(input: unknown): ArtistTenant[] {
     const role = t['role'];
     if (role !== 'owner' && role !== 'editor' && role !== 'viewer') fail();
     const tenantId = id(t['id']);
+    const site = t['personalSite'] === undefined ? undefined : record(t['personalSite']);
+    if (site && (typeof site['slug'] !== 'string' || site['slug'].length > 100 || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(site['slug']))) fail();
     return Object.freeze({ id: tenantId, name: t['name'] === null ? tenantId : text(t['name'], 160), role: role as string,
-      canPublish: bool(t['canPublish']) });
+      canPublish: bool(t['canPublish']), ...(site ? { personalSite: { slug: site['slug'] as string } } : {}) });
   });
 }
 

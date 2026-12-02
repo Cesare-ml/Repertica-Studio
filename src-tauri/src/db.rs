@@ -2,7 +2,7 @@ use rusqlite::Connection;
 use std::{error::Error, fs, path::PathBuf, sync::{atomic::AtomicU64, Mutex}};
 
 /// Version written by this build (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 19;
+pub const SCHEMA_VERSION: i64 = 30;
 
 pub struct Database {
     pub conn: Mutex<Connection>,
@@ -576,6 +576,150 @@ pub fn open(directory: PathBuf) -> Result<Database, Box<dyn Error>> {
         script.push_str("PRAGMA user_version=19; COMMIT;");
         conn.execute_batch(&script)?;
     }
+    if version < 20 {
+        // Preserve source data and provenance separately from the editable native fields.
+        conn.execute_batch("BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS imported_artwork_details (
+                artwork_id TEXT PRIMARY KEY REFERENCES artworks(id) ON DELETE CASCADE,
+                source TEXT NOT NULL,
+                source_owner TEXT NOT NULL,
+                source_id TEXT NOT NULL,
+                source_status TEXT,
+                payload_json TEXT NOT NULL,
+                imported_at TEXT NOT NULL,
+                UNIQUE(source, source_owner, source_id)
+            );
+            PRAGMA user_version=20;
+            COMMIT;")?;
+    }
+    if version < 21 {
+        let has_column: i64 = conn.query_row("SELECT count(*) FROM pragma_table_info('imported_artwork_details') WHERE name='local_status'", [], |r| r.get(0))?;
+        let mut script = String::from("BEGIN IMMEDIATE;");
+        if has_column == 0 { script.push_str("ALTER TABLE imported_artwork_details ADD COLUMN local_status TEXT;"); }
+        script.push_str("CREATE TABLE IF NOT EXISTS imported_artwork_revisions (
+                id TEXT PRIMARY KEY,
+                artwork_id TEXT NOT NULL REFERENCES artworks(id) ON DELETE CASCADE,
+                previous_payload_json TEXT NOT NULL,
+                previous_local_status TEXT,
+                previous_native_status TEXT NOT NULL,
+                section TEXT NOT NULL,
+                item_id TEXT,
+                saved_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_imported_artwork_revisions_artwork
+              ON imported_artwork_revisions(artwork_id,saved_at,id);
+            PRAGMA user_version=21;
+            COMMIT;");
+        conn.execute_batch(&script)?;
+    }
+    if version < 22 {
+        conn.execute_batch("BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS imported_auction_history (
+                source TEXT NOT NULL,
+                source_owner TEXT NOT NULL,
+                source_id TEXT NOT NULL,
+                artwork_id TEXT REFERENCES artworks(id) ON DELETE SET NULL,
+                payload_json TEXT NOT NULL,
+                payload_sha256 TEXT NOT NULL,
+                imported_at TEXT NOT NULL,
+                PRIMARY KEY(source, source_owner, source_id)
+            );
+            PRAGMA user_version=22;
+            COMMIT;")?;
+    }
+    if version < 23 {
+        conn.execute_batch("BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS imported_business_history (
+                source TEXT NOT NULL,
+                source_owner TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('sale','certificate')),
+                source_id TEXT NOT NULL,
+                artwork_id TEXT REFERENCES artworks(id) ON DELETE SET NULL,
+                collector_id TEXT REFERENCES collectors(id) ON DELETE SET NULL,
+                payload_json TEXT NOT NULL,
+                payload_sha256 TEXT NOT NULL,
+                original_pdf TEXT,
+                original_pdf_sha256 TEXT,
+                imported_at TEXT NOT NULL,
+                PRIMARY KEY(source,source_owner,kind,source_id)
+            );
+            PRAGMA user_version=23;
+            COMMIT;")?;
+    }
+    if version < 24 {
+        conn.execute_batch("BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS auction_bid_snapshots (
+                tenant_id TEXT NOT NULL,
+                auction_id TEXT NOT NULL,
+                auction_version INTEGER NOT NULL CHECK(auction_version >= 0),
+                checked_at TEXT NOT NULL,
+                bids_json TEXT NOT NULL,
+                PRIMARY KEY(tenant_id,auction_id)
+            );
+            PRAGMA user_version=24;
+            COMMIT;")?;
+    }
+    if version < 25 {
+        conn.execute_batch("BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS site_certificate_publications (
+                certificate_id TEXT PRIMARY KEY REFERENCES certificates(id) ON DELETE RESTRICT,
+                tenant_id TEXT NOT NULL,
+                verification_token TEXT NOT NULL UNIQUE,
+                verification_url TEXT NOT NULL,
+                verification_code TEXT NOT NULL,
+                snapshot_json TEXT NOT NULL,
+                content_hash TEXT NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('pending','published')),
+                created_at TEXT NOT NULL,
+                published_at TEXT
+            );
+            PRAGMA user_version=25;
+            COMMIT;")?;
+    }
+    if version < 26 {
+        crate::certificate_import::migrate(&conn)?;
+    }
+    if version < 27 {
+        crate::sales_import::migrate(&conn)?;
+    }
+    if version < 28 {
+        crate::auction_import::migrate(&conn)?;
+    }
+    if version < 29 {
+        conn.execute_batch("BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS studio_auction_corrections (
+                auction_id TEXT PRIMARY KEY REFERENCES studio_auctions(id) ON DELETE RESTRICT,
+                payment_status TEXT, winner_contact_status TEXT
+            );
+            CREATE TABLE IF NOT EXISTS certificate_local_corrections (
+                certificate_id TEXT PRIMARY KEY REFERENCES certificates(id) ON DELETE RESTRICT,
+                serial TEXT NOT NULL, issued_at TEXT NOT NULL, artist_name TEXT NOT NULL,
+                collector_name TEXT, notes TEXT, language TEXT NOT NULL, issued_place TEXT,
+                snapshot_json TEXT NOT NULL CHECK(json_valid(snapshot_json))
+            );
+            PRAGMA user_version=29;
+            COMMIT;")?;
+    }
+    if version < 30 {
+        // Some historical imports already carry English text in their editable
+        // source payload. Promote it into the artwork without deleting that data.
+        let has_title: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('artworks') WHERE name='title_en')", [], |r| r.get(0))?;
+        let has_description: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('artworks') WHERE name='description_en')", [], |r| r.get(0))?;
+        let mut script = String::from("BEGIN IMMEDIATE;");
+        if !has_title { script.push_str("ALTER TABLE artworks ADD COLUMN title_en TEXT;"); }
+        if !has_description { script.push_str("ALTER TABLE artworks ADD COLUMN description_en TEXT;"); }
+        script.push_str("CREATE TABLE IF NOT EXISTS artwork_translations (
+            artwork_id TEXT NOT NULL REFERENCES artworks(id) ON DELETE CASCADE,
+            language TEXT NOT NULL COLLATE NOCASE,
+            title TEXT, description TEXT,
+            PRIMARY KEY (artwork_id, language)
+        );
+        UPDATE artworks SET
+            title_en=COALESCE(title_en,(SELECT CASE WHEN json_valid(payload_json) THEN CASE WHEN json_type(payload_json,'$.opera.titolo_en')='text' THEN json_extract(payload_json,'$.opera.titolo_en') END END FROM imported_artwork_details WHERE artwork_id=artworks.id)),
+            description_en=COALESCE(description_en,(SELECT CASE WHEN json_valid(payload_json) THEN CASE WHEN json_type(payload_json,'$.opera.descrizione_en')='text' THEN json_extract(payload_json,'$.opera.descrizione_en') END END FROM imported_artwork_details WHERE artwork_id=artworks.id));
+            PRAGMA user_version=30; COMMIT;");
+        conn.execute_batch(&script)?;
+    }
     crate::labor_time::ensure_columns(&conn)?;
     // An archive edited with PRAGMA foreign_keys=OFF can contain orphaned sales,
     // collector photographs, or gallery items even after a successful migration.
@@ -605,6 +749,26 @@ pub fn open(directory: PathBuf) -> Result<Database, Box<dyn Error>> {
 mod tests {
     use super::*;
     #[test]
+    fn v30_promotes_english_imports_without_changing_original_payload() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(dir.path().into()).unwrap();
+        {
+            let c = db.conn.lock().unwrap();
+            c.execute("INSERT INTO artworks(id,code,title,created_at,updated_at) VALUES('a','A','Opera','t','t')", []).unwrap();
+            c.execute("INSERT INTO imported_artwork_details(artwork_id,source,source_owner,source_id,payload_json,imported_at) VALUES('a','gestionale','u','42',?1,'t')",
+                [r#"{"opera":{"titolo_en":"Landscape","descrizione_en":"A scene"}}"#]).unwrap();
+            c.execute_batch("DROP TABLE artwork_translations; ALTER TABLE artworks DROP COLUMN title_en; ALTER TABLE artworks DROP COLUMN description_en; PRAGMA user_version=29;").unwrap();
+        }
+        drop(db);
+        let db = open(dir.path().into()).unwrap();
+        let c = db.conn.lock().unwrap();
+        let (title, description): (Option<String>,Option<String>) = c.query_row("SELECT title_en,description_en FROM artworks WHERE id='a'", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(title.as_deref(),Some("Landscape"));
+        assert_eq!(description.as_deref(),Some("A scene"));
+        let payload: String = c.query_row("SELECT payload_json FROM imported_artwork_details WHERE artwork_id='a'", [], |r| r.get(0)).unwrap();
+        assert!(payload.contains("Landscape"));
+    }
+    #[test]
     fn creates_schema_and_reopens_without_resetting_data() {
         let dir = tempfile::tempdir().unwrap();
         let db = open(dir.path().into()).unwrap();
@@ -619,6 +783,25 @@ mod tests {
         let c = db.conn.lock().unwrap();
         let n: i64 = c.query_row("SELECT count(*) FROM collectors",[],|r| r.get(0)).unwrap();
         assert_eq!(n, 1);
+    }
+    #[test]
+    fn v21_migrates_imported_details_without_losing_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open(dir.path().into()).unwrap();
+        {
+            let c = db.conn.lock().unwrap();
+            c.execute("INSERT INTO artworks(id,code,title,created_at,updated_at) VALUES('a','A','Opera','t','t')", []).unwrap();
+            c.execute("INSERT INTO imported_artwork_details(artwork_id,source,source_owner,source_id,source_status,payload_json,imported_at) VALUES('a','gestionale','u','42','VENDUTA','{\"opera\":{\"sottotitolo\":\"Test\"}}','t')", []).unwrap();
+            c.execute_batch("DROP TABLE imported_artwork_revisions; ALTER TABLE imported_artwork_details DROP COLUMN local_status; PRAGMA user_version=20;").unwrap();
+        }
+        drop(db);
+        let db = open(dir.path().into()).unwrap();
+        let c = db.conn.lock().unwrap();
+        let (source, payload, local): (String,String,Option<String>) = c.query_row("SELECT source_status,payload_json,local_status FROM imported_artwork_details WHERE artwork_id='a'", [], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!(source, "VENDUTA");
+        assert!(payload.contains("sottotitolo"));
+        assert_eq!(local, None);
+        assert_eq!(c.pragma_query_value(None, "user_version", |r| r.get::<_,i64>(0)).unwrap(), SCHEMA_VERSION);
     }
     #[test]
     fn v14_migration_adds_flags_and_photo_kind_keeping_existing_rows() {

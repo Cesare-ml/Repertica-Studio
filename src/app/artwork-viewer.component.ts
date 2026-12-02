@@ -1,13 +1,16 @@
 import { CommonModule } from '@angular/common';
 import { ChangeDetectorRef, Component, ElementRef, EventEmitter, HostListener, Input, OnChanges, OnDestroy, Output, SimpleChanges, ViewChild, ViewEncapsulation } from '@angular/core';
 import { api } from './api';
+import { confirmed } from './confirm-dialog';
+import { ImportedDataEditorComponent } from './imported-data-editor.component';
 import { AppLanguage, translate } from './i18n';
 import { PHOTO_KINDS } from './models';
-import type { Artwork } from './models';
+import type { Artwork, ImportedArtworkDetails } from './models';
 import { zoomGeometry, type ZoomGeometry } from './viewer-zoom';
 
 interface ViewerImage { url: string; title: string; caption: string | null; }
 const STATUS: Record<string, string> = { available: 'Disponibile', reserved: 'Riservata', sold: 'Venduta', archived: 'In archivio' };
+const SOURCE_STATUS: Record<string, string> = { VENDUTA: 'Venduta', DONATA: 'Donata', COLLEZIONE_PRIVATA: 'Collezione privata', IN_LAVORAZIONE: 'In lavorazione' };
 /** Pictures kept in memory while browsing (each one is a full-size data URL). */
 const CACHE_LIMIT = 6;
 
@@ -19,7 +22,7 @@ const CACHE_LIMIT = 6;
 @Component({
   selector: 'rp-artwork-viewer',
   standalone: true,
-  imports: [CommonModule],
+  imports: [CommonModule, ImportedDataEditorComponent],
   encapsulation: ViewEncapsulation.None,
   styles: [`
     .av-overlay{position:fixed;inset:0;z-index:1000;display:flex;align-items:stretch;justify-content:center;padding:24px;background:rgba(3,7,18,.86);backdrop-filter:blur(10px)}
@@ -52,6 +55,10 @@ const CACHE_LIMIT = 6;
     .av-tags{display:flex;gap:6px;flex-wrap:wrap}
     .av-tag{padding:4px 10px;border-radius:999px;background:rgba(148,163,184,.16);color:#e2e8f0;font-size:11px}
     .av-desc{margin:0;color:#e2e8f0;line-height:1.55;font-size:13px;white-space:pre-wrap}
+    .av-import{border-top:1px solid #475569;padding-top:12px;font-size:13px;overflow-wrap:anywhere}
+    .av-import details{margin-top:8px}.av-import summary{cursor:pointer;font-weight:600}
+    .av-import pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;color:#cbd5e1}
+    .av-import .av-meta{color:#94a3b8;font-size:12px}
     .av-actions{display:flex;flex-direction:column;gap:10px;margin-top:auto}
     .av-actions button{font:inherit;font-size:13px;padding:11px 14px;border-radius:12px;border:1px solid rgba(248,250,252,.55);background:rgba(15,23,42,.3);color:#f8fafc;cursor:pointer}
     .av-actions button.primary{background:#f8fafc;color:#0f172a;border-color:#f8fafc;font-weight:600}
@@ -126,9 +133,11 @@ const CACHE_LIMIT = 6;
               <div class="av-fact wide" *ngIf="buyers[a.id]"><b>{{ tr('Venduta a') }}</b>{{ buyers[a.id] }}</div>
             </div>
             <p class="av-desc" *ngIf="a.description">{{ a.description }}</p>
+            <rp-imported-data-editor *ngIf="imported as details" [artwork]="a" [details]="details" [language]="language"
+              (updated)="importedUpdated($event)" (editingChange)="importedEditing = $event"></rp-imported-data-editor>
             <div class="av-actions">
-              <button type="button" class="primary" (click)="edit.emit(a)">{{ tr('Modifica opera') }}</button>
-              <button type="button" (click)="gallery.emit(a)">{{ tr('Gestisci le fotografie') }}</button>
+              <button type="button" class="primary" [disabled]="importedEditing" (click)="edit.emit(a)">{{ tr('Modifica opera') }}</button>
+              <button type="button" [disabled]="importedEditing" (click)="gallery.emit(a)">{{ tr('Gestisci le fotografie') }}</button>
             </div>
             <div class="av-hint">{{ tr('← → scorrono le opere, ↑ ↓ le fotografie, Esc chiude.') }}</div>
           </aside>
@@ -154,6 +163,8 @@ export class ArtworkViewerComponent implements OnChanges, OnDestroy {
   imageIndex = 0;
   loading = false;
   error = '';
+  imported: ImportedArtworkDetails | null = null;
+  importedEditing = false;
   zoom: ZoomGeometry | null = null;
   private cache = new Map<string, ViewerImage[]>();
   private token = 0;
@@ -182,10 +193,27 @@ export class ArtworkViewerComponent implements OnChanges, OnDestroy {
     (this.opener as HTMLElement | null)?.focus?.();
   }
 
-  close(): void { this.closed.emit(); }
-  go(delta: number): void {
+  importedUpdated(details: ImportedArtworkDetails): void {
+    this.imported = details;
+    const artwork = this.current;
+    if (artwork) {
+      artwork.status = details.native_status; artwork.local_status = details.local_status;
+      // Historic imported revisions may restore English texts. Keep the in-memory artwork
+      // aligned before it can be opened in the main editor; absent legacy keys leave it unchanged.
+      const source = details.data.opera;
+      if (source && (typeof source['titolo_en'] === 'string' || source['titolo_en'] === null)) artwork.title_en = source['titolo_en'];
+      if (source && (typeof source['descrizione_en'] === 'string' || source['descrizione_en'] === null)) artwork.description_en = source['descrizione_en'];
+    }
+  }
+  private async canLeave(): Promise<boolean> {
+    return !this.importedEditing || await confirmed(this.tr('Sono presenti modifiche non salvate. Vuoi abbandonarle?'));
+  }
+  async close(): Promise<void> { if (await this.canLeave()) { this.importedEditing = false; this.closed.emit(); } }
+  async go(delta: number): Promise<void> {
     const next = this.index + delta;
     if (next < 0 || next >= this.artworks.length) return;
+    if (!(await this.canLeave())) return;
+    this.importedEditing = false;
     this.index = next;
     this.imageIndex = 0;
     this.zoom = null;
@@ -208,7 +236,11 @@ export class ArtworkViewerComponent implements OnChanges, OnDestroy {
     const artwork = this.current;
     const token = ++this.token;
     this.error = '';
+    this.imported = null;
     if (!artwork) { this.images = []; return; }
+    void api.importedArtworkDetails(artwork.id).then(details => {
+      if (token === this.token) { this.imported = details; this.change.detectChanges(); }
+    }).catch(() => { /* Native artworks have no imported details. */ });
     const cached = this.cache.get(artwork.id);
     if (cached) {
       this.images = cached; this.loading = false;
@@ -241,7 +273,7 @@ export class ArtworkViewerComponent implements OnChanges, OnDestroy {
     this.change.detectChanges();
   }
 
-  statusLabel(a: Artwork): string { return STATUS[a.status] ?? a.status; }
+  statusLabel(a: Artwork): string { const source = a.local_status ?? a.source_status; return (a.status === 'archived' && source && SOURCE_STATUS[source]) || STATUS[a.status] || a.status; }
   subtitle(a: Artwork): string { return [a.year, this.techniqueLine(a) !== '—' ? this.techniqueLine(a) : ''].filter(Boolean).join(' · '); }
   techniqueLine(a: Artwork): string {
     const technique = a.technique ? this.tr(a.technique) : '';

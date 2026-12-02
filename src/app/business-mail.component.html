@@ -245,7 +245,7 @@
       <button type="button" class="compose-icon" (click)="closeCompose()" [attr.aria-label]="t('Close editor')"><rp-mi name="close"></rp-mi></button>
     </header>
     <form class="compose-form" [hidden]="composeMode==='minimized'" (ngSubmit)="saveDraft()">
-      <p class="compose-from"><span>{{t('From')}}</span> {{selected?.email}}</p>
+      <p class="compose-hint" role="alert" *ngIf="error">{{error}}</p><p class="compose-from"><span>{{t('From')}}</span> {{selected?.email}}</p>
       <datalist id="mail-known-contacts"><option *ngFor="let collector of fromCollectors" [value]="collector.email">{{collector.name}}</option></datalist>
       <div class="compose-field">
         <label for="compose-to">{{t('To')}}</label>
@@ -263,7 +263,7 @@
           <button type="button" class="compose-icon" [attr.aria-label]="t('Remove attachment')" (click)="removeAttachment(path)" [disabled]="busy"><rp-mi name="close"></rp-mi></button></li>
       </ul>
       <p class="compose-hint">{{t('Sending requires confirmation. If SMTP returns an uncertain result, check Sent before retrying.')}} {{t('Max 5 files, 5 MiB each, 15 MiB total. Files stay on your computer until sent.')}}</p>
-      <footer class="compose-actions">
+      <footer class="compose-actions" rpImageDrop [dropMultiple]="true" [dropDisabled]="busy" [dropExtensions]="null" (imageDrop)="addAttachments($event)"><span class="drop-hint">{{t('Drop files here')}}</span>
         <button type="button" class="compose-send" (click)="send()" [disabled]="busy">{{t('Send with SMTP')}}</button>
         <button type="button" class="compose-icon" (click)="addAttachments()" [disabled]="busy" [attr.aria-label]="t('Attach files')" [title]="t('Attach files')"><rp-mi name="attach"></rp-mi></button>
         <button type="submit" class="compose-icon" [disabled]="busy" [attr.aria-label]="t('Save local draft')" [title]="t('Save local draft')"><rp-mi name="save"></rp-mi></button>

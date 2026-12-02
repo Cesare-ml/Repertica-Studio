@@ -1,7 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { ChangeDetectorRef, Component, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { isTauri } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { locale as osLocale } from '@tauri-apps/plugin-os';
 import { AppLanguage, chooseLanguage, translate } from './i18n';
@@ -11,19 +11,23 @@ import { csvRegisterOptions, type CsvRegisterKind } from './csv-registers';
 import { PaymentPlanComponent } from './payment-plan.component';
 import { StudioDownloadComponent } from './studio-download.component';
 import { MediaCenterComponent } from './media-center.component';
+import { ImageDropDirective } from './image-drop.directive';
 import { MediaEditorComponent } from './media-editor.component';
 import { BrochuresComponent } from './brochures.component';
 import { AuctionsComponent } from './auctions.component';
+import { AuctionOnlineService } from './auction-online.service';
 import { BusinessMailComponent } from './business-mail.component';
 import type { WinnerMailDraft } from './auction-winner-mail';
 import { ArtworkViewerComponent } from './artwork-viewer.component';
+import { ArtworkThumbnailQueue } from './artwork-thumbnail-queue';
+import { splitTranslations, translationRows, validateTranslations } from './artwork-translations';
 import { CertificateSheetComponent } from './certificate-sheet.component';
 import { CertificateDesignerComponent } from './certificate-designer.component';
 import { DEFAULT_CERTIFICATE_LAYOUT, layoutFor, loadLayoutStore, rememberLayout, saveLayoutStore } from './certificate-layout';
 import type { CertificateLayout } from './certificate-layout';
 import { emptyPayment, installmentRows, paymentToInput, toCents, type PaymentDraft } from './payments';
 import { buildSaleIndexes, filterArtworks, filterCollectors } from './archive-filters';
-import type { ArtworkOrder, CollectorFilter } from './archive-filters';
+import type { ArtworkFilterStatus, ArtworkOrder, CollectorFilter } from './archive-filters';
 import { PHOTO_KINDS } from './models';
 import { MenuState, SUPPORTS, TECHNIQUES, menuStateFor, valueFor } from './artwork-options';
 import { EXAMPLE_SIZES, MAX_HOURLY_RATE_CENTS, examplePriceCents, hourlyRateFor, laborInputError, priceFieldsFor, priceModeOf, priceOf, validHours, valuePerHourCents } from './pricing';
@@ -37,10 +41,10 @@ import { confirmed } from './confirm-dialog';
 import { FIRST_UPDATE_CHECK_DELAY_MS, UPDATE_CHECK_INTERVAL_MS, isQuietStatus, progressPercent, updateMessage } from './updates';
 import { getVersion } from '@tauri-apps/api/app';
 import type {
-  Artwork, ArtworkInput, ArtworkStatus, Collector, CollectorInput, Sale,
+  Artwork, ArtworkInput, ArtworkStatus, ArtworkTranslation, Collector, CollectorInput, Sale,
   Certificate, CertificateInput, Overview, BackupSummary, RestoreSummary,
   StudioSettings, Expense, ExpenseInput, FinanceOverview, GalleryImage,
-  SaleReceipt, SaleReceiptInput, SaleReceiptMethod, SaleBalance, ReceiptYearOverview,
+  SaleReceipt, SaleReceiptInput, SaleReceiptMethod, SaleBalance, ReceiptYearOverview, ArtworkTransfer,
   MediaAudit, MediaIssue, ReceiptAttachment, McpSetup, McpClientStatus, CodePolicy, NewArtworkInput, PhotoKind, UpdateReply, MailSyncState, CollectorImage, AllocationPlan, AllocationPart, BackupScheduleStatus, Installment,
   EditOperation, PhotoSource, RawFile, MediaItem, PreviewData
 } from './models';
@@ -61,8 +65,8 @@ export const SETTINGS_TABS: readonly SettingsTabInfo[] = [
 ];
 type Section = 'overview' | 'artworks' | 'media' | 'collectors' | 'sales' | 'certificates' | 'auctions' | 'brochures' | 'mail' | 'finance' | 'settings';
 const freshArtwork = (): ArtworkInput => ({
-  code: null, title: '', year: null, technique: null, support: null,
-  width_cm: null, height_cm: null, depth_cm: null, description: null,
+  code: null, title: '', title_en: null, year: null, technique: null, support: null,
+  width_cm: null, height_cm: null, depth_cm: null, description: null, description_en: null, translations: [],
   location: null, status: 'available', signed: false, final_varnish: false, framed: false,
   artist_coefficient_override: null, fixed_price_cents: null,
   work_hours: null, hourly_rate_override_cents: null, price_method: null
@@ -76,15 +80,21 @@ const today = () => new Date().toLocaleDateString('sv-SE');
 const statusLabels: Record<ArtworkStatus, string> = {
   available: 'Disponibile', reserved: 'Riservata', sold: 'Venduta', archived: 'In archivio'
 };
+const sourceStatuses: Record<string, string> = { VENDUTA: 'Venduta', DONATA: 'Donata', COLLEZIONE_PRIVATA: 'Collezione privata', IN_LAVORAZIONE: 'In lavorazione' };
 
 @Component({
   selector: 'rp-root',
   standalone: true,
-  imports: [CommonModule, FormsModule, StudioDownloadComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent],
+  imports: [CommonModule, FormsModule, ImageDropDirective, StudioDownloadComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent],
   templateUrl: './app.component.html',
   styleUrls: ['./app.component.css']
 })
 export class AppComponent implements OnInit {
+  artworkStatusLabel(artwork: Artwork): string {
+    const source = artwork.local_status ?? artwork.source_status;
+    const imported = artwork.status === 'archived' && source ? sourceStatuses[source] : undefined;
+    return imported ? this.tr(imported) : this.tr(statusLabels[artwork.status]);
+  }
   appVersion = '0.1.0';
   readonly settingsTabs = SETTINGS_TABS;
   settingsTab: SettingsTab = 'profile';
@@ -99,6 +109,7 @@ export class AppComponent implements OnInit {
   autoUpdate = true;
   private readonly autoUpdateKey = 'repertica-auto-update';
   private updateTimer: ReturnType<typeof setInterval> | null = null;
+  private initialUpdateTimer: ReturnType<typeof setTimeout> | null = null;
   readonly sections: { id: Section; label: string }[] = [
     { id: 'overview', label: 'Panoramica' },
     { id: 'artworks', label: 'Opere' },
@@ -131,7 +142,7 @@ export class AppComponent implements OnInit {
   errorMessage = '';
   notice = '';
   search = '';
-  artworkStatusFilter: ArtworkStatus | 'all' = 'all';
+  artworkStatusFilter: ArtworkFilterStatus = 'all';
   artworkCollectorFilter = 'all';
   artworkOrder: ArtworkOrder = 'recent';
   expandedCollectorId: string | null = null;
@@ -140,14 +151,20 @@ export class AppComponent implements OnInit {
   selectedCollectorIds = new Set<string>();
   selectedCertificateIds = new Set<string>();
   salesByCollector: Record<string, Sale[]> = {};
+  transfersByCollector: Record<string, ArtworkTransfer[]> = {};
   salesByArtwork: Record<string, Sale> = {};
   artworks: Artwork[] = [];
   collectors: Collector[] = [];
   sales: Sale[] = [];
+  transfers: ArtworkTransfer[] = [];
+  movementDraft: {id:string;kind:'sale'|'donation'|'exchange';title:string;date:string;time:string;
+    collector_id:string;notes:string;channel:string;campaign:string;payment_method:string;
+    amount_eur:number|null;tax_eur:number;shipping_eur:number}|null=null;
   receipts: SaleReceipt[] = [];
   balancesBySale: Record<string, SaleBalance> = {};
   selectedReceiptSale: Sale | null = null;
   receiptAttachments: Record<string, ReceiptAttachment | null> = {};
+  receiptImagePreviews: Record<string, { sha256: string; src: string }> = {};
   receiptAttachmentsLoading = false;
   receiptPreview: { name: string; src: string } | null = null;
   private receiptAttachmentLoadVersion = 0;
@@ -214,6 +231,8 @@ export class AppComponent implements OnInit {
   };
 
   certificates: Certificate[] = [];
+  selectedImportedCertificate: Certificate|null = null;
+  certificateCorrection: {id:string;serial:string;issued_at:string;artist_name:string;collector_name:string;notes:string;language:string;issued_place:string;fields:Record<string,string>} | null = null;
   overview: Overview = { artworks: 0, collectors: 0, sales: 0, certificates: 0, revenue_cents: 0 };
   dataPath = '';
   backupDestination = '';
@@ -227,7 +246,21 @@ export class AppComponent implements OnInit {
   mcpClients: McpClientStatus[] = [];
 
   thumbnails: Record<string, string> = {};
+  private readonly artworkThumbnailQueue = new ArtworkThumbnailQueue(
+    async (id, path) => {
+      const mediaId = await api.mediaIdForPath(path);
+      return mediaId ? api.mediaThumbnail(mediaId) : api.artworkImage(id);
+    },
+    (id, path, image) => {
+      if (this.artworks.some(artwork => artwork.id === id && artwork.image_path === path)) {
+        this.thumbnails[id] = image;
+        this.change.detectChanges();
+      }
+    }
+  );
   galleryArtwork: Artwork | null = null;
+  private galleryVersion = 0;
+  private artworkDialogVersion = 0;
   galleryImages: GalleryImage[] = [];
   galleryPreviews: Record<string, string> = {};
   galleryCaption = '';
@@ -240,6 +273,20 @@ export class AppComponent implements OnInit {
   saleDialog = false;
   certificateDialog = false;
   artworkDraft: ArtworkInput = freshArtwork();
+  artworkTranslationRows: ArtworkTranslation[] = [];
+  get artworkTranslationError(): string {
+    const error = validateTranslations(this.artworkTranslationRows);
+    const messages = {
+      language: 'Inserisci un codice lingua valido, per esempio en, fr o pt-BR.',
+      duplicate: 'Ogni lingua può comparire una sola volta.',
+      empty: 'Inserisci almeno un titolo o una descrizione per ogni lingua.',
+      limit: 'Puoi aggiungere al massimo 100 lingue oltre all’inglese.',
+      length: 'Il testo tradotto supera la lunghezza consentita.'
+    };
+    return error ? this.tr(messages[error]) : '';
+  }
+  addArtworkTranslation(): void { this.artworkTranslationRows.push({ language: '', title: null, description: null }); }
+  removeArtworkTranslation(index: number): void { this.artworkTranslationRows.splice(index, 1); }
   nextCode = '';
   get editingArtwork(): Artwork | null { return this.artworks.find(a => a.id === this.artworkDraft.id) ?? null; }
   newCover: PendingPhoto | null = null;
@@ -264,9 +311,12 @@ export class AppComponent implements OnInit {
   collectorPreviews: Record<string, string> = {};
   newCollectorProfile: string | null = null;
   newCollectorPhotos: string[] = [];
+  newCollectorProfilePreview = '';
+  newCollectorPhotoPreviews: Record<string, string> = {};
   saleDraft = { artwork_id: '', collector_id: '', amount_eur: null as number | null,
-    taxes_eur: 0, shipping_eur: 0, sold_at: today(), notes: null as string | null };
+    taxes_eur: 0, shipping_eur: 0, sold_at: today(), notes: null as string | null, payment_method:'',channel:'',campaign:'' };
   certificateDraft: CertificateInput = { artwork_id: '', collector_name: null, notes: null, language: 'it', place: null };
+  publishCertificateOnSite = false;
   certificatePreview = false;
   certificateImage: string | null = null;
   private readonly placeKey = 'repertica-certificate-place';
@@ -276,7 +326,7 @@ export class AppComponent implements OnInit {
   certificateLayout: CertificateLayout = DEFAULT_CERTIFICATE_LAYOUT;
   private certificateLayouts = loadLayoutStore();
 
-  constructor(private readonly change: ChangeDetectorRef) {}
+  constructor(private readonly change: ChangeDetectorRef, readonly auctionOnline: AuctionOnlineService) {}
   tr(key: string): string { return translate(key, this.language); }
   private applyLanguage(language: AppLanguage): void {
     this.language = language;
@@ -314,6 +364,7 @@ export class AppComponent implements OnInit {
       void listen<MailSyncState>('mail-status', event => this.onMailStatus(event.payload)).catch(() => undefined);
       void api.mailSyncState().then(state => this.onMailStatus({ ...state, fresh: [] })).catch(() => undefined);
       await this.refresh();
+      this.auctionOnline.initialize();
       void this.startUpdates();
     } catch (error) {
       this.errorMessage = this.error(error);
@@ -360,12 +411,13 @@ export class AppComponent implements OnInit {
     try { this.autoUpdate = localStorage.getItem(this.autoUpdateKey) !== 'off'; } catch { /* default: on */ }
     this.change.detectChanges();
     if (!this.autoUpdate) return;
-    setTimeout(() => void this.checkUpdates(false), FIRST_UPDATE_CHECK_DELAY_MS);
+    this.initialUpdateTimer = setTimeout(() => { this.initialUpdateTimer = null; void this.checkUpdates(false); }, FIRST_UPDATE_CHECK_DELAY_MS);
     this.updateTimer = setInterval(() => void this.checkUpdates(false), UPDATE_CHECK_INTERVAL_MS);
   }
   setAutoUpdate(on: boolean): void {
     this.autoUpdate = on;
     try { localStorage.setItem(this.autoUpdateKey, on ? 'on' : 'off'); } catch { /* the choice lasts until the app closes */ }
+    if (this.initialUpdateTimer) { clearTimeout(this.initialUpdateTimer); this.initialUpdateTimer = null; }
     if (this.updateTimer) { clearInterval(this.updateTimer); this.updateTimer = null; }
     if (on) {
       void this.checkUpdates(false);
@@ -374,13 +426,14 @@ export class AppComponent implements OnInit {
   }
   /** `manual` checks report every outcome; automatic ones stay silent unless something is available. */
   async checkUpdates(manual: boolean): Promise<void> {
-    if (this.updateChecking || this.updateInstalling) return;
+    if ((!manual && !this.autoUpdate) || this.updateChecking || this.updateInstalling) return;
     this.updateChecking = true;
     if (manual) { this.update = null; this.updateBannerHidden = false; }
     this.change.detectChanges();
     try {
       const reply = await api.checkForUpdate();
       if (reply.status === 'available') { this.update = reply; this.updateBannerHidden = false; }
+      else if (!manual && reply.status === 'current') this.update = null;
       else if (manual || !isQuietStatus(reply.status)) this.update = reply;
     } catch (error) {
       if (manual) this.errorMessage = this.error(error);
@@ -516,11 +569,12 @@ export class AppComponent implements OnInit {
       status: this.artworkStatusFilter,
       collectorId: this.artworkCollectorFilter,
       order: this.artworkOrder
-    }, { byCollector: this.salesByCollector, byArtwork: this.salesByArtwork });
+    }, { byCollector: this.salesByCollector, byArtwork: this.salesByArtwork, transfersByCollector:this.transfersByCollector });
   }
   get pickedArtworks(): Artwork[] { return this.visibleArtworks.filter(a => this.selectedArtworkIds.has(a.id)); }
   get pickedCollectors(): Collector[] { return this.visibleCollectors.filter(c => this.selectedCollectorIds.has(c.id)); }
   get pickedCertificates(): Certificate[] { return this.certificates.filter(c => this.selectedCertificateIds.has(c.id)); }
+  get selectableCertificates(): Certificate[] { return this.certificates.filter(c => !c.imported_source_id); }
   toggleId(picked: Set<string>, id: string): void { if (!picked.delete(id)) picked.add(id); }
   allPicked(items: { id: string }[], picked: Set<string>): boolean { return items.length > 0 && items.every(item => picked.has(item.id)); }
   toggleAll(items: { id: string }[], picked: Set<string>): void {
@@ -529,7 +583,7 @@ export class AppComponent implements OnInit {
   }
   get visibleCollectors(): Collector[] {
     return filterCollectors(this.collectors, this.search,
-      { byCollector: this.salesByCollector, byArtwork: this.salesByArtwork }, this.collectorFilter, this.artworks);
+      { byCollector: this.salesByCollector, byArtwork: this.salesByArtwork, transfersByCollector:this.transfersByCollector }, this.collectorFilter, this.artworks);
   }
   showCollectorArtworks(collectorId: string): void {
     this.navigate('artworks');
@@ -537,7 +591,7 @@ export class AppComponent implements OnInit {
   }
   openCollectorFromArtwork(artworkId: string): void {
     const sale = this.salesByArtwork[artworkId];
-    if (!sale) return;
+    if (!sale?.collector_id) return;
     this.navigate('collectors');
     this.expandedCollectorId = sale.collector_id;
   }
@@ -546,6 +600,34 @@ export class AppComponent implements OnInit {
   }
   get sellableArtworks(): Artwork[] { return this.artworks.filter(a => ['available','reserved'].includes(a.status)); }
   get money(): string { return this.euros(this.overview.revenue_cents); }
+  get availableArtworks(): number { return this.artworks.filter(a => a.status === 'available').length; }
+  get outstandingSalesCents(): number { return Object.values(this.balancesBySale).reduce((sum, b) => sum + b.outstanding_cents, 0); }
+  get businessMovements(): Array<{date:string;sale:Sale|null;transfer:ArtworkTransfer|null}> {
+    return [...this.sales.map(s=>({date:s.occurred_at || s.sold_at,sale:s,transfer:null})),
+      ...this.transfers.map(t=>({date:t.occurred_at,sale:null,transfer:t}))]
+      .sort((a,b)=>b.date.localeCompare(a.date));
+  }
+  editImportedSale(s:Sale):void {
+    this.movementDraft={id:s.id,kind:'sale',title:s.artwork_title,date:s.sold_at,
+      time:s.time_known?(s.occurred_at?.slice(11,19) ?? ''):'',collector_id:s.collector_id ?? '',notes:s.notes ?? '',
+      channel:s.channel ?? '',campaign:s.campaign ?? '',payment_method:s.payment_method ?? '',
+      amount_eur:s.amount_cents/100,tax_eur:(s.tax_cents ?? 0)/100,shipping_eur:(s.shipping_cents ?? 0)/100};
+  }
+  editTransfer(t:ArtworkTransfer):void {
+    this.movementDraft={id:t.id,kind:t.kind,title:t.artwork_title,date:t.occurred_at.slice(0,10),
+      time:t.time_known?t.occurred_at.slice(11,19):'',collector_id:t.collector_id ?? '',notes:t.notes ?? '',
+      channel:t.channel ?? '',campaign:t.campaign ?? '',payment_method:'',amount_eur:null,tax_eur:0,shipping_eur:0};
+  }
+  async saveMovement():Promise<void> {
+    const d=this.movementDraft;if(!d)return;
+    const cents=(v:number|null)=>v===null||!Number.isFinite(v)?null:Math.round(v*100);
+    const input={id:d.id,kind:d.kind,date:d.date,time:d.time||null,collector_id:d.collector_id||null,notes:d.notes||null,
+      channel:d.channel||null,campaign:d.campaign||null,payment_method:d.payment_method||null,
+      amount_cents:d.kind==='sale'?cents(d.amount_eur):null,tax_cents:d.kind==='sale'?cents(d.tax_eur):null,
+      shipping_cents:d.kind==='sale'?cents(d.shipping_eur):null};
+    if(await this.run(()=>invoke('save_imported_movement',{input}),this.tr('Movimento aggiornato')))this.movementDraft=null;
+  }
+  get activeOnlineAuctions(): number { return this.auctionOnline.cache?.auctions.filter(a => a.state === 'live' || a.state === 'upcoming').length ?? 0; }
   euros(cents: number): string {
     return new Intl.NumberFormat(this.language, { style: 'currency', currency: 'EUR' }).format(cents / 100);
   }
@@ -561,13 +643,14 @@ export class AppComponent implements OnInit {
     this.loading = true;
     try {
       const [artworks, collectors, sales, certificates, overview, dataPath, expenses, finances,
-        receipts, balances, receiptYear] = await Promise.all([
+        receipts, balances, receiptYear, transfers] = await Promise.all([
         api.listArtworks(), api.listCollectors(), api.listSales(), api.listCertificates(),
         api.overview(), api.dataDirectory(), api.listExpenses(), api.financeOverview(this.financeYear),
-        api.listSaleReceipts(), api.listSaleBalances(), api.receiptYearOverview(this.financeYear)
+        api.listSaleReceipts(), api.listSaleBalances(), api.receiptYearOverview(this.financeYear),
+        invoke<ArtworkTransfer[]>('list_artwork_transfers')
       ]);
       this.artworks=artworks; this.collectors=collectors; this.sales=sales; this.certificates=certificates;
-      this.overview=overview; this.dataPath=dataPath; this.expenses=expenses; this.finances=finances;
+      this.overview=overview; this.dataPath=dataPath; this.expenses=expenses; this.finances=finances; this.transfers=transfers;
       this.receipts=receipts;
       this.installments = await api.listSaleInstallments();
       this.rawByArtwork = Object.fromEntries((await api.listArtworkRawFiles()).map(f => [f.artwork_id, f]));
@@ -578,6 +661,7 @@ export class AppComponent implements OnInit {
       const indexes = buildSaleIndexes(this.sales);
       this.salesByCollector = indexes.byCollector;
       this.salesByArtwork = indexes.byArtwork;
+      this.transfersByCollector=transfers.reduce((map,t)=>{if(t.collector_id)(map[t.collector_id] ??= []).push(t);return map;},Object.create(null) as Record<string,ArtworkTransfer[]>);
       if (this.artworkCollectorFilter !== 'all' &&
           !this.collectors.some(c => c.id === this.artworkCollectorFilter)) {
         this.artworkCollectorFilter = 'all';
@@ -586,13 +670,7 @@ export class AppComponent implements OnInit {
         this.expandedCollectorId = null;
       }
       this.errorMessage = '';
-      const wanted = this.artworks.filter(a => a.image_path && !this.thumbnails[a.id]).slice(0, 35);
-      await Promise.all(wanted.map(async a => {
-        try {
-          const image = await api.artworkImage(a.id);
-          if (image) this.thumbnails[a.id] = image;
-        } catch { /* a missing local image must not hide the archive */ }
-      }));
+      this.queueArtworkThumbnails(this.artworks);
       const profiles = this.collectors.filter(c => c.profile_image_id && !this.collectorThumbs[c.profile_image_id]).slice(0, 60);
       await Promise.all(profiles.map(async c => {
         try { this.collectorThumbs[c.profile_image_id!] = await api.collectorImageData(c.profile_image_id!); }
@@ -608,6 +686,11 @@ export class AppComponent implements OnInit {
   private error(error: unknown): string {
     return typeof error === 'string' ? error : error instanceof Error ? error.message : 'Operazione non riuscita';
   }
+  private queueArtworkThumbnails(artworks: Artwork[], priority = false): void {
+    this.artworkThumbnailQueue.enqueue(artworks.filter(a => !!a.image_path && !this.thumbnails[a.id])
+      .map(a => ({ id: a.id, path: a.image_path! })), priority);
+  }
+  prioritizeArtworkThumbnails(): void { this.queueArtworkThumbnails(this.visibleArtworks, true); }
   private async run(action: () => Promise<unknown>, success: string): Promise<boolean> {
     if (this.busy) return false;
     this.busy = true; this.errorMessage = ''; this.notice = '';
@@ -918,7 +1001,7 @@ export class AppComponent implements OnInit {
     if (index >= 0) { this.viewerArtworks = list; this.viewerIndex = index; }
   }
   get buyersByArtwork(): Record<string, string> {
-    return Object.fromEntries(Object.entries(this.salesByArtwork).map(([id, sale]) => [id, sale.collector_name]));
+    return Object.fromEntries(Object.entries(this.salesByArtwork).filter(([,sale]) => !!sale.collector_name).map(([id, sale]) => [id, sale.collector_name!]));
   }
   // ---------------------------------------------------------------- price
   get priceRules(): PriceRules {
@@ -1028,7 +1111,8 @@ export class AppComponent implements OnInit {
   }
   fileName(path: string): string { return path.split(/[\\/]/).pop() ?? path; }
   async newArtwork(): Promise<void> {
-    this.artworkDraft = freshArtwork(); this.priceMode = 'auto'; this.syncMenus();
+    this.artworkDialogVersion++;
+    this.artworkDraft = freshArtwork(); this.artworkTranslationRows = []; this.priceMode = 'auto'; this.syncMenus();
     this.newCover = null; this.newGallery = []; this.newRawPath = null; this.withSale = false; this.sessionImports.clear();
     this.newSaleDraft = this.freshNewSale(); this.newSalePayment = emptyPayment(today()); this.nextCode = '';
     this.artworkDialog = true;
@@ -1077,10 +1161,10 @@ export class AppComponent implements OnInit {
     if (editor) await editor.done();
     this.change.detectChanges();
   }
-  async pickCover(): Promise<void> {
+  async pickCover(droppedPath?: string): Promise<void> {
     if (this.busy) return;
     try {
-      const path = await this.pickPhoto(this.tr('Scegli copertina…'));
+      const path = droppedPath ?? await this.pickPhoto(this.tr('Scegli copertina…'));
       if (!path) return;
       this.busy = true; this.change.detectChanges();
       const [item] = await this.importToLibrary([path]);
@@ -1094,12 +1178,12 @@ export class AppComponent implements OnInit {
     finally { this.busy = false; }
     this.change.detectChanges();
   }
-  async pickGalleryPhotos(): Promise<void> {
+  async pickGalleryPhotos(droppedPaths?: string[]): Promise<void> {
     if (this.busy) return;
     try {
-      const selected = await open({ directory: false, multiple: true, title: this.tr('Aggiungi fotografie…'),
+      const selected = droppedPaths ?? await open({ directory: false, multiple: true, title: this.tr('Aggiungi fotografie…'),
         filters: [{ name: 'JPEG / PNG / WebP', extensions: ['jpg', 'jpeg', 'png', 'webp'] }] });
-      const paths = (Array.isArray(selected) ? selected : typeof selected === 'string' ? [selected] : []).slice(0, 20 - this.newGallery.length);
+      const paths = Array.isArray(selected) ? selected : typeof selected === 'string' ? [selected] : [];
       if (!paths.length) return;
       this.busy = true; this.change.detectChanges();
       for (const item of await this.importToLibrary(paths)) {
@@ -1131,18 +1215,23 @@ export class AppComponent implements OnInit {
       if (picker.purpose === 'new-cover') {
         this.newCover = await this.toPending(item.id, label, true);
       } else if (picker.purpose === 'new-gallery') {
-        if (this.newGallery.length < 20 && !this.newGallery.some(g => g.mediaId === item.id)) {
+        if (!this.newGallery.some(g => g.mediaId === item.id)) {
           this.newGallery = [...this.newGallery, await this.toPending(item.id, label, false)];
         }
       } else if (picker.artworkId) {
         const artworkId = picker.artworkId;
+        const galleryVersion = this.galleryVersion;
         if (picker.purpose === 'existing-cover') {
           if (await this.run(() => api.artworkSetCoverFromMedia(artworkId, item.id), this.tr('Copertina aggiornata'))) {
             delete this.thumbnails[artworkId]; await this.refresh();
           }
         } else if (await this.run(() => api.artworkAddGalleryFromMedia(artworkId, item.id, this.galleryCaption || null, this.galleryKind), this.tr('Fotografia aggiunta alla galleria'))) {
-          this.galleryImages = await api.listArtworkGallery(artworkId);
-          this.galleryCaption = '';
+          const images = await api.listArtworkGallery(artworkId);
+          if (this.galleryVersion === galleryVersion && this.galleryArtwork?.id === artworkId) {
+            this.galleryImages = images;
+            this.galleryCaption = '';
+            void this.previewAddedGalleryImage(item, images, galleryVersion);
+          }
         }
       }
     } catch (error) { this.errorMessage = this.error(error); }
@@ -1178,21 +1267,22 @@ export class AppComponent implements OnInit {
     for (const id of leftovers) { try { await api.mediaTrash(id); } catch { /* in use or already gone */ } }
   }
   async cancelArtworkDialog(): Promise<void> {
+    this.artworkDialogVersion++;
     this.artworkDialog = false;
     await this.finishPhotoSession(new Set());
   }
-  async pickRaw(): Promise<void> {
+  async pickRaw(droppedPath?: string): Promise<void> {
     try {
-      const selected = await open({ directory: false, multiple: false, title: this.tr('Scegli file RAW…'),
+      const selected = droppedPath ?? await open({ directory: false, multiple: false, title: this.tr('Scegli file RAW…'),
         filters: [{ name: 'RAW', extensions: this.rawExtensions }] });
       if (typeof selected === 'string') this.newRawPath = selected;
     } catch (error) { this.errorMessage = this.error(error); }
     this.change.detectChanges();
   }
-  async attachRaw(artworkId: string): Promise<void> {
+  async attachRaw(artworkId: string, droppedPath?: string): Promise<void> {
     if (this.busy) return;
     try {
-      const selected = await open({ directory: false, multiple: false, title: this.tr('Scegli file RAW…'),
+      const selected = droppedPath ?? await open({ directory: false, multiple: false, title: this.tr('Scegli file RAW…'),
         filters: [{ name: 'RAW', extensions: this.rawExtensions }] });
       if (typeof selected !== 'string') return;
       await this.run(() => api.attachArtworkRaw(artworkId, selected), this.tr('File RAW allegato'));
@@ -1241,22 +1331,25 @@ export class AppComponent implements OnInit {
     }, this.tr('Codice archivio salvato'));
   }
   editArtwork(a: Artwork): void {
+    this.artworkDialogVersion++;
     this.artworkDraft = {
-      id: a.id, code: a.code, title: a.title, year: a.year, technique: a.technique,
+      id: a.id, code: a.code, title: a.title, title_en: a.title_en ?? null, year: a.year, technique: a.technique,
       support: a.support, width_cm: a.width_cm, height_cm: a.height_cm,
-      depth_cm: a.depth_cm, description: a.description, location: a.location, status: a.status,
+      depth_cm: a.depth_cm, description: a.description, description_en: a.description_en ?? null, translations: a.translations ?? [], location: a.location, status: a.status,
       signed: a.signed, final_varnish: a.final_varnish, framed: a.framed,
       artist_coefficient_override: a.artist_coefficient_override, fixed_price_cents: a.fixed_price_cents,
       work_hours: a.work_hours, hourly_rate_override_cents: a.hourly_rate_override_cents, price_method: a.price_method
     };
+    this.artworkTranslationRows = translationRows(a);
     this.syncMenus();
     this.priceMode = priceModeOf(a.artist_coefficient_override, a.fixed_price_cents, a.price_method, this.settings.price_method);
     this.artworkDialog = true;
   }
   async saveArtwork(): Promise<void> {
+    if (this.artworkTranslationError) { this.errorMessage = this.artworkTranslationError; return; }
     const priced = this.priceFields();
     if (!priced) return;
-    this.artworkDraft = { ...this.artworkDraft, ...priced };
+    this.artworkDraft = { ...this.artworkDraft, ...priced, ...splitTranslations(this.artworkTranslationRows) };
     if (this.artworkDraft.id) {
       if (await this.run(() => api.saveArtwork(this.artworkDraft), this.tr('Opera salvata'))) this.artworkDialog = false;
       return;
@@ -1379,6 +1472,7 @@ export class AppComponent implements OnInit {
   async deleteSelectedCertificates(): Promise<void> {
     const items = this.pickedCertificates;
     if (!items.length) return;
+    if(items.some(c=>this.auctionOnline.siteCertificate(c.id))){this.errorMessage=this.tr('Un certificato collegato al sito non può essere eliminato da qui.');return;}
     const none: DeletionImpact = { certificates: [], sales: [], receipts: 0, attachments: 0 };
     if (!(await confirmed(bulkDeletionMessage('certificates', items.map(c => `${c.serial} (${c.artwork_title})`), none, this.formatters())))) return;
     if (await this.deleteMany(items.map(c => () => api.deleteCertificate(c.id)), 'Certificati eliminati')) {
@@ -1389,6 +1483,7 @@ export class AppComponent implements OnInit {
     return { t: (key: string) => this.tr(key), money: (cents: number) => this.euros(cents), date: (value: string) => this.date(value) };
   }
   async deleteCertificate(c: Certificate): Promise<void> {
+    if(this.auctionOnline.siteCertificate(c.id)){this.errorMessage=this.tr('Un certificato collegato al sito non può essere eliminato da qui.');return;}
     if (!(await confirmed(`${this.tr('Eliminare il certificato')} ${c.serial} (${c.artwork_title})?\n\n${this.tr('L’opera e la sua vendita non vengono modificate. Questa operazione non è reversibile.')}`))) return;
     if (await this.run(() => api.deleteCertificate(c.id), 'Certificato eliminato') && this.selectedCertificate?.id === c.id) this.selectedCertificate = null;
   }
@@ -1399,26 +1494,34 @@ export class AppComponent implements OnInit {
     });
     return typeof selected === 'string' ? selected : null;
   }
-  async chooseCoverPhoto(artwork: Artwork): Promise<void> {
+  async chooseCoverPhoto(artwork: Artwork, droppedPath?: string): Promise<void> {
     if (this.busy || !this.initialized) return;
+    const wasEditing = this.artworkDialog && this.editingArtwork?.id === artwork.id;
+    const dialogVersion = this.artworkDialogVersion;
     try {
-      const path = await this.pickPhoto(this.tr('Foto'));
-      if (!path) return;
-      const [item] = await this.importToLibrary([path]);
-      if (!item) return;
-      if (!(await this.run(() => api.artworkSetCoverFromMedia(artwork.id, item.id), this.tr('Immagine principale salvata')))) return;
-      this.sessionImports.delete(item.id);
+      const path = droppedPath ?? await this.pickPhoto(this.tr('Foto'));
+      if (!path || this.busy) return;
+      let item: MediaItem | undefined;
+      let applied = false;
+      const isCurrent = () => !wasEditing || (this.artworkDialog && this.artworkDialogVersion === dialogVersion && this.editingArtwork?.id === artwork.id);
+      if (!(await this.run(async () => {
+        [item] = await this.importToLibrary([path]);
+        if (!item) return;
+        this.sessionImports.delete(item.id);
+        if (!isCurrent()) return;
+        await api.artworkSetCoverFromMedia(artwork.id, item.id);
+        applied = true;
+      }, this.tr('Immagine principale salvata'))) || !item || !applied) return;
+      const savedItem = item as MediaItem;
       const reload = async () => { delete this.thumbnails[artwork.id]; await this.refresh(); };
       await reload();
-      // The picture is in the library: it can be cropped and corrected right away.
-      await this.openPhotoEditor(item.id, item.title || item.original_name, reload);
-    } catch (error) {
-      this.errorMessage = this.error(error);
-    }
+      if (isCurrent()) await this.openPhotoEditor(savedItem.id, savedItem.title || savedItem.original_name, reload);
+    } catch (error) { this.errorMessage = this.error(error); }
     this.change.detectChanges();
   }
   async openGallery(artwork: Artwork): Promise<void> {
     if (this.busy) return;
+    this.galleryVersion++;
     this.galleryArtwork = artwork;
     this.galleryImages = [];
     this.galleryPreviews = {};
@@ -1434,6 +1537,7 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
   }
   closeGallery(): void {
+    this.galleryVersion++;
     this.galleryArtwork = null;
     this.galleryImages = [];
     this.galleryPreviews = {};
@@ -1483,30 +1587,58 @@ export class AppComponent implements OnInit {
   }
   async loadGalleryPreview(image: GalleryImage): Promise<void> {
     if (this.galleryPreviews[image.id]) return;
+    const version = this.galleryVersion;
+    const isCurrent = () => this.galleryVersion === version && this.galleryArtwork?.id === image.artwork_id &&
+      this.galleryImages.some(row => row.id === image.id);
     try {
       const data = await api.artworkGalleryImageData(image.id);
-      if (this.galleryArtwork?.id === image.artwork_id) this.galleryPreviews[image.id] = data;
+      if (isCurrent()) this.galleryPreviews[image.id] = data;
     } catch (error) {
-      this.errorMessage = this.error(error);
+      if (isCurrent()) this.errorMessage = this.error(error);
     }
     this.change.detectChanges();
   }
-  async addGalleryPhoto(): Promise<void> {
-    const artwork = this.galleryArtwork;
-    if (!artwork || this.busy || this.galleryImages.length >= 20) return;
+  private async previewAddedGalleryImage(item: MediaItem, images: GalleryImage[], version: number): Promise<void> {
+    const image = images.find(row => row.image_path === item.image_path);
+    if (!image) return;
+    const isCurrent = () => this.galleryVersion === version && this.galleryArtwork?.id === image.artwork_id &&
+      this.galleryImages.some(row => row.id === image.id);
     try {
-      const path = await this.pickPhoto(this.tr('Aggiungi fotografia'));
-      if (!path || this.galleryArtwork?.id !== artwork.id) return;
-      const [item] = await this.importToLibrary([path]);
-      if (!item) return;
-      if (await this.run(() => api.artworkAddGalleryFromMedia(artwork.id, item.id, this.galleryCaption || null, this.galleryKind), this.tr('Fotografia aggiunta alla galleria'))) {
-        this.sessionImports.delete(item.id);
-        this.galleryImages = await api.listArtworkGallery(artwork.id);
-        this.galleryCaption = '';
-      }
-    } catch (error) {
-      this.errorMessage = this.error(error);
+      const preview = await api.mediaThumbnail(item.id);
+      if (isCurrent()) this.galleryPreviews[image.id] = preview;
+    } catch {
+      if (isCurrent()) await this.loadGalleryPreview(image);
     }
+    this.change.detectChanges();
+  }
+  async addGalleryPhoto(droppedPath?: string): Promise<void> {
+    const artwork = this.galleryArtwork;
+    if (!artwork || this.busy) return;
+    const version = this.galleryVersion;
+    const isCurrent = () => this.galleryVersion === version && this.galleryArtwork === artwork;
+    try {
+      const path = droppedPath ?? await this.pickPhoto(this.tr('Aggiungi fotografia'));
+      if (!path || !isCurrent() || this.busy) return;
+      const caption = this.galleryCaption || null;
+      const kind = this.galleryKind;
+      let applied = false;
+      let addedItem: MediaItem | undefined;
+      if (await this.run(async () => {
+        const [item] = await this.importToLibrary([path]);
+        if (!item) return;
+        this.sessionImports.delete(item.id);
+        if (this.galleryArtwork !== artwork) return;
+        await api.artworkAddGalleryFromMedia(artwork.id, item.id, caption, kind);
+        addedItem = item;
+        applied = true;
+      }, this.tr('Fotografia aggiunta alla galleria')) && applied && isCurrent()) {
+        const images = await api.listArtworkGallery(artwork.id);
+        if (isCurrent()) {
+          this.galleryImages = images; this.galleryCaption = '';
+          if (addedItem) void this.previewAddedGalleryImage(addedItem, images, version);
+        }
+      }
+    } catch (error) { this.errorMessage = this.error(error); }
     this.change.detectChanges();
   }
   // Keep the archive busy while consent is pending. A closed/reopened editor,
@@ -1577,6 +1709,7 @@ export class AppComponent implements OnInit {
     this.collectorDraft = freshCollector();
     this.collectorImages = []; this.collectorPreviews = {};
     this.newCollectorProfile = null; this.newCollectorPhotos = [];
+    this.newCollectorProfilePreview = ''; this.newCollectorPhotoPreviews = {};
     this.collectorDialog = true;
   }
   editCollector(c: Collector): void {
@@ -1587,6 +1720,8 @@ export class AppComponent implements OnInit {
       website: c.website, linkedin: c.linkedin
     };
     this.collectorImages = []; this.collectorPreviews = {};
+    this.newCollectorProfile = null; this.newCollectorPhotos = [];
+    this.newCollectorProfilePreview = ''; this.newCollectorPhotoPreviews = {};
     this.collectorDialog = true;
     void this.loadCollectorImages(c.id);
   }
@@ -1619,31 +1754,59 @@ export class AppComponent implements OnInit {
       collector: record, profile_path: this.newCollectorProfile, photo_paths: this.newCollectorPhotos
     }), this.tr('Collezionista salvato'))) this.collectorDialog = false;
   }
-  async pickCollectorProfile(): Promise<void> {
+  async pickCollectorProfile(droppedPath?: string): Promise<void> {
+    if (this.busy) return;
+    const draft = this.collectorDraft;
+    const isCurrent = () => this.collectorDialog && this.collectorDraft === draft && !draft.id;
     try {
-      const path = await this.pickPhoto(this.tr('Scegli foto profilo…'));
-      if (path) this.newCollectorProfile = path;
-    } catch (error) { this.errorMessage = this.error(error); }
+      const path = droppedPath ?? await this.pickPhoto(this.tr('Scegli foto profilo…'));
+      if (!path || !isCurrent() || this.busy) return;
+      this.busy = true; this.change.detectChanges();
+      try {
+        const preview = await api.mediaFilePreview(path, 240);
+        if (isCurrent()) { this.newCollectorProfile = path; this.newCollectorProfilePreview = preview.data_url; }
+      } finally { this.busy = false; }
+    } catch (error) { if (isCurrent()) this.errorMessage = this.error(error); }
     this.change.detectChanges();
   }
+  removeNewCollectorProfile(): void { this.newCollectorProfile = null; this.newCollectorProfilePreview = ''; }
   private async pickPhotos(title: string): Promise<string[]> {
     const selected = await open({ directory: false, multiple: true, title,
       filters: [{ name: 'JPEG / PNG / WebP', extensions: ['jpg', 'jpeg', 'png', 'webp'] }] });
     return Array.isArray(selected) ? selected : typeof selected === 'string' ? [selected] : [];
   }
-  async pickCollectorPhotos(): Promise<void> {
+  async pickCollectorPhotos(droppedPaths?: string[]): Promise<void> {
+    if (this.busy) return;
+    const draft = this.collectorDraft;
+    const isCurrent = () => this.collectorDialog && this.collectorDraft === draft && !draft.id;
     try {
-      const paths = await this.pickPhotos(this.tr('Aggiungi fotografie…'));
-      this.newCollectorPhotos = [...new Set([...this.newCollectorPhotos, ...paths])].slice(0, 20);
-    } catch (error) { this.errorMessage = this.error(error); }
+      const paths = droppedPaths ?? await this.pickPhotos(this.tr('Aggiungi fotografie…'));
+      if (!isCurrent() || this.busy) return;
+      if (droppedPaths && new Set([...this.newCollectorPhotos, ...paths]).size > 20) { this.errorMessage = this.tr('Puoi aggiungere al massimo 20 fotografie.'); return; }
+      const merged = [...new Set([...this.newCollectorPhotos, ...paths])].slice(0, 20);
+      const added = merged.filter(path => !this.newCollectorPhotos.includes(path));
+      if (!added.length) return;
+      this.busy = true; this.change.detectChanges();
+      try {
+        const previews = await Promise.all(added.map(async path => [path, (await api.mediaFilePreview(path, 240)).data_url] as const));
+        if (isCurrent()) {
+          this.newCollectorPhotos = merged;
+          this.newCollectorPhotoPreviews = { ...this.newCollectorPhotoPreviews, ...Object.fromEntries(previews) };
+        }
+      } finally { this.busy = false; }
+    } catch (error) { if (isCurrent()) this.errorMessage = this.error(error); }
     this.change.detectChanges();
   }
-  removeNewCollectorPhoto(index: number): void { this.newCollectorPhotos = this.newCollectorPhotos.filter((_, i) => i !== index); }
-  async setCollectorProfile(): Promise<void> {
+  removeNewCollectorPhoto(index: number): void {
+    const path = this.newCollectorPhotos[index];
+    this.newCollectorPhotos = this.newCollectorPhotos.filter((_, i) => i !== index);
+    if (path) delete this.newCollectorPhotoPreviews[path];
+  }
+  async setCollectorProfile(droppedPath?: string): Promise<void> {
     const id = this.collectorDraft.id;
     if (!id || this.busy) return;
     try {
-      const path = await this.pickPhoto(this.tr('Scegli foto profilo…'));
+      const path = droppedPath ?? await this.pickPhoto(this.tr('Scegli foto profilo…'));
       if (!path) return;
       if (await this.run(() => api.addCollectorImageFromPath(id, path, 'PROFILE'), this.tr('Foto profilo salvata'))) {
         await this.loadCollectorImages(id);
@@ -1651,11 +1814,13 @@ export class AppComponent implements OnInit {
     } catch (error) { this.errorMessage = this.error(error); }
     this.change.detectChanges();
   }
-  async addCollectorPhotos(): Promise<void> {
+  async addCollectorPhotos(droppedPaths?: string[]): Promise<void> {
     const id = this.collectorDraft.id;
     if (!id || this.busy) return;
     try {
-      const paths = (await this.pickPhotos(this.tr('Aggiungi fotografie…'))).slice(0, 20 - this.otherCollectorImages.length);
+      const chosen = droppedPaths ?? await this.pickPhotos(this.tr('Aggiungi fotografie…'));
+      if (droppedPaths && chosen.length > 20 - this.otherCollectorImages.length) { this.errorMessage = this.tr('Puoi aggiungere al massimo 20 fotografie.'); return; }
+      const paths = chosen.slice(0, 20 - this.otherCollectorImages.length);
       if (!paths.length) return;
       if (await this.run(async () => { for (const path of paths) await api.addCollectorImageFromPath(id, path, 'PHOTO'); },
         this.tr('Fotografie aggiunte'))) {
@@ -1693,7 +1858,7 @@ export class AppComponent implements OnInit {
     this.saleDraft = {
       artwork_id: this.sellableArtworks[0]?.id ?? '',
       collector_id: this.collectors[0]?.id ?? '',
-      amount_eur: null, taxes_eur:0, shipping_eur:0, sold_at: today(), notes: null
+      amount_eur: null, taxes_eur:0, shipping_eur:0, sold_at: today(), notes: null,payment_method:'',channel:'',campaign:''
     };
     this.salePayment = emptyPayment(today());
     this.saleDialog = true;
@@ -1713,7 +1878,8 @@ export class AppComponent implements OnInit {
     const input = {
       artwork_id: this.saleDraft.artwork_id, collector_id: this.saleDraft.collector_id,
       amount_cents: Math.round(amount * 100), tax_cents, shipping_cents,
-      sold_at: this.saleDraft.sold_at, notes: this.saleDraft.notes, payment: payment.input
+      sold_at: this.saleDraft.sold_at, notes: this.saleDraft.notes, payment: payment.input,
+      payment_method:this.saleDraft.payment_method||null,channel:this.saleDraft.channel||null,campaign:this.saleDraft.campaign||null
     };
     if (await this.run(() => api.recordSale(input), 'Vendita registrata e stato dell’opera aggiornato')) this.saleDialog = false;
   }
@@ -1763,6 +1929,7 @@ export class AppComponent implements OnInit {
     this.planEditing = false;
     this.selectedReceiptSale=sale;
     this.receiptAttachments = {};
+    this.receiptImagePreviews = {};
     this.receiptPreview = null;
     const remaining=this.balanceForSale(sale).outstanding_cents;
     this.receiptDraft={amount_eur:remaining>0?remaining/100:null,
@@ -1810,17 +1977,30 @@ export class AppComponent implements OnInit {
       }
     }
   }
-  async attachReceiptFile(receipt: SaleReceipt): Promise<void> {
+  async attachReceiptFile(receipt: SaleReceipt, droppedPath?: string): Promise<void> {
     if (this.busy || this.receiptAttachmentsLoading || !this.initialized) return;
     try {
-      const selected = await open({
+      const selected = droppedPath ?? await open({
         directory: false, multiple: false, title: this.tr('Allega documento'),
         filters: [{ name: 'PDF / JPEG / PNG / WebP', extensions: ['pdf', 'jpg', 'jpeg', 'png', 'webp'] }]
       });
       if (typeof selected !== 'string' || this.selectedReceiptSale?.id !== receipt.sale_id) return;
       const success = await this.run(
         () => api.attachReceiptFile(receipt.id, selected), this.tr('Documento allegato'));
-      if (success) await this.loadReceiptAttachments(receipt.sale_id);
+      if (success) {
+        await this.loadReceiptAttachments(receipt.sale_id);
+        const file = this.receiptAttachments[receipt.id];
+        if (file?.mime_type.startsWith('image/') && this.selectedReceiptSale?.id === receipt.sale_id) {
+          try {
+            // Read the verified saved attachment, not the source file which may
+            // already have changed after the copy was made.
+            const preview = await api.receiptAttachmentData(receipt.id);
+            if (this.selectedReceiptSale?.id === receipt.sale_id && this.receiptAttachments[receipt.id]?.sha256 === file.sha256) {
+              this.receiptImagePreviews = { [receipt.id]: { sha256: file.sha256, src: preview } };
+            }
+          } catch { /* The saved attachment remains available through the existing image viewer. */ }
+        }
+      }
     } catch (error) {
       this.errorMessage = this.error(error);
     }
@@ -1882,6 +2062,7 @@ export class AppComponent implements OnInit {
     this.certificateDraft = {
       artwork_id: this.artworks[0]?.id ?? '', collector_name: null, notes: null, language: 'it', place
     };
+    this.publishCertificateOnSite=this.auctionOnline.canPublishSiteCertificates;
     this.certificateDialog = true;
   }
   get artistName(): string { return (this.settings.artist_name ?? '').trim(); }
@@ -1917,7 +2098,10 @@ export class AppComponent implements OnInit {
     if (this.busy) return null;
     this.busy = true; this.errorMessage = '';
     try {
-      const c = await api.issueCertificate(this.certificateDraft);
+      if(this.publishCertificateOnSite&&!this.auctionOnline.canPublishSiteCertificates)throw new Error(this.tr('Accedi al profilo artista per collegare il certificato al sito.'));
+      const c = await api.issueCertificate({...this.certificateDraft,site_tenant_id:this.publishCertificateOnSite?this.auctionOnline.tenantId:null});
+      await this.auctionOnline.loadLocalSiteCertificates();
+      if(this.publishCertificateOnSite)void this.auctionOnline.syncSiteCertificates();
       await this.refresh();
       this.notice = `Certificato ${c.serial} emesso`;
       return c;
@@ -1925,6 +2109,51 @@ export class AppComponent implements OnInit {
       this.errorMessage = this.error(error);
       return null;
     } finally { this.busy = false; this.change.detectChanges(); }
+  }
+  async publishExistingCertificate(c:Certificate):Promise<void> {
+    try { await this.auctionOnline.queueSiteCertificate(c.id); this.notice=this.tr('Certificato preparato per la verifica sul sito.'); }
+    catch { this.errorMessage=this.tr('Impossibile preparare il certificato per il sito.'); }
+    this.change.detectChanges();
+  }
+  async openOriginalCertificate(c:Certificate,publicLink:boolean):Promise<void> {
+    if (!c.imported_source_id) return;
+    try { await invoke('open_imported_certificate',{sourceId:c.imported_source_id,public:publicLink}); }
+    catch { this.errorMessage=this.tr('Impossibile aprire il certificato originale.'); }
+    this.change.detectChanges();
+  }
+  certificateOriginalField(c:Certificate,key:string):string {
+    try {const value=(JSON.parse(c.snapshot_json) as Record<string,unknown>)[key];
+      return typeof value==='string'||typeof value==='number'?String(value):'—';
+    } catch {return '—';}
+  }
+  editImportedCertificate(c:Certificate):void {
+    let snapshot:Record<string,unknown>={};try {snapshot=JSON.parse(c.snapshot_json) as Record<string,unknown>;} catch {this.errorMessage=this.tr('Dati certificato non leggibili.');return;}
+    const fields:Record<string,string>={};
+    for(const key of ['title','year','technique','materials','support','dimensions','artworkType','signaturePosition','declarationIt','declarationEn']) {
+      const value=snapshot[key];fields[key]=typeof value==='string'||typeof value==='number'?String(value):'';
+    }
+    this.selectedImportedCertificate=null;
+    this.certificateCorrection={id:c.id,serial:c.serial,issued_at:c.issued_at,artist_name:c.artist_name,collector_name:c.collector_name??'',notes:c.notes??'',language:c.language,issued_place:c.issued_place??'',fields};
+  }
+  async saveImportedCertificate():Promise<void> {
+    const d=this.certificateCorrection;if(!d||this.busy)return;
+    this.busy=true;this.errorMessage='';
+    try {
+      await invoke('update_imported_certificate',{certificateId:d.id,input:{serial:d.serial,issued_at:d.issued_at,artist_name:d.artist_name,collector_name:d.collector_name||null,notes:d.notes||null,language:d.language,issued_place:d.issued_place||null,fields:d.fields}});
+      this.certificates=await api.listCertificates();this.certificateCorrection=null;this.notice=this.tr('Certificato aggiornato');
+    } catch(err) {this.errorMessage=String(err)||this.tr('Operazione non riuscita.');}
+    finally {this.busy=false;this.change.detectChanges();}
+  }
+  async openSiteCertificate(c:Certificate):Promise<void> {
+    try { await invoke('site_certificate_open',{certificateId:c.id}); }
+    catch { this.errorMessage=this.tr('Impossibile aprire la verifica sul sito.'); }
+    this.change.detectChanges();
+  }
+  async retrySiteCertificates():Promise<void> {
+    await this.auctionOnline.syncSiteCertificates();
+    const pending=this.auctionOnline.siteCertificates.some(c=>c.tenantId===this.auctionOnline.tenantId&&c.state==='pending');
+    this.notice=(this.auctionOnline.siteCertificateError||pending) ? this.tr('Pubblicazione non ancora confermata: riprova quando il servizio è disponibile.') : this.tr('Verifica delle pubblicazioni completata.');
+    this.change.detectChanges();
   }
   /** Frozen picture of the certificate: the exact file recorded in the snapshot, even if the cover changed since. */
   private async certificatePicture(path: string | null | undefined): Promise<string | null> {

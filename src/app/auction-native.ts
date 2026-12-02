@@ -38,6 +38,16 @@ export function nativeErrorCode(error: unknown): string {
   return 'native_unavailable';
 }
 
+/** Fail closed if capability is missing, malformed, or the server cannot confirm it. */
+export function parseTestCapability(result: HttpResponse): boolean {
+  if (result.status === 401) throw new Error('sign_in_required');
+  if (result.status !== 200 || result.body === null || typeof result.body !== 'object' || Array.isArray(result.body))
+    throw new Error('test_auction_capability_unavailable');
+  const allowed = (result.body as Record<string, unknown>)['canTestAuctions'];
+  if (typeof allowed !== 'boolean') throw new Error('test_auction_capability_unavailable');
+  return allowed;
+}
+
 export function createNativeConnection(invoke: Invoke) {
   return Object.freeze({
     async status(): Promise<ConnectionStatus> {
@@ -49,7 +59,13 @@ export function createNativeConnection(invoke: Invoke) {
       catch (error) { throw new Error(nativeErrorCode(error)); }
     },
     async signOut(): Promise<ConnectionStatus> {
-      try { return parseStatus(await invoke('auction_sign_out')); } catch { return OFFLINE; }
+      try { return parseStatus(await invoke('auction_sign_out')); }
+      catch (error) { throw new Error(nativeErrorCode(error)); }
+    },
+    /** Opens the fixed management console, never an address or credential supplied by the webview. */
+    async openManagement(): Promise<void> {
+      try { await invoke('auction_open_management'); }
+      catch (error) { throw new Error(nativeErrorCode(error)); }
     },
     /** Uploads the main image of an archive artwork, re-encoded natively without metadata (staged on the server
      * for 24 hours). A native error (string) is thrown as is: no image, invalid image, network. */

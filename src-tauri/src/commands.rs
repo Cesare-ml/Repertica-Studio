@@ -24,6 +24,35 @@ fn dim(value: Option<f64>) -> Result<Option<f64>, String> {
     }
     Ok(value)
 }
+fn normalize_translations(values: &[ArtworkTranslation]) -> Result<Vec<ArtworkTranslation>, String> {
+    if values.len() > 100 { return Err("Sono consentite al massimo 100 lingue aggiuntive".into()); }
+    let mut seen = std::collections::HashSet::new();
+    let mut result = Vec::new();
+    for value in values {
+        let language = value.language.trim().to_ascii_lowercase();
+        let mut parts = language.split('-');
+        let first = parts.next().unwrap_or("");
+        let valid_first = (matches!(first, "x" | "i") || (2..=8).contains(&first.len())) && first.bytes().all(|c| c.is_ascii_alphabetic());
+        if language.len() > 63 || !valid_first || !parts.all(|p| !p.is_empty() && p.len() <= 8 && p.bytes().all(|c| c.is_ascii_alphanumeric())) || matches!(language.as_str(), "x" | "i") {
+            return Err("Codice lingua non valido".into());
+        }
+        if language == "en" { return Err("Usa i campi inglesi dedicati per la lingua en".into()); }
+        if !seen.insert(language.clone()) { return Err("La stessa lingua è presente più volte".into()); }
+        let title = clean(value.title.clone(), 240)?;
+        let description = clean(value.description.clone(), 40_000)?;
+        if title.is_some() || description.is_some() { result.push(ArtworkTranslation { language, title, description }); }
+    }
+    Ok(result)
+}
+fn replace_translations(conn: &Connection, artwork_id: &str, values: Option<&[ArtworkTranslation]>) -> Result<(), String> {
+    let Some(values) = values else { return Ok(()); };
+    conn.execute("DELETE FROM artwork_translations WHERE artwork_id=?1", [artwork_id]).map_err(err)?;
+    for value in values {
+        conn.execute("INSERT INTO artwork_translations(artwork_id,language,title,description) VALUES(?1,?2,?3,?4)",
+            params![artwork_id,value.language,value.title,value.description]).map_err(err)?;
+    }
+    Ok(())
+}
 fn artwork_row(row: &Row<'_>) -> rusqlite::Result<Artwork> {
     Ok(Artwork {
         id: row.get(0)?, code: row.get(1)?, title: row.get(2)?, year: row.get(3)?,
@@ -33,11 +62,15 @@ fn artwork_row(row: &Row<'_>) -> rusqlite::Result<Artwork> {
         created_at: row.get(13)?, updated_at: row.get(14)?,
         signed: row.get(15)?, final_varnish: row.get(16)?, framed: row.get(17)?,
         artist_coefficient_override: row.get(18)?, fixed_price_cents: row.get(19)?,
-        work_hours: row.get(20)?, hourly_rate_override_cents: row.get(21)?, price_method: row.get(22)?,
+        source_status: row.get(20)?,
+        local_status: row.get(21)?,
+        title_en: row.get(22)?, description_en: row.get(23)?,
+        translations: serde_json::from_str(&row.get::<_, String>(24)?).map_err(|e| rusqlite::Error::FromSqlConversionFailure(24, rusqlite::types::Type::Text, Box::new(e)))?,
+        work_hours: row.get(25)?, hourly_rate_override_cents: row.get(26)?, price_method: row.get(27)?,
     })
 }
 const ARTWORK_FIELDS: &str =
-    "id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,image_path,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,work_hours,hourly_rate_override_cents,price_method";
+    "id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,image_path,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,(SELECT source_status FROM imported_artwork_details WHERE artwork_id=artworks.id),(SELECT local_status FROM imported_artwork_details WHERE artwork_id=artworks.id),title_en,description_en,COALESCE((SELECT json_group_array(json_object('language',t.language,'title',t.title,'description',t.description)) FROM artwork_translations t WHERE t.artwork_id=artworks.id),'[]'),work_hours,hourly_rate_override_cents,price_method";
 fn artwork_by_id(conn: &Connection, id: &str) -> Result<Artwork, String> {
     conn.query_row(
         &format!("SELECT {ARTWORK_FIELDS} FROM artworks WHERE id=?1"),
@@ -54,7 +87,7 @@ pub fn list_artworks(db: State<'_, Database>) -> Result<Vec<Artwork>, String> {
 struct ArtworkFields {
     code: Option<String>, title: String, year: Option<String>, technique: Option<String>,
     support: Option<String>, width: Option<f64>, height: Option<f64>, depth: Option<f64>,
-    description: Option<String>, location: Option<String>, status: String,
+    description: Option<String>, title_en: Option<Option<String>>, description_en: Option<Option<String>>, translations: Option<Vec<ArtworkTranslation>>, location: Option<String>, status: String,
     signed: bool, final_varnish: bool, framed: bool,
     coefficient: Option<f64>, fixed_price: Option<i64>,
     work_hours: Option<f64>, hourly_rate: Option<i64>, price_method: Option<String>,
@@ -71,6 +104,9 @@ fn normalize_artwork(input: &ArtworkInput) -> Result<ArtworkFields, String> {
         support: clean(input.support.clone(), 300)?,
         width: dim(input.width_cm)?, height: dim(input.height_cm)?, depth: dim(input.depth_cm)?,
         description: clean(input.description.clone(), 40_000)?,
+        title_en: input.title_en.as_ref().map(|value| clean(value.clone(), 240)).transpose()?,
+        description_en: input.description_en.as_ref().map(|value| clean(value.clone(), 40_000)).transpose()?,
+        translations: input.translations.as_ref().map(|values| normalize_translations(values)).transpose()?,
         location: clean(input.location.clone(), 300)?,
         status: input.status.clone(),
         signed: input.signed, final_varnish: input.final_varnish, framed: input.framed,
@@ -112,7 +148,8 @@ fn save_artwork_core(db: &Database, input: ArtworkInput) -> Result<Artwork, Stri
     let id = input.id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let existing: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM artworks WHERE id=?1)",params![id],|r|r.get(0)).map_err(err)?;
     if editing && !existing { return Err("Opera da modificare non trovata".into()); }
-    let sale_exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sales WHERE artwork_id=?1)",params![id],|r|r.get(0)).map_err(err)?;
+    let old_status = if existing { Some(artwork_by_id(&tx, &id)?.status) } else { None };
+    let sale_exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sales WHERE artwork_id=?1 AND current_sale=1)",params![id],|r|r.get(0)).map_err(err)?;
     if fields.status == "sold" && !sale_exists { return Err("Registra una vendita per indicare l'opera come venduta".into()); }
     if fields.status != "sold" && sale_exists { return Err("L'opera ha una vendita registrata e deve restare venduta".into()); }
     let code = match fields.code {
@@ -125,13 +162,19 @@ fn save_artwork_core(db: &Database, input: ArtworkInput) -> Result<Artwork, Stri
     let (title, year, technique, support, description, location) =
         (fields.title, fields.year, fields.technique, fields.support, fields.description, fields.location);
     if existing {
-        tx.execute("UPDATE artworks SET code=?2,title=?3,year=?4,technique=?5,support=?6,width_cm=?7,height_cm=?8,depth_cm=?9,description=?10,location=?11,status=?12,updated_at=?13,signed=?14,final_varnish=?15,framed=?16,artist_coefficient_override=?17,fixed_price_cents=?18,work_hours=?19,hourly_rate_override_cents=?20,price_method=?21 WHERE id=?1",
-            params![id,code,title,year,technique,support,fields.width,fields.height,fields.depth,description,location,fields.status,stamp,fields.signed,fields.final_varnish,fields.framed,fields.coefficient,fields.fixed_price,fields.work_hours,fields.hourly_rate,fields.price_method]).map_err(err)?;
+        tx.execute("UPDATE artworks SET code=?2,title=?3,year=?4,technique=?5,support=?6,width_cm=?7,height_cm=?8,depth_cm=?9,description=?10,location=?11,status=?12,updated_at=?13,signed=?14,final_varnish=?15,framed=?16,artist_coefficient_override=?17,fixed_price_cents=?18,title_en=CASE WHEN ?19 THEN ?20 ELSE title_en END,description_en=CASE WHEN ?21 THEN ?22 ELSE description_en END,work_hours=?23,hourly_rate_override_cents=?24,price_method=?25 WHERE id=?1",
+            params![id,code,title,year,technique,support,fields.width,fields.height,fields.depth,description,location,fields.status,stamp,fields.signed,fields.final_varnish,fields.framed,fields.coefficient,fields.fixed_price,fields.title_en.is_some(),fields.title_en.as_ref().and_then(|v| v.as_deref()),fields.description_en.is_some(),fields.description_en.as_ref().and_then(|v| v.as_deref()),fields.work_hours,fields.hourly_rate,fields.price_method]).map_err(err)?;
+        if old_status.as_deref() != Some(fields.status.as_str()) {
+            let local = match fields.status.as_str() { "available" => "DISPONIBILE", "reserved" => "RISERVATA", "sold" => "VENDUTA", _ => "ARCHIVIATA" };
+            tx.execute("UPDATE imported_artwork_details SET local_status=?2 WHERE artwork_id=?1", params![id,local]).map_err(err)?;
+        }
     } else {
-        tx.execute("INSERT INTO artworks(id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,work_hours,hourly_rate_override_cents,price_method)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
-            params![id,code,title,year,technique,support,fields.width,fields.height,fields.depth,description,location,fields.status,stamp,fields.signed,fields.final_varnish,fields.framed,fields.coefficient,fields.fixed_price,fields.work_hours,fields.hourly_rate,fields.price_method]).map_err(err)?;
+        tx.execute("INSERT INTO artworks(id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,title_en,description_en,work_hours,hourly_rate_override_cents,price_method)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
+            params![id,code,title,year,technique,support,fields.width,fields.height,fields.depth,description,location,fields.status,stamp,fields.signed,fields.final_varnish,fields.framed,fields.coefficient,fields.fixed_price,fields.title_en.as_ref().and_then(|v| v.as_deref()),fields.description_en.as_ref().and_then(|v| v.as_deref()),fields.work_hours,fields.hourly_rate,fields.price_method]).map_err(err)?;
     }
+    replace_translations(&tx, &id, fields.translations.as_deref())?;
+    crate::imported_details::sync_translations_from_artwork(&tx, &id)?;
     let saved = artwork_by_id(&tx, &id)?;
     tx.commit().map_err(err)?;
     Ok(saved)
@@ -178,7 +221,6 @@ pub(crate) fn store_media(directory: &std::path::Path, bytes: &[u8], extension: 
 fn create_artwork_full_core(db: &Database, input: NewArtworkInput) -> Result<Artwork, String> {
     if input.artwork.id.is_some() { return Err("Questa operazione crea una nuova opera".into()); }
     let mut fields = normalize_artwork(&input.artwork)?;
-    if input.gallery.len() > 20 { return Err("Massimo 20 fotografie aggiuntive per opera".into()); }
     // Pictures from disk are read and checked before anything is written.
     let load = |source: &crate::media::PhotoSource| -> Result<Option<(Vec<u8>, String)>, String> {
         match (&source.path, &source.media_id) {
@@ -195,8 +237,8 @@ fn create_artwork_full_core(db: &Database, input: NewArtworkInput) -> Result<Art
             _ => Err("Fotografia non valida".into()),
         }
     };
-    let cover = input.cover.as_ref().map(|s| load(s)).transpose()?;
-    let gallery = input.gallery.iter().map(load).collect::<Result<Vec<_>, _>>()?;
+    // Validate one at a time instead of holding the entire gallery in memory.
+    for source in input.cover.iter().chain(input.gallery.iter()) { load(source)?; }
     let gallery_kinds = input.gallery.iter().map(|s| crate::gallery::normalize_kind(s.kind.as_deref())).collect::<Result<Vec<_>, _>>()?;
     match &input.sale {
         Some(sale) => {
@@ -233,20 +275,20 @@ fn create_artwork_full_core(db: &Database, input: NewArtworkInput) -> Result<Art
         if code_in_use(&tx, &code, &id)? { return Err("Esiste già un'opera con questo codice".into()); }
         let mut cover_ref: Option<(String, String)> = None;
         if let Some(source) = &input.cover {
-            let loaded = cover.as_ref().and_then(|c| c.as_ref());
-            cover_ref = Some(crate::media::materialize(&tx, &db.directory, source, loaded.map(|(b, _)| b.as_slice()), loaded.map(|(_, n)| n.as_str()).unwrap_or("immagine"))?);
+            let loaded = load(source)?;
+            cover_ref = Some(crate::media::materialize(&tx, &db.directory, source, loaded.as_ref().map(|(b, _)| b.as_slice()), loaded.as_ref().map(|(_, n)| n.as_str()).unwrap_or("immagine"))?);
         }
         let stamp = now();
-        tx.execute("INSERT INTO artworks(id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,image_path,image_media_id,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,work_hours,hourly_rate_override_cents,price_method)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
+        tx.execute("INSERT INTO artworks(id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,image_path,image_media_id,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,title_en,description_en,work_hours,hourly_rate_override_cents,price_method)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25)",
             params![id, code, fields.title, fields.year, fields.technique, fields.support, fields.width, fields.height,
                 fields.depth, fields.description, fields.location, fields.status,
                 cover_ref.as_ref().map(|r| r.1.clone()), cover_ref.as_ref().map(|r| r.0.clone()), stamp,
-                fields.signed, fields.final_varnish, fields.framed, fields.coefficient, fields.fixed_price,
-                fields.work_hours, fields.hourly_rate, fields.price_method]).map_err(err)?;
+                fields.signed, fields.final_varnish, fields.framed, fields.coefficient, fields.fixed_price, fields.title_en.as_ref().and_then(|v| v.as_deref()), fields.description_en.as_ref().and_then(|v| v.as_deref()), fields.work_hours, fields.hourly_rate, fields.price_method]).map_err(err)?;
+        replace_translations(&tx, &id, fields.translations.as_deref())?;
         for (position, source) in input.gallery.iter().enumerate() {
-            let loaded = gallery[position].as_ref();
-            let (media_id, relative) = crate::media::materialize(&tx, &db.directory, source, loaded.map(|(b, _)| b.as_slice()), loaded.map(|(_, n)| n.as_str()).unwrap_or("immagine"))?;
+            let loaded = load(source)?;
+            let (media_id, relative) = crate::media::materialize(&tx, &db.directory, source, loaded.as_ref().map(|(b, _)| b.as_slice()), loaded.as_ref().map(|(_, n)| n.as_str()).unwrap_or("immagine"))?;
             tx.execute("INSERT INTO artwork_images(id,artwork_id,image_path,caption,created_at,sort_order,media_id,kind) VALUES(?1,?2,?3,NULL,?4,?5,?6,?7)",
                 params![Uuid::new_v4().to_string(), id, relative, stamp, position as i64 + 1, media_id, gallery_kinds[position]]).map_err(err)?;
         }
@@ -357,13 +399,16 @@ pub(crate) fn delete_artwork_checked(db: &Database, id: &str, cascade: bool, exp
 fn sale_row(row: &Row<'_>) -> rusqlite::Result<Sale> {
     Ok(Sale { id:row.get(0)?, artwork_id:row.get(1)?, collector_id:row.get(2)?,
         amount_cents:row.get(3)?,currency:row.get(4)?,sold_at:row.get(5)?, notes:row.get(6)?,
-        artwork_title:row.get(7)?,collector_name:row.get(8)?,created_at:row.get(9)? })
+        artwork_title:row.get(7)?,collector_name:row.get(8)?,created_at:row.get(9)?,current_sale:row.get(10)?,
+        imported_source_id:row.get(11)?,occurred_at:row.get(12)?,time_known:row.get(13)?,payment_method:row.get(14)?,channel:row.get(15)?,campaign:row.get(16)?,tax_cents:row.get(17)?,shipping_cents:row.get(18)? })
 }
 #[tauri::command]
 pub fn list_sales(db: State<'_, Database>) -> Result<Vec<Sale>, String> {
     let conn=db.conn.lock().map_err(err)?;
-    let mut statement=conn.prepare("SELECT s.id,s.artwork_id,s.collector_id,s.amount_cents,s.currency,s.sold_at,s.notes,a.title,c.name,s.created_at
-        FROM sales s JOIN artworks a ON a.id=s.artwork_id JOIN collectors c ON c.id=s.collector_id ORDER BY s.sold_at DESC, s.created_at DESC").map_err(err)?;
+    let mut statement=conn.prepare("SELECT s.id,s.artwork_id,s.collector_id,s.amount_cents,s.currency,s.sold_at,s.notes,a.title,c.name,s.created_at,
+        s.current_sale,CASE WHEN d.source='gestionale-opere' THEN d.source_id END,d.occurred_at,d.time_known,d.payment_method,d.channel,d.campaign,f.tax_cents,f.shipping_cents
+        FROM sales s JOIN artworks a ON a.id=s.artwork_id LEFT JOIN collectors c ON c.id=s.collector_id
+        LEFT JOIN sale_finances f ON f.sale_id=s.id LEFT JOIN sale_import_details d ON d.sale_id=s.id ORDER BY s.sold_at DESC, s.created_at DESC").map_err(err)?;
     let items = statement.query_map([], sale_row).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
     Ok(items)
 }
@@ -381,16 +426,22 @@ fn record_sale_core(db: &Database, input: SaleInput) -> Result<(), String> {
     if input.amount_cents<=0 || input.amount_cents>100_000_000_000 { return Err("Importo non valido".into()); }
     if !canonical_date(&input.sold_at) { return Err("Data di vendita non valida".into()); }
     let notes=clean(input.notes,15_000)?;
+    let payment_method=clean(input.payment_method,240)?;
+    let channel=clean(input.channel,240)?;
+    let campaign=clean(input.campaign,240)?;
     let mut conn=db.conn.lock().map_err(err)?;
     let tx=conn.transaction().map_err(err)?;
     let status:Option<String>=tx.query_row("SELECT status FROM artworks WHERE id=?1",params![input.artwork_id],|r|r.get(0)).optional().map_err(err)?;
     let status=status.ok_or_else(||"Opera non trovata".to_string())?;
     if status=="sold" || status=="archived" { return Err("Quest'opera non è disponibile per una vendita".into()); }
+    tx.execute("UPDATE sales SET current_sale=0 WHERE artwork_id=?1 AND current_sale=1",params![input.artwork_id]).map_err(err)?;
     let sale_id=Uuid::new_v4().to_string();
     tx.execute("INSERT INTO sales(id,artwork_id,collector_id,amount_cents,currency,sold_at,notes,created_at) VALUES(?1,?2,?3,?4,'EUR',?5,?6,?7)",
         params![sale_id, input.artwork_id, input.collector_id,input.amount_cents,input.sold_at,notes,now()])
         .map_err(|_|"Vendita non registrata: verifica cliente, opera e vendite esistenti".to_string())?;
     crate::finance::attach_sale_finances(&tx,&sale_id,input.amount_cents,input.tax_cents,input.shipping_cents)?;
+    tx.execute("INSERT INTO sale_import_details(sale_id,source,source_owner,source_id,occurred_at,time_known,payment_method,channel,campaign) VALUES(?1,'studio','local',?1,?2,0,?3,?4,?5)",
+        params![sale_id,format!("{}T00:00:00",input.sold_at),payment_method,channel,campaign]).map_err(err)?;
     if let Some(payment)=&input.payment { crate::installments::apply_payment(&tx,&sale_id,input.amount_cents,payment)?; }
     tx.execute("UPDATE artworks SET status='sold',updated_at=?2 WHERE id=?1",params![input.artwork_id,now()]).map_err(err)?;
     tx.commit().map_err(err)
@@ -402,28 +453,34 @@ pub fn delete_sale(db: State<'_, Database>, id: String) -> Result<(), String> {
 fn delete_sale_core(db: &Database, id: &str) -> Result<(), String> {
     let mut conn=db.conn.lock().map_err(err)?;
     let tx=conn.transaction().map_err(err)?;
-    let artwork:Option<String>=tx.query_row("SELECT artwork_id FROM sales WHERE id=?1",params![id],|r|r.get(0)).optional().map_err(err)?;
-    let artwork=artwork.ok_or_else(||"Vendita non trovata".to_string())?;
+    let sale:Option<(String,bool)>=tx.query_row("SELECT artwork_id,current_sale FROM sales WHERE id=?1",params![id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
+    let (artwork,current)=sale.ok_or_else(||"Vendita non trovata".to_string())?;
     // Registered collections are financial records: never cascade-hide them behind a raw FK error.
     let receipts:i64=tx.query_row("SELECT count(*) FROM sale_receipts WHERE sale_id=?1",params![id],|r|r.get(0)).map_err(err)?;
     if receipts>0 {
         return Err("La vendita ha incassi registrati: elimina prima gli incassi (e i relativi allegati)".into());
     }
     tx.execute("DELETE FROM sales WHERE id=?1",params![id]).map_err(err)?;
-    tx.execute("UPDATE artworks SET status='available',updated_at=?2 WHERE id=?1",params![artwork,now()]).map_err(err)?;
+    if current {tx.execute("UPDATE artworks SET status='available',updated_at=?2 WHERE id=?1 AND status='sold'",params![artwork,now()]).map_err(err)?;}
     tx.commit().map_err(err)
 }
 fn certificate_row(row: &Row<'_>) -> rusqlite::Result<Certificate> {
     Ok(Certificate { id:row.get(0)?,artwork_id:row.get(1)?,serial:row.get(2)?,issued_at:row.get(3)?,
         artist_name:row.get(4)?,collector_name:row.get(5)?,notes:row.get(6)?,
         snapshot_json:row.get(7)?,artwork_title:row.get(8)?,created_at:row.get(9)?,
-        language:row.get(10)?,issued_place:row.get(11)?,declarant_name:row.get(12)? })
+        language:row.get(10)?,issued_place:row.get(11)?,declarant_name:row.get(12)?,
+        imported_source_id:row.get(13)?,original_pdf_available:row.get(14)?,public_verification:row.get(15)?,imported_status:row.get(16)? })
 }
 #[tauri::command]
 pub fn list_certificates(db: State<'_, Database>) -> Result<Vec<Certificate>, String> {
     let conn=db.conn.lock().map_err(err)?;
-    let mut statement=conn.prepare("SELECT c.id,c.artwork_id,c.serial,c.issued_at,c.artist_name,c.collector_name,c.notes,c.snapshot_json,a.title,c.created_at,c.language,c.issued_place,c.declarant_name
-        FROM certificates c JOIN artworks a ON a.id=c.artwork_id ORDER BY c.created_at DESC").map_err(err)?;
+    let mut statement=conn.prepare("SELECT c.id,c.artwork_id,COALESCE(x.serial,c.serial),COALESCE(x.issued_at,c.issued_at),COALESCE(x.artist_name,c.artist_name),CASE WHEN x.certificate_id IS NULL THEN c.collector_name ELSE x.collector_name END,CASE WHEN x.certificate_id IS NULL THEN c.notes ELSE x.notes END,COALESCE(x.snapshot_json,c.snapshot_json),a.title,c.created_at,COALESCE(x.language,c.language),CASE WHEN x.certificate_id IS NULL THEN c.issued_place ELSE x.issued_place END,c.declarant_name,
+        l.source_id, h.original_pdf IS NOT NULL, COALESCE(json_extract(h.payload_json,'$.certificate.verifica_pubblica_attiva'),0), json_extract(h.payload_json,'$.certificate.stato')
+        FROM certificates c JOIN artworks a ON a.id=c.artwork_id
+        LEFT JOIN certificate_import_sources l ON l.certificate_id=c.id
+        LEFT JOIN certificate_local_corrections x ON x.certificate_id=c.id
+        LEFT JOIN imported_business_history h ON h.source=l.source AND h.source_owner=l.source_owner AND h.source_id=l.source_id AND h.kind='certificate'
+        ORDER BY COALESCE(x.issued_at,c.issued_at) DESC,c.created_at DESC").map_err(err)?;
     let items = statement.query_map([], certificate_row).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
     Ok(items)
 }
@@ -431,19 +488,13 @@ pub fn list_certificates(db: State<'_, Database>) -> Result<Vec<Certificate>, St
 pub fn issue_certificate(db: State<'_, Database>, input: CertificateInput) -> Result<Certificate, String> {
     issue_certificate_core(&db, input)
 }
-/// The artwork as frozen into a certificate. Working time and its value are private studio
-/// economics: a certificate can be shown, exported or verified by others, so they stay out.
-fn certificate_snapshot(artwork: &Artwork) -> Result<String, String> {
-    let mut value = serde_json::to_value(artwork).map_err(err)?;
-    if let Some(fields) = value.as_object_mut() {
-        for private in ["work_hours", "hourly_rate_override_cents", "price_method"] { fields.remove(private); }
-    }
-    serde_json::to_string(&value).map_err(err)
-}
 fn issue_certificate_core(db: &Database, input: CertificateInput) -> Result<Certificate, String> {
     let collector_name=clean(input.collector_name,240)?;
     let notes=clean(input.notes,10_000)?;
     let place=clean(input.place,240)?;
+    let materials=clean(input.materials,2000)?;
+    let artwork_type=clean(input.artwork_type,255)?;
+    let signature_position=clean(input.signature_position,255)?;
     let language=match input.language.as_deref().map(str::trim).filter(|l| !l.is_empty()).unwrap_or("it") {
         l @ ("it"|"en"|"bilingual") => l.to_string(),
         _ => return Err("Lingua del certificato non valida".into()),
@@ -464,20 +515,34 @@ fn issue_certificate_core(db: &Database, input: CertificateInput) -> Result<Cert
         }
     };
     let artwork=artwork_by_id(&tx,&input.artwork_id)?;
-    let snapshot_json=certificate_snapshot(&artwork)?;
-    tx.execute("UPDATE certificate_counter SET last_number=last_number+1 WHERE singleton=1",[]).map_err(err)?;
-    let number:i64=tx.query_row("SELECT last_number FROM certificate_counter WHERE singleton=1",[],|r|r.get(0)).map_err(err)?;
-    // The issue date and serial year follow the artist's local calendar, not UTC:
-    // a certificate signed on 31 December evening must not carry the next year.
+    let mut snapshot=serde_json::to_value(&artwork).map_err(err)?;
+    let fields=snapshot.as_object_mut().ok_or("Dati opera non validi")?;
+    fields.insert("materials".into(),serde_json::json!(materials));
+    fields.insert("artwork_type".into(),serde_json::json!(artwork_type));
+    fields.insert("signature_position".into(),serde_json::json!(signature_position));
+    // Work time and its value are private studio economics, not certificate data.
+    for private in ["work_hours", "hourly_rate_override_cents", "price_method"] { fields.remove(private); }
+    let snapshot_json=serde_json::to_string(&snapshot).map_err(err)?;
+    // Check both the frozen serial and the current correction. Imported records
+    // do not advance this counter; keep allocation and issue in one transaction.
+    let mut number:i64=tx.query_row("SELECT last_number FROM certificate_counter WHERE singleton=1",[],|r|r.get(0)).map_err(err)?;
+    // Use the artist's local calendar, including on New Year's Eve.
     let today=Local::now();
-    let serial=format!("RS-{}-{number:06}",today.year());
+    let serial=loop {
+        number=number.checked_add(1).ok_or("Numerazione certificati esaurita")?;
+        let candidate=format!("RS-{}-{number:06}",today.year());
+        let taken:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM certificates WHERE serial=?1 COLLATE NOCASE UNION ALL SELECT 1 FROM certificate_local_corrections WHERE serial=?1 COLLATE NOCASE)",params![candidate],|r|r.get(0)).map_err(err)?;
+        if !taken { break candidate; }
+    };
+    tx.execute("UPDATE certificate_counter SET last_number=?1 WHERE singleton=1",params![number]).map_err(err)?;
     let id=Uuid::new_v4().to_string();
     let stamp=now();
     let issued_at=today.format("%Y-%m-%d").to_string();
     tx.execute("INSERT INTO certificates(id,artwork_id,serial,issued_at,artist_name,collector_name,notes,snapshot_json,created_at,language,issued_place,declarant_name)
         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
         params![id,input.artwork_id,serial,issued_at,artist_name,collector_name,notes,snapshot_json,stamp,language,place,declarant_name]).map_err(err)?;
-    let cert=tx.query_row("SELECT c.id,c.artwork_id,c.serial,c.issued_at,c.artist_name,c.collector_name,c.notes,c.snapshot_json,a.title,c.created_at,c.language,c.issued_place,c.declarant_name FROM certificates c JOIN artworks a ON a.id=c.artwork_id WHERE c.id=?1",
+    if let Some(tenant)=input.site_tenant_id.as_deref(){crate::site_certificates::prepare(&tx,&id,tenant)?;}
+    let cert=tx.query_row("SELECT c.id,c.artwork_id,c.serial,c.issued_at,c.artist_name,c.collector_name,c.notes,c.snapshot_json,a.title,c.created_at,c.language,c.issued_place,c.declarant_name,NULL,0,0,NULL FROM certificates c JOIN artworks a ON a.id=c.artwork_id WHERE c.id=?1",
         params![id],certificate_row).map_err(err)?;
     tx.commit().map_err(err)?;
     Ok(cert)
@@ -515,32 +580,25 @@ pub(crate) fn image_used_by_certificate(conn: &Connection, artwork_id: &str, ima
     Ok(false)
 }
 
-pub(crate) const MAX_IMAGE_BYTES: usize = 12 * 1024 * 1024;
-/// Read a picture chosen with the native file dialog. The size is checked from file
-/// metadata before reading, so an oversized file never travels through memory or IPC.
+/// Read a picture chosen with the native file dialog.
 pub(crate) fn read_image_file(source: &str) -> Result<Vec<u8>, String> {
-    use std::io::Read;
     let path = std::path::Path::new(source);
     if !path.is_absolute() { return Err("Seleziona la fotografia tramite il dialogo di sistema".into()); }
     let metadata = fs::symlink_metadata(path).map_err(err)?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return Err("La fotografia non è un file regolare".into());
     }
-    if metadata.len() == 0 || metadata.len() > MAX_IMAGE_BYTES as u64 {
-        return Err("Immagine vuota o troppo grande (massimo 12 MiB)".into());
-    }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    fs::File::open(path).map_err(err)?.take(MAX_IMAGE_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(err)?;
-    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES { return Err("Immagine vuota o troppo grande (massimo 12 MiB)".into()); }
+    if metadata.len() == 0 { return Err("Immagine vuota".into()); }
+    let bytes = fs::read(path).map_err(err)?;
+    if bytes.is_empty() { return Err("Immagine vuota".into()); }
     Ok(bytes)
 }
 fn save_artwork_image_core(db: &Database, artwork_id: &str, data_base64: &str) -> Result<(), String> {
-    if data_base64.len()>16_800_000 { return Err("Immagine troppo grande (massimo 12 MiB)".into()); }
     let bytes=STANDARD.decode(data_base64).map_err(|_|"Immagine non valida".to_string())?;
     save_artwork_image_bytes(db, artwork_id, &bytes)
 }
 fn save_artwork_image_bytes(db: &Database, artwork_id: &str, bytes: &[u8]) -> Result<(), String> {
-    if bytes.len()>MAX_IMAGE_BYTES || bytes.is_empty() { return Err("Immagine troppo grande o vuota".into()); }
+    if bytes.is_empty() { return Err("Immagine vuota".into()); }
     let (ext,_mime)=image_type(bytes).ok_or_else(||"Sono consentite solo immagini JPEG, PNG e WebP".to_string())?;
     require_regular_media_dir(&db.directory)?;
     let conn=db.conn.lock().map_err(err)?;
@@ -581,10 +639,8 @@ pub(crate) fn image_type(bytes:&[u8])->Option<(&'static str,&'static str)> {
     if bytes.len()>=12 && &bytes[0..4]==b"RIFF" && &bytes[8..12]==b"WEBP" { return Some(("webp","image/webp")); }
     None
 }
-// A replaced cover cannot make the preview allocate unbounded memory or read
-// an unrelated file. The IPC response always contains at most 12 MiB of bytes.
+// Validate the stored cover path and file before returning its contents.
 fn artwork_image_data_core(db: &Database, artwork_id: &str) -> Result<Option<String>, String> {
-    use std::io::Read;
     let relative={
         let conn=db.conn.lock().map_err(err)?;
         let Some(relative)=artwork_by_id(&conn,artwork_id)?.image_path else {return Ok(None);};
@@ -597,15 +653,9 @@ fn artwork_image_data_core(db: &Database, artwork_id: &str) -> Result<Option<Str
     if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
         return Err("File media non valido".into());
     }
-    if metadata.len()==0 || metadata.len()>MAX_IMAGE_BYTES as u64 {
-        return Err("Immagine vuota o troppo grande (massimo 12 MiB)".into());
-    }
-    let file=fs::File::open(&path).map_err(err)?;
-    let mut bytes=Vec::new();
-    file.take(MAX_IMAGE_BYTES as u64+1).read_to_end(&mut bytes).map_err(err)?;
-    if bytes.is_empty() || bytes.len()>MAX_IMAGE_BYTES {
-        return Err("Immagine vuota o troppo grande (massimo 12 MiB)".into());
-    }
+    if metadata.len()==0 { return Err("Immagine vuota".into()); }
+    let bytes=fs::read(&path).map_err(err)?;
+    if bytes.is_empty() { return Err("Immagine vuota".into()); }
     let (_ext,mime)=image_type(&bytes).ok_or_else(||"Formato file non valido".to_string())?;
     Ok(Some(format!("data:{mime};base64,{}",STANDARD.encode(bytes))))
 }
@@ -766,15 +816,12 @@ mod tests {
     }
 
     #[test]
-    fn primary_preview_bounds_reads_and_preserves_corrupted_file_references() {
+    fn primary_preview_preserves_corrupted_file_references() {
         let (_temp,db)=artwork_with_cover();
         let relative=cover_path(&db);
         let path=db.directory.join(&relative);
         assert_eq!(artwork_image_data_core(&db, "a").unwrap(),
             Some(format!("data:image/jpeg;base64,{}",STANDARD.encode([0xff,0xd8,0xff,0x01]))));
-        // Sparse file avoids a large allocation in the test.
-        fs::File::create(&path).unwrap().set_len(MAX_IMAGE_BYTES as u64+1).unwrap();
-        assert!(artwork_image_data_core(&db, "a").unwrap_err().contains("12 MiB"));
         fs::write(&path, []).unwrap();
         assert!(artwork_image_data_core(&db, "a").is_err());
         fs::write(&path, b"invalid image").unwrap();
@@ -832,11 +879,73 @@ mod tests {
         ArtworkInput {
             id, code: Some("WORK-STALE-01".into()), title: title.into(), year: None,
             technique: None, support: None, width_cm: None, height_cm: None,
-            depth_cm: None, description: None, location: None,
+            depth_cm: None, description: None, title_en: None, description_en: None, translations: None, location: None,
             status: "available".into(), signed: false, final_varnish: false, framed: false,
             artist_coefficient_override: None, fixed_price_cents: None,
             work_hours: None, hourly_rate_override_cents: None, price_method: None,
         }
+    }
+
+    #[test]
+    fn artwork_translations_round_trip_and_legacy_updates_preserve_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(dir.path().to_path_buf()).unwrap();
+        let mut input = artwork_edit_input(None, "Opera");
+        input.title_en = Some(Some(" Landscape ".into()));
+        input.description_en = Some(Some("English description".into()));
+        input.translations = Some(vec![ArtworkTranslation { language: "FR".into(), title: Some(" Paysage ".into()), description: None },
+            ArtworkTranslation { language: "pt-BR".into(), title: None, description: Some("Descrição".into()) }]);
+        let created = save_artwork_core(&db, input).unwrap();
+        assert_eq!(created.title_en.as_deref(), Some("Landscape"));
+        assert_eq!(created.translations.len(), 2);
+        assert!(created.translations.iter().any(|t| t.language == "fr" && t.title.as_deref() == Some("Paysage")));
+        let unchanged = save_artwork_core(&db, artwork_edit_input(Some(created.id.clone()), "Changed")).unwrap();
+        assert_eq!(unchanged.title_en.as_deref(), Some("Landscape"));
+        assert_eq!(unchanged.translations.len(), 2);
+        let mut clear = artwork_edit_input(Some(created.id.clone()), "Changed");
+        clear.title_en = Some(None); clear.translations = Some(vec![]);
+        let cleared = save_artwork_core(&db, clear).unwrap();
+        assert_eq!(cleared.title_en, None);
+        assert_eq!(cleared.description_en.as_deref(), Some("English description"));
+        assert!(cleared.translations.is_empty());
+
+        let mut invalid = artwork_edit_input(Some(created.id.clone()), "Changed");
+        invalid.translations = Some(vec![ArtworkTranslation { language: "fr".into(), title: Some("a".into()), description: None },
+            ArtworkTranslation { language: "FR".into(), title: Some("b".into()), description: None }]);
+        assert!(save_artwork_core(&db, invalid).is_err());
+        let mut invalid = artwork_edit_input(Some(created.id), "Changed");
+        invalid.translations = Some(vec![ArtworkTranslation { language: "en".into(), title: Some("a".into()), description: None }]);
+        assert!(save_artwork_core(&db, invalid).is_err());
+    }
+
+    #[test]
+    fn optional_translation_fields_distinguish_omission_from_null() {
+        let base = serde_json::json!({"title":"Opera", "status":"available"});
+        let missing: ArtworkInput = serde_json::from_value(base.clone()).unwrap();
+        assert!(missing.title_en.is_none());
+        let mut with_null = base;
+        with_null["title_en"] = serde_json::Value::Null;
+        let present: ArtworkInput = serde_json::from_value(with_null).unwrap();
+        assert_eq!(present.title_en, Some(None));
+    }
+
+    #[test]
+    fn editing_imported_artwork_updates_the_imported_copy_in_same_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(dir.path().to_path_buf()).unwrap();
+        let created = save_artwork_core(&db, artwork_edit_input(None, "Opera")).unwrap();
+        db.conn.lock().unwrap().execute("INSERT INTO imported_artwork_details(artwork_id,source,source_owner,source_id,payload_json,imported_at) VALUES(?1,'gestionale','u','42',?2,'t')",
+            params![created.id, r#"{"opera":{"id":42}}"#]).unwrap();
+        let mut edit = artwork_edit_input(Some(created.id.clone()), "Opera");
+        edit.title_en = Some(Some("Landscape".into()));
+        edit.description_en = Some(Some("A scene".into()));
+        save_artwork_core(&db, edit).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let payload: String = conn.query_row("SELECT payload_json FROM imported_artwork_details WHERE artwork_id=?1", [&created.id], |r| r.get(0)).unwrap();
+        let data: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(data["opera"]["titolo_en"], "Landscape");
+        assert_eq!(data["opera"]["descrizione_en"], "A scene");
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM imported_artwork_revisions WHERE artwork_id=?1", [&created.id], |r| r.get::<_,i64>(0)).unwrap(), 1);
     }
 
     fn collector_edit_input(id: Option<String>, name: &str) -> crate::collectors::CollectorInput {
@@ -877,7 +986,7 @@ mod tests {
     fn sale_input(artwork: &str, collector: &str, date: &str) -> SaleInput {
         SaleInput {
             artwork_id: artwork.into(), collector_id: collector.into(), amount_cents: 10_000,
-            sold_at: date.into(), notes: None, tax_cents: 0, shipping_cents: 0, payment: None,
+            sold_at: date.into(), notes: None, tax_cents: 0, shipping_cents: 0, payment: None,payment_method:None,channel:None,campaign:None,
         }
     }
 
@@ -948,10 +1057,7 @@ mod tests {
         assert!(read_image_file(dir.path().to_str().unwrap()).unwrap_err().contains("regolare"));
         let empty = dir.path().join("vuota.png");
         fs::write(&empty, []).unwrap();
-        assert!(read_image_file(empty.to_str().unwrap()).unwrap_err().contains("12 MiB"));
-        let huge = dir.path().join("enorme.png");
-        fs::write(&huge, vec![0_u8; MAX_IMAGE_BYTES + 1]).unwrap();
-        assert!(read_image_file(huge.to_str().unwrap()).unwrap_err().contains("12 MiB"));
+        assert!(read_image_file(empty.to_str().unwrap()).unwrap_err().contains("vuota"));
         let bytes = read_image_file(picture.to_str().unwrap()).unwrap();
         save_artwork_image_bytes(&db, &artwork, &bytes).unwrap();
         let stored = {
@@ -1050,6 +1156,7 @@ mod tests {
 
         let certificate = issue_certificate_core(&db, CertificateInput {
             artwork_id: created.id, artist_name: Some("Artista".into()), collector_name: None, notes: None, language: None, place: None,
+            site_tenant_id: None, materials: None, artwork_type: None, signature_position: None,
         }).unwrap();
         let snapshot: serde_json::Value = serde_json::from_str(&certificate.snapshot_json).unwrap();
         for private in ["work_hours", "hourly_rate_override_cents", "price_method"] {
@@ -1091,6 +1198,25 @@ mod tests {
         bad.gallery = vec![crate::media::PhotoSource { kind: Some("PAESAGGIO".into()), ..src(picture(dir.path(), "c.jpg", 3)) }];
         assert!(create_artwork_full_core(&db, bad).unwrap_err().contains("Tipo di fotografia"));
         assert_eq!(before, (count(&db, "artworks"), media_files(&db)));
+    }
+
+    #[test]
+    fn create_artwork_accepts_more_than_twenty_photos_and_large_originals() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(dir.path().join("archive")).unwrap();
+        let large_path = picture(dir.path(), "large.jpg", 1);
+        let mut original = fs::read(&large_path).unwrap();
+        original.resize(12 * 1024 * 1024 + 1, 0);
+        fs::write(&large_path, &original).unwrap();
+        let mut input = new_artwork("Galleria estesa", None);
+        input.cover = Some(src(large_path));
+        input.gallery = (0..21).map(|i| src(picture(dir.path(), &format!("photo-{i}.jpg"), i as u8))).collect();
+        let saved = create_artwork_full_core(&db, input).unwrap();
+        assert_eq!(fs::read(db.directory.join(saved.image_path.unwrap())).unwrap(), original);
+        let count: i64 = db.conn.lock().unwrap().query_row(
+            "SELECT COUNT(*) FROM artwork_images WHERE artwork_id=?1", params![saved.id], |r| r.get(0)).unwrap();
+        assert_eq!(count, 21);
+        assert!(artwork_image_data_core(&db, &saved.id).unwrap().unwrap().starts_with("data:image/jpeg;base64,"));
     }
 
     #[test]
@@ -1189,9 +1315,6 @@ mod tests {
         let mut sold_without_sale = new_artwork("Venduta senza vendita", None);
         sold_without_sale.artwork.status = "sold".into();
         assert!(create_artwork_full_core(&db, sold_without_sale).is_err());
-        let mut many = new_artwork("Troppe foto", None);
-        many.gallery = vec![crate::media::PhotoSource::default(); 21];
-        assert!(create_artwork_full_core(&db, many).unwrap_err().contains("20"));
     }
 
     #[test]
@@ -1318,7 +1441,7 @@ mod tests {
         let (_dir, db, artwork, _collector) = sale_fixture();
         let plain = |artist: Option<&str>, language: Option<&str>| CertificateInput {
             artwork_id: artwork.clone(), artist_name: artist.map(String::from), collector_name: None, notes: None,
-            language: language.map(String::from), place: Some("  Verona ".into()),
+            language: language.map(String::from), place: Some("  Verona ".into()), site_tenant_id: None, materials:None,artwork_type:None,signature_position:None,
         };
         // No artist in the settings and none typed: refused, and no number is consumed.
         let error = issue_certificate_core(&db, plain(None, None)).unwrap_err();
@@ -1336,7 +1459,7 @@ mod tests {
     #[test]
     fn a_stage_name_is_shown_while_the_full_name_signs_the_declaration() {
         let (_dir, db, artwork, _collector) = sale_fixture();
-        let input = || CertificateInput { artwork_id: artwork.clone(), artist_name: None, collector_name: None, notes: None, language: None, place: None };
+        let input = || CertificateInput { artwork_id: artwork.clone(), artist_name: None, collector_name: None, notes: None, language: None, place: None, site_tenant_id: None,materials:None,artwork_type:None,signature_position:None };
         db.conn.lock().unwrap().execute("UPDATE studio_settings SET artist_name='Maria Rossi',artist_alias='Mara R.' WHERE singleton=1", []).unwrap();
         let certificate = issue_certificate_core(&db, input()).unwrap();
         assert_eq!((certificate.artist_name.as_str(), certificate.declarant_name.as_deref()), ("Mara R.", Some("Maria Rossi")));
@@ -1347,11 +1470,40 @@ mod tests {
     }
 
     #[test]
+    fn issue_skips_original_and_corrected_serials_without_modifying_them() {
+        let (_dir, db, artwork, _collector) = sale_fixture();
+        let year = Local::now().year();
+        let first = format!("rs-{year}-000001");
+        let second = format!("RS-{year}-000002");
+        {
+            let c = db.conn.lock().unwrap();
+            c.execute("INSERT INTO certificates(id,artwork_id,serial,issued_at,artist_name,snapshot_json,created_at) VALUES('import',?1,?2,'2026-01-01','A','{}','t')", params![artwork,first]).unwrap();
+            c.execute("INSERT INTO certificate_local_corrections(certificate_id,serial,issued_at,artist_name,language,snapshot_json) VALUES('import',?1,'2026-01-01','A','it','{}')",params![second]).unwrap();
+        }
+        let input = || CertificateInput { artwork_id: artwork.clone(), artist_name: Some("A".into()), collector_name: None, notes: None, language: None, place: None, site_tenant_id: None, materials: None, artwork_type: None, signature_position: None };
+        let mut bad = input();
+        bad.site_tenant_id = Some("bad/tenant".into());
+        assert!(issue_certificate_core(&db,bad).is_err());
+        assert_eq!(db.conn.lock().unwrap().query_row("SELECT last_number FROM certificate_counter",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        let issued = issue_certificate_core(&db,input()).unwrap();
+        assert_eq!(issued.serial,format!("RS-{year}-000003"));
+        let c = db.conn.lock().unwrap();
+        let (original, snapshot):(String,String)=c.query_row("SELECT serial,snapshot_json FROM certificates WHERE id='import'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(original,first);
+        assert_eq!(snapshot,"{}");
+        assert_eq!(c.query_row("SELECT serial FROM certificate_local_corrections WHERE certificate_id='import'",[],|r|r.get::<_,String>(0)).unwrap(),second);
+        assert_eq!(c.query_row("SELECT last_number FROM certificate_counter",[],|r|r.get::<_,i64>(0)).unwrap(),3);
+        c.execute("DELETE FROM certificates WHERE id=?1",params![issued.id]).unwrap();
+        drop(c);
+        assert_eq!(issue_certificate_core(&db,input()).unwrap().serial,format!("RS-{year}-000004"));
+    }
+
+    #[test]
     fn certificates_use_the_local_calendar_and_unique_increasing_serials() {
         let (_dir, db, artwork, _collector) = sale_fixture();
         let input = || CertificateInput {
             artwork_id: artwork.clone(), artist_name: Some("Artista".into()),
-            collector_name: None, notes: None, language: None, place: None,
+            collector_name: None, notes: None, language: None, place: None, site_tenant_id: None,materials:None,artwork_type:None,signature_position:None,
         };
         let first = issue_certificate_core(&db, input()).unwrap();
         let second = issue_certificate_core(&db, input()).unwrap();
@@ -1360,11 +1512,38 @@ mod tests {
         assert!(first.serial.starts_with(&format!("RS-{}-", today.year())), "{}", first.serial);
         assert!(first.serial.ends_with("000001") && second.serial.ends_with("000002"));
         assert!(issue_certificate_core(&db, CertificateInput {
-            artwork_id: "missing".into(), artist_name: Some("A".into()), collector_name: None, notes: None, language: None, place: None,
+            artwork_id: "missing".into(), artist_name: Some("A".into()), collector_name: None, notes: None, language: None, place: None, site_tenant_id: None,materials:None,artwork_type:None,signature_position:None,
         }).is_err());
         let counter: i64 = db.conn.lock().unwrap()
             .query_row("SELECT last_number FROM certificate_counter", [], |r| r.get(0)).unwrap();
         assert_eq!(counter, 2, "a rejected certificate must not consume a number");
+    }
+
+    #[test]
+    fn certificate_and_website_queue_commit_together() {
+        let (_dir,db,artwork,_collector)=sale_fixture();
+        let input=|tenant:&str|CertificateInput { artwork_id:artwork.clone(),artist_name:Some("Artista".into()),
+            collector_name:None,notes:None,language:None,place:None,site_tenant_id:Some(tenant.into()),materials:None,artwork_type:None,signature_position:None };
+        assert!(issue_certificate_core(&db,input("bad/tenant")).is_err());
+        { let c=db.conn.lock().unwrap();
+          assert_eq!(c.query_row("SELECT count(*) FROM certificates",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+          assert_eq!(c.query_row("SELECT last_number FROM certificate_counter",[],|r|r.get::<_,i64>(0)).unwrap(),0); }
+        let cert=issue_certificate_core(&db,input("artist")).unwrap();
+        let c=db.conn.lock().unwrap();
+        assert_eq!(c.query_row("SELECT state FROM site_certificate_publications WHERE certificate_id=?1",[&cert.id],|r|r.get::<_,String>(0)).unwrap(),"pending");
+    }
+
+    #[test]
+    fn certificate_extra_fields_are_frozen_and_sent_to_site_queue() {
+        let (_dir,db,artwork,_collector)=sale_fixture();
+        let cert=issue_certificate_core(&db,CertificateInput {artwork_id:artwork,artist_name:Some("Artista".into()),collector_name:None,
+          notes:None,language:None,place:None,site_tenant_id:Some("artist".into()),materials:Some("Pigmenti".into()),
+          artwork_type:Some("Dipinto".into()),signature_position:Some("In basso".into())}).unwrap();
+        let snapshot:serde_json::Value=serde_json::from_str(&cert.snapshot_json).unwrap();
+        assert_eq!(snapshot["materials"],"Pigmenti");
+        let c=db.conn.lock().unwrap();let raw:String=c.query_row("SELECT snapshot_json FROM site_certificate_publications WHERE certificate_id=?1",[&cert.id],|r|r.get(0)).unwrap();
+        let online:serde_json::Value=serde_json::from_str(&raw).unwrap();
+        assert_eq!(online["materials"],"Pigmenti");assert_eq!(online["artworkType"],"Dipinto");assert_eq!(online["signaturePosition"],"In basso");
     }
 
     #[test]

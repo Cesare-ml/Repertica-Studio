@@ -1,7 +1,7 @@
 mod allocations;
 mod archive_code;
 mod auto_backup;
-mod backup;
+pub mod backup;
 mod brochures;
 mod business_mail;
 mod cascade;
@@ -12,6 +12,13 @@ mod export;
 mod finance;
 mod gallery;
 mod imaging;
+mod imported_details;
+mod imported_auctions;
+mod imported_business;
+mod certificate_import;
+mod sales_import;
+mod movements;
+mod auction_import;
 mod installments;
 mod labor_time;
 mod media;
@@ -28,6 +35,9 @@ mod reveal;
 mod mail_watch;
 mod auction_online;
 mod studio_download;
+mod auction_bid_cache;
+mod auction_device_session;
+mod site_certificates;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -71,6 +81,26 @@ pub fn run() {
             brochures::delete_brochure,
             brochures::export_brochure_pdf,
             commands::list_artworks,
+            imported_details::imported_artwork_details,
+            imported_auctions::imported_auction_history,
+            imported_business::imported_business_history,
+            movements::list_artwork_transfers,
+            movements::save_imported_movement,
+            auction_import::list_studio_auctions,
+            auction_import::studio_auction_evidence,
+            auction_import::update_studio_auction,
+            auction_import::update_studio_auction_entry,
+            certificate_import::update_imported_certificate,
+            imported_business::open_imported_certificate,
+            auction_bid_cache::auction_bid_snapshot_get,
+            auction_bid_cache::auction_bid_snapshot_save,
+            site_certificates::site_certificate_list,
+            site_certificates::site_certificate_prepare,
+            site_certificates::site_certificate_publish,
+            site_certificates::site_certificate_open,
+            imported_details::save_imported_artwork_details,
+            imported_details::imported_artwork_history,
+            imported_details::restore_imported_artwork_revision,
             commands::save_artwork,
             commands::create_artwork_full,
             commands::delete_artwork,
@@ -176,6 +206,7 @@ pub fn run() {
             auction_online::auction_connection_status,
             auction_online::auction_sign_in,
             auction_online::auction_sign_out,
+            auction_online::auction_open_management,
             auction_online::auction_api_request,
             auction_online::auction_upload_artwork_image
         ])

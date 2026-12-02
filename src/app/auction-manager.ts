@@ -31,7 +31,7 @@ export interface AuctionTransport {
   /** Removes a test auction from every page (artist-v1, "Aste di test"). */
   postRemoval(auctionId: string, idempotencyKey: string): Promise<{ status: number; error?: string | null; body?: unknown }>;
   /** The artist records whether the winner paid (artist-v1, "Termine di pagamento"). */
-  postPayment(auctionId: string, outcome: 'paid' | 'unpaid', idempotencyKey: string): Promise<{ status: number; error?: string | null; body?: unknown }>;
+  postPayment(auctionId: string, outcome: 'paid' | 'unpaid', expectedRound: number, expectedWinnerBidId: string, idempotencyKey: string): Promise<{ status: number; error?: string | null; body?: unknown }>;
 }
 
 /** What the server answered to a block or an unblock; the caller reloads the list to show the real state. */
@@ -89,7 +89,7 @@ export interface AuctionManager {
   /** Removes a test auction for good from every page; only test auctions (the server refuses any other). */
   removeTestAuction(auctionId: string): Promise<PolicyOutcome>;
   /** Records that the winner paid, or that they did not after the deadline (the server applies the choice made at publication). */
-  recordPayment(auctionId: string, outcome: 'paid' | 'unpaid'): Promise<PaymentRecord>;
+  recordPayment(auction: AuctionSummary, outcome: 'paid' | 'unpaid'): Promise<PaymentRecord>;
 }
 
 export function createAuctionManager(transport: AuctionTransport, isOnline: () => boolean): AuctionManager {
@@ -102,7 +102,7 @@ export function createAuctionManager(transport: AuctionTransport, isOnline: () =
     return raw.items.map(parseAuction);
   }
 
-  /** The complete private history, read page by page; never cached beyond the caller's own lifetime. */
+  /** The complete private history, read page by page; the app can retain a dated local copy. */
   async function loadBids(auctionId: string): Promise<AuctionBid[]> {
     requireOnline();
     const all = new Map<string, AuctionBid>();
@@ -247,10 +247,15 @@ export function createAuctionManager(transport: AuctionTransport, isOnline: () =
   }
 
   // Not queued or retried by the app: a lost answer is cleared by reloading the auction, whose state says what happened.
-  async function recordPayment(auctionId: string, outcome: 'paid' | 'unpaid'): Promise<PaymentRecord> {
+  async function recordPayment(auction: AuctionSummary, outcome: 'paid' | 'unpaid'): Promise<PaymentRecord> {
     requireOnline();
-    if (!/^[A-Za-z0-9_-]{1,100}$/.test(auctionId) || (outcome !== 'paid' && outcome !== 'unpaid')) throw new Error('invalid_payment');
-    const answer = await transport.postPayment(auctionId, outcome, newIdempotencyKey().replace(/^pub-/, 'pay-'));
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(auction.auctionId) || !auction.payment || !auction.winnerBidId
+        || !/^[A-Za-z0-9_-]{1,100}$/.test(auction.winnerBidId) || !Number.isSafeInteger(auction.payment.round)
+        || auction.payment.round < 1 || (outcome !== 'paid' && outcome !== 'unpaid')) throw new Error('invalid_payment');
+    const answer = await transport.postPayment(auction.auctionId, outcome, auction.payment.round, auction.winnerBidId,
+      newIdempotencyKey().replace(/^pub-/, 'pay-'));
+    // A server error may arrive after the write; force the caller to reconcile before another action.
+    if (answer.status >= 500) throw new Error('payment_unconfirmed');
     const base = policyOutcome(answer.status, answer.error);
     if (!base.ok) return Object.freeze({ ...base, result: null, auction: null });
     const parsed = parsePaymentResult(answer.body);

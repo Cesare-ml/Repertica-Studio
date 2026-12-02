@@ -139,9 +139,10 @@ fn render_csv(conn: &Connection, kind: &str) -> Result<String, String> {
     // carries its date; no historic record is silently omitted.
     let (header, query) = match kind {
         "artworks" => (
-            "artwork_id;code;title;year;technique;support;width_cm;height_cm;depth_cm;description;location;status;image_path;created_at;updated_at;signed;final_varnish;framed;artist_coefficient_override;fixed_price_cents;work_hours;hourly_rate_override_cents;price_method",
+            "artwork_id;code;title;year;technique;support;width_cm;height_cm;depth_cm;description;location;status;image_path;created_at;updated_at;signed;final_varnish;framed;artist_coefficient_override;fixed_price_cents;title_en;description_en;translations_json;work_hours;hourly_rate_override_cents;price_method",
             "SELECT id,code,title,year,technique,support,width_cm,height_cm,depth_cm,
-                    description,location,status,image_path,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,work_hours,hourly_rate_override_cents,price_method
+                    description,location,status,image_path,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,title_en,description_en,
+                    COALESCE((SELECT json_group_array(json_object('language',t.language,'title',t.title,'description',t.description)) FROM artwork_translations t WHERE t.artwork_id=artworks.id),'[]'),work_hours,hourly_rate_override_cents,price_method
              FROM artworks ORDER BY code COLLATE NOCASE,id"
         ),
         "gallery" => (
@@ -174,24 +175,32 @@ fn render_csv(conn: &Connection, kind: &str) -> Result<String, String> {
         ),
         "certificates" => (
             "certificate_id;artwork_id;artwork_code;current_artwork_title;serial;issued_at;artist_name;collector_name;notes;snapshot_json;created_at;language;issued_place;declarant_name",
-            "SELECT c.id,c.artwork_id,a.code,a.title,c.serial,c.issued_at,c.artist_name,
-                    c.collector_name,c.notes,c.snapshot_json,c.created_at,c.language,c.issued_place,c.declarant_name
+            "SELECT c.id,c.artwork_id,a.code,a.title,COALESCE(x.serial,c.serial),COALESCE(x.issued_at,c.issued_at),COALESCE(x.artist_name,c.artist_name),
+                    CASE WHEN x.certificate_id IS NULL THEN c.collector_name ELSE x.collector_name END,CASE WHEN x.certificate_id IS NULL THEN c.notes ELSE x.notes END,COALESCE(x.snapshot_json,c.snapshot_json),c.created_at,COALESCE(x.language,c.language),CASE WHEN x.certificate_id IS NULL THEN c.issued_place ELSE x.issued_place END,c.declarant_name
              FROM certificates c JOIN artworks a ON a.id=c.artwork_id
+             LEFT JOIN certificate_local_corrections x ON x.certificate_id=c.id
              ORDER BY c.issued_at,c.serial,c.id"
         ),
         "sales" => (
-            "sale_id;sold_at;artwork_id;artwork_code;artwork_title;collector_id;collector_name;currency;gross_cents;tax_cents;shipping_cents;net_cents;personal_bp;activity_bp;savings_bp;notes;created_at",
+            "sale_id;sold_at;artwork_id;artwork_code;artwork_title;collector_id;collector_name;currency;gross_cents;tax_cents;shipping_cents;net_cents;personal_bp;activity_bp;savings_bp;notes;created_at;current_sale;occurred_at;time_known;payment_method;channel;campaign",
             "SELECT s.id,s.sold_at,s.artwork_id,a.code,a.title,s.collector_id,c.name,s.currency,
                     s.amount_cents,COALESCE(f.tax_cents,0),COALESCE(f.shipping_cents,0),
                     s.amount_cents-COALESCE(f.tax_cents,0)-COALESCE(f.shipping_cents,0),
                     COALESCE((SELECT share_bp FROM sale_allocations WHERE sale_id=s.id AND part_id='personal'),0),
                     COALESCE((SELECT share_bp FROM sale_allocations WHERE sale_id=s.id AND part_id='activity'),0),
                     COALESCE((SELECT share_bp FROM sale_allocations WHERE sale_id=s.id AND part_id='savings'),0),
-                    s.notes,s.created_at
+                    s.notes,s.created_at,s.current_sale,d.occurred_at,d.time_known,d.payment_method,d.channel,d.campaign
              FROM sales s JOIN artworks a ON a.id=s.artwork_id
-             JOIN collectors c ON c.id=s.collector_id
+             LEFT JOIN collectors c ON c.id=s.collector_id
              LEFT JOIN sale_finances f ON f.sale_id=s.id
+             LEFT JOIN sale_import_details d ON d.sale_id=s.id
              ORDER BY s.sold_at,s.id"
+        ),
+        "transfers" => (
+            "transfer_id;kind;occurred_at;time_known;artwork_id;artwork_code;artwork_title;collector_id;collector_name;notes;channel;campaign",
+            "SELECT t.id,t.kind,t.occurred_at,t.time_known,t.artwork_id,a.code,a.title,t.collector_id,c.name,t.notes,t.channel,t.campaign
+             FROM artwork_transfers t JOIN artworks a ON a.id=t.artwork_id LEFT JOIN collectors c ON c.id=t.collector_id
+             ORDER BY t.occurred_at,t.id"
         ),
         "balances" => (
             "sale_id;sold_at;artwork_id;artwork_code;artwork_title;collector_id;collector_name;currency;gross_cents;received_cents;outstanding_cents;created_at",
@@ -199,7 +208,7 @@ fn render_csv(conn: &Connection, kind: &str) -> Result<String, String> {
                     s.amount_cents,COALESCE(received.amount_cents,0),
                     s.amount_cents-COALESCE(received.amount_cents,0),s.created_at
              FROM sales s JOIN artworks a ON a.id=s.artwork_id
-             JOIN collectors c ON c.id=s.collector_id
+             LEFT JOIN collectors c ON c.id=s.collector_id
              LEFT JOIN (
                 SELECT sale_id,SUM(amount_cents) AS amount_cents
                 FROM sale_receipts GROUP BY sale_id
@@ -207,15 +216,16 @@ fn render_csv(conn: &Connection, kind: &str) -> Result<String, String> {
              ORDER BY s.sold_at,s.id"
         ),
         "receipts" => (
-            "receipt_id;sale_id;received_at;artwork_id;artwork_code;artwork_title;collector_id;collector_name;amount_cents;currency;method;reference;notes;created_at;attachment_path;attachment_original_name;attachment_mime;attachment_size_bytes;attachment_sha256;attachment_created_at",
+            "receipt_id;sale_id;received_at;artwork_id;artwork_code;artwork_title;collector_id;collector_name;amount_cents;currency;method;reference;notes;created_at;attachment_path;attachment_original_name;attachment_mime;attachment_size_bytes;attachment_sha256;attachment_created_at;original_method",
             "SELECT r.id,r.sale_id,r.received_at,s.artwork_id,a.code,a.title,s.collector_id,c.name,
                     r.amount_cents,s.currency,r.method,r.reference,r.notes,r.created_at,
                     evidence.media_path,evidence.original_name,evidence.mime_type,
-                    evidence.size_bytes,evidence.sha256,evidence.created_at
+                    evidence.size_bytes,evidence.sha256,evidence.created_at,details.original_method
              FROM sale_receipts r JOIN sales s ON s.id=r.sale_id
              JOIN artworks a ON a.id=s.artwork_id
-             JOIN collectors c ON c.id=s.collector_id
+             LEFT JOIN collectors c ON c.id=s.collector_id
              LEFT JOIN sale_receipt_attachments evidence ON evidence.receipt_id=r.id
+             LEFT JOIN sale_receipt_import_details details ON details.receipt_id=r.id
              ORDER BY r.received_at,r.created_at,r.id"
         ),
         "expenses" => (
@@ -228,7 +238,7 @@ fn render_csv(conn: &Connection, kind: &str) -> Result<String, String> {
             "installment_id;sale_id;position;due_date;amount_cents;notes;artwork_code;artwork_title;collector_name",
             "SELECT i.id,i.sale_id,i.position,i.due_date,i.amount_cents,i.notes,a.code,a.title,c.name
              FROM sale_installments i JOIN sales s ON s.id=i.sale_id
-             JOIN artworks a ON a.id=s.artwork_id JOIN collectors c ON c.id=s.collector_id
+             JOIN artworks a ON a.id=s.artwork_id LEFT JOIN collectors c ON c.id=s.collector_id
              ORDER BY i.due_date,i.sale_id,i.position"
         ),
         "allocations" => (
@@ -551,14 +561,14 @@ mod tests {
 
         let csv = render_csv(&conn, "receipts").unwrap();
         assert!(csv.starts_with(
-            "\u{feff}receipt_id;sale_id;received_at;artwork_id;artwork_code;artwork_title;collector_id;collector_name;amount_cents;currency;method;reference;notes;created_at;attachment_path;attachment_original_name;attachment_mime;attachment_size_bytes;attachment_sha256;attachment_created_at\r\n"
+            "\u{feff}receipt_id;sale_id;received_at;artwork_id;artwork_code;artwork_title;collector_id;collector_name;amount_cents;currency;method;reference;notes;created_at;attachment_path;attachment_original_name;attachment_mime;attachment_size_bytes;attachment_sha256;attachment_created_at;original_method\r\n"
         ));
         assert!(csv.contains(&format!(
-            ";\"{relative}\";\"'=proof.pdf\";\"application/pdf\";{};\"{sha}\";\"t\"\r\n",
+            ";\"{relative}\";\"'=proof.pdf\";\"application/pdf\";{};\"{sha}\";\"t\";\"\"\r\n",
             proof.len()
         )), "{csv}");
         let without_evidence = csv.lines().find(|line| line.starts_with("\"r2\";")).unwrap();
-        assert!(without_evidence.ends_with(";\"\";\"\";\"\";\"\";\"\";\"\""), "{without_evidence}");
+        assert!(without_evidence.ends_with(";\"\";\"\";\"\";\"\";\"\";\"\";\"\""), "{without_evidence}");
         assert_eq!(csv.matches("\r\n").count(), 3);
         assert!(!csv.contains("Payment evidence")); // Bytes stay in the verified backup, not the CSV.
     }
@@ -770,6 +780,8 @@ seconda riga','t','t')", []).unwrap();
         let conn = db.conn.lock().unwrap();
         conn.execute("INSERT INTO artworks(id,code,title,width_cm,height_cm,status,image_path,created_at,updated_at)
             VALUES('art','=OP-1','Titolo attuale',12.5,9.25,'available','media/art.jpg','t','t')", []).unwrap();
+        conn.execute("UPDATE artworks SET title_en='Landscape',description_en='English description' WHERE id='art'", []).unwrap();
+        conn.execute("INSERT INTO artwork_translations(artwork_id,language,title,description) VALUES('art','fr','Paysage','Texte')", []).unwrap();
         conn.execute("INSERT INTO collectors(id,name,email,created_at,updated_at)
             VALUES('person','  @formula','person@example.test','t','t')", []).unwrap();
         conn.execute(r#"INSERT INTO certificates(id,artwork_id,serial,issued_at,artist_name,snapshot_json,created_at)
@@ -791,7 +803,8 @@ seconda riga','t','t')", []).unwrap();
         assert!(certificates.contains("\"'+ARTIST\""));
         assert!(certificates.lines().next().unwrap().ends_with(";language;issued_place;declarant_name"));
         let artworks = render_csv(&conn, "artworks").unwrap();
-        assert!(artworks.lines().next().unwrap().ends_with(";artist_coefficient_override;fixed_price_cents;work_hours;hourly_rate_override_cents;price_method"), "{artworks}");
+        assert!(artworks.lines().next().unwrap().ends_with(";artist_coefficient_override;fixed_price_cents;title_en;description_en;translations_json;work_hours;hourly_rate_override_cents;price_method"), "{artworks}");
+        assert!(artworks.contains("Landscape") && artworks.contains("English description") && artworks.contains("Paysage"));
         assert!(certificates.contains("\"{\"\"title\"\":\"\"Titolo originario\"\"}\""));
     }
 

@@ -746,8 +746,6 @@ pub fn artwork_gallery_from_media(db: &Database, artwork_id: &str, media_id: &st
     if item.state != "ACTIVE" { return Err("Immagine della libreria non disponibile".into()); }
     let exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM artworks WHERE id=?1)", params![artwork_id], |r| r.get(0)).map_err(err)?;
     if !exists { return Err("Opera non trovata".into()); }
-    let count: i64 = tx.query_row("SELECT count(*) FROM artwork_images WHERE artwork_id=?1", params![artwork_id], |r| r.get(0)).map_err(err)?;
-    if count >= 20 { return Err("Massimo 20 fotografie aggiuntive per opera".into()); }
     let in_use: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM artwork_images WHERE image_path=?1) OR EXISTS(SELECT 1 FROM collector_images WHERE image_path=?1)",
         params![item.image_path], |r| r.get(0)).map_err(err)?;
     if in_use { return Err("Questa immagine è già usata in una galleria".into()); }
@@ -886,6 +884,23 @@ mod tests {
     fn first_item(db: &Database) -> String { list_core(db, None, None, None, "ACTIVE", 0, 10).unwrap().items[0].id.clone() }
     fn metadata(copyright: &str) -> MediaMetadataInput {
         MediaMetadataInput { title: None, description: None, alt_text: None, credits: None, copyright_status: copyright.into() }
+    }
+
+    #[test]
+    fn library_can_add_more_than_twenty_photos_to_an_artwork() {
+        let (_dir, db) = setup();
+        db.conn.lock().unwrap().execute("INSERT INTO artworks(id,code,title,created_at,updated_at) VALUES('a','A','A','t','t')", []).unwrap();
+        for i in 0..21 {
+            let path = put(&db, &format!("photo-{i}.jpg"), &jpeg(8, 8, [i as u8, 30, 40]));
+            // Import the file into the media library explicitly.
+            let id = {
+                let conn = db.conn.lock().unwrap();
+                register_existing(&conn, &db.directory, &path).unwrap()
+            };
+            artwork_gallery_from_media(&db, "a", &id, None, None).unwrap();
+        }
+        let count: i64 = db.conn.lock().unwrap().query_row("SELECT count(*) FROM artwork_images WHERE artwork_id='a'", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 21);
     }
 
     #[test]

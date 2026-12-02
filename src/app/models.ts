@@ -62,6 +62,28 @@ export interface MailSendResult {
 
 export type ArtworkStatus = 'available' | 'reserved' | 'sold' | 'archived';
 
+export interface ImportedArtworkDetails {
+  source_status: string | null;
+  local_status: string | null;
+  native_status: ArtworkStatus;
+  revision: string;
+  data: {
+    opera?: Record<string, unknown>;
+    asset?: Array<Record<string, unknown>>;
+    analisi?: Array<Record<string, unknown>>;
+    cronologia?: Array<Record<string, unknown>>;
+    [key: string]: unknown;
+  };
+}
+
+export interface ImportedArtworkRevision {
+  id: string; section: string; item_id: string | null; saved_at: string;
+}
+
+export interface ImportedArtworkEdit {
+  expected_revision: string; section: string; item_id: string | null; patch: Record<string, unknown>;
+}
+
 // Publication Engine documents are independent from the exported PDF snapshots.
 export interface BrochureItem {
   artwork_id: string;
@@ -79,10 +101,16 @@ export interface Brochure {
 }
 
 
+export interface ArtworkTranslation {
+  language: string;
+  title: string | null;
+  description: string | null;
+}
 export interface Artwork {
   id: string;
   code: string;
   title: string;
+  title_en: string | null;
   year: string | null;
   technique: string | null;
   support: string | null;
@@ -90,8 +118,12 @@ export interface Artwork {
   height_cm: number | null;
   depth_cm: number | null;
   description: string | null;
+  description_en: string | null;
+  translations: ArtworkTranslation[];
   location: string | null;
   status: ArtworkStatus;
+  source_status?: string | null;
+  local_status?: string | null;
   image_path: string | null;
   created_at: string;
   updated_at: string;
@@ -111,8 +143,8 @@ export interface Artwork {
   price_method: PriceMethod | null;
 }
 export type ArtworkInput = Pick<Artwork,
-  'title' | 'year' | 'technique' | 'support' | 'width_cm' |
-  'height_cm' | 'depth_cm' | 'description' | 'location' | 'status' | 'signed' | 'final_varnish' | 'framed' | 'artist_coefficient_override' | 'fixed_price_cents' |
+  'title' | 'title_en' | 'year' | 'technique' | 'support' | 'width_cm' |
+  'height_cm' | 'depth_cm' | 'description' | 'description_en' | 'translations' | 'location' | 'status' | 'signed' | 'final_varnish' | 'framed' | 'artist_coefficient_override' | 'fixed_price_cents' |
   'work_hours' | 'hourly_rate_override_cents' | 'price_method'
 > & { id?: string; code?: string | null };
 /** For a new artwork the archive code is assigned by the application. */
@@ -207,9 +239,16 @@ export interface CollectorImage {
 export interface NewCollectorInput { collector: CollectorInput; profile_path: string | null; photo_paths: string[]; }
 
 export interface Sale {
-  id: string; artwork_id: string; collector_id: string; amount_cents: number;
+  id: string; artwork_id: string; collector_id: string | null; amount_cents: number;
   currency: 'EUR'; sold_at: string; notes: string | null;
-  artwork_title: string; collector_name: string; created_at: string;
+  artwork_title: string; collector_name: string | null; created_at: string;
+  current_sale?: boolean; imported_source_id?: string | null; occurred_at?: string | null;
+  time_known?: boolean | null; payment_method?: string | null; channel?: string | null; campaign?: string | null;
+  tax_cents?: number; shipping_cents?: number;
+}
+export interface ArtworkTransfer {
+  id:string; artwork_id:string; artwork_title:string; collector_id:string|null; collector_name:string|null;
+  kind:'donation'|'exchange'; occurred_at:string; time_known:boolean; notes:string|null; channel:string|null; campaign:string|null;
 }
 export interface InstallmentLineInput { due_date: string; amount_cents: number; notes: string | null; }
 export interface PaymentInput {
@@ -221,6 +260,7 @@ export interface PaymentInput {
 export interface SaleInput {
   artwork_id: string; collector_id: string; amount_cents: number; sold_at: string; notes: string | null; tax_cents: number; shipping_cents: number;
   payment?: PaymentInput | null;
+  payment_method?:string|null; channel?:string|null; campaign?:string|null;
 }
 export type InstallmentStatus = 'PAID' | 'PARTIAL' | 'OVERDUE' | 'DUE';
 export interface Installment {
@@ -235,6 +275,10 @@ export interface Certificate {
   language: 'it' | 'en' | 'bilingual'; issued_place: string | null;
   /** Name that signs the declaration; null on certificates issued before it was recorded. */
   declarant_name: string | null;
+  imported_source_id?: string | null;
+  original_pdf_available?: boolean;
+  public_verification?: boolean;
+  imported_status?: string | null;
 }
 export interface CertificateInput {
   artwork_id: string;
@@ -242,6 +286,12 @@ export interface CertificateInput {
   artist_name?: string | null;
   collector_name: string | null; notes: string | null;
   language: 'it' | 'en' | 'bilingual'; place: string | null;
+  site_tenant_id?: string | null;
+  materials?: string | null; artwork_type?: string | null; signature_position?: string | null;
+}
+export interface SiteCertificate {
+  certificateId:string; tenantId:string; verificationUrl:string; verificationCode:string;
+  contentHash:string; state:'pending'|'published'; createdAt:string; publishedAt:string|null;
 }
 export interface Overview {
   artworks: number; collectors: number; sales: number; certificates: number; revenue_cents: number;
@@ -305,7 +355,7 @@ export interface AllocationPlanInput { enabled:boolean; parts:AllocationPartInpu
 export type SaleReceiptMethod = 'bank_transfer' | 'cash' | 'card' | 'other';
 export interface SaleReceipt {
   id: string; sale_id: string; received_at: string; amount_cents: number;
-  method: SaleReceiptMethod; reference: string | null; notes: string | null; created_at: string;
+  method: SaleReceiptMethod; reference: string | null; notes: string | null; created_at: string; original_method?: string | null;
 }
 export interface ReceiptAttachment {
   receipt_id: string; media_path: string; original_name: string;
@@ -337,7 +387,7 @@ export interface McpClientStatus {
 export interface McpSetup { command: string; args: string[]; dataDir: string; }
 
 export interface UpdateReply {
-  status: 'available' | 'current' | 'not_configured' | 'check_failed' | 'invalid_release' | 'busy' | 'stale'
+  status: 'available' | 'current' | 'not_configured' | 'check_failed' | 'invalid_release' | 'incompatible_archive' | 'unverified_archive' | 'busy' | 'stale'
     | 'backup_failed' | 'download_failed' | 'signature_invalid' | 'install_failed' | 'installing';
   currentVersion: string; version: string | null; notes: string | null; date: string | null;
 }

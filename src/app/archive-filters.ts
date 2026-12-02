@@ -1,10 +1,11 @@
-import type { Artwork, ArtworkStatus, Collector, Sale } from './models';
+import type { Artwork, ArtworkStatus, ArtworkTransfer, Collector, Sale } from './models';
 
 export type ArtworkOrder = 'recent' | 'title' | 'year';
+export type ArtworkFilterStatus = ArtworkStatus | 'all' | 'donated' | 'private_collection' | 'in_progress';
 
 export interface ArtworkFilters {
   query: string;
-  status: ArtworkStatus | 'all';
+  status: ArtworkFilterStatus;
   collectorId: string;
   order: ArtworkOrder;
 }
@@ -12,6 +13,7 @@ export interface ArtworkFilters {
 export interface SaleIndexes {
   byCollector: Record<string, Sale[]>;
   byArtwork: Record<string, Sale>;
+  transfersByCollector?: Record<string, ArtworkTransfer[]>;
 }
 
 /** Pure, in-memory indexes. Keys come from local UUIDs but must not mutate Object.prototype. */
@@ -19,8 +21,8 @@ export function buildSaleIndexes(sales: Sale[]): SaleIndexes {
   const byCollector: Record<string, Sale[]> = Object.create(null);
   const byArtwork: Record<string, Sale> = Object.create(null);
   for (const sale of sales) {
-    (byCollector[sale.collector_id] ??= []).push(sale);
-    byArtwork[sale.artwork_id] = sale;
+    if (sale.collector_id) (byCollector[sale.collector_id] ??= []).push(sale);
+    if (sale.current_sale !== false) byArtwork[sale.artwork_id] = sale;
   }
   return { byCollector, byArtwork };
 }
@@ -126,9 +128,14 @@ export function filterArtworks(
 ): Artwork[] {
   const terms = searchTerms(filters.query);
   const acquiredIds = filters.collectorId === 'all' ? null :
-    new Set((indexes.byCollector[filters.collectorId] ?? []).map(s => s.artwork_id));
+    new Set([...(indexes.byCollector[filters.collectorId] ?? []).map(s => s.artwork_id),
+      ...(indexes.transfersByCollector?.[filters.collectorId] ?? []).map(t => t.artwork_id)]);
+  const sourceStatuses: Record<string, ArtworkFilterStatus> = {
+    VENDUTA: 'sold', DONATA: 'donated', COLLEZIONE_PRIVATA: 'private_collection', IN_LAVORAZIONE: 'in_progress'
+  };
   const visible = artworks.filter(a =>
-    (filters.status === 'all' || a.status === filters.status) &&
+    (filters.status === 'all' || (a.status === 'archived' && (a.local_status ?? a.source_status) && sourceStatuses[(a.local_status ?? a.source_status)!]
+      ? sourceStatuses[(a.local_status ?? a.source_status)!] === filters.status : a.status === filters.status)) &&
     (acquiredIds === null || acquiredIds.has(a.id)) &&
     matchesTerms(terms, [a.title, a.code, a.year, a.technique, a.support,
       a.description, a.location, indexes.byArtwork[a.id]?.collector_name,
@@ -178,5 +185,6 @@ export function filterCollectors(
       ...(indexes.byCollector[c.id] ?? []).flatMap(s =>
         // Preserve the recorded sale title even when the artwork list has not
         // been loaded; otherwise use current linked artwork metadata as well.
-        [s.artwork_title, ...(detailsByArtwork.get(s.artwork_id) ?? [])])], c.phone));
+        [s.artwork_title, ...(detailsByArtwork.get(s.artwork_id) ?? [])]),
+      ...(indexes.transfersByCollector?.[c.id] ?? []).flatMap(t => [t.artwork_title,...(detailsByArtwork.get(t.artwork_id) ?? [])])], c.phone));
 }

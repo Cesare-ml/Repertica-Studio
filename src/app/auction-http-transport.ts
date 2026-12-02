@@ -142,12 +142,14 @@ export function createArtistV1Transport(port: HttpPort, tenantId: () => string |
       return { status: response.status, error: errorCode(response), body: response.status === 200 ? response.body : undefined };
     },
 
-    async postPayment(auctionId, outcome, idempotencyKey) {
+    async postPayment(auctionId, outcome, expectedRound, expectedWinnerBidId, idempotencyKey) {
       ensureId(auctionId, 'invalid_auction');
+      ensureId(expectedWinnerBidId, 'invalid_payment');
+      if (!Number.isSafeInteger(expectedRound) || expectedRound < 1) throw new Error('invalid_payment');
       if (!KEY.test(idempotencyKey)) throw new Error('invalid_idempotency_key');
       if (outcome !== 'paid' && outcome !== 'unpaid') throw new Error('invalid_payment');
       const response = answered(await port({ method: 'POST', path: `/api/artist/auctions/${auctionId}/payment`,
-        headers: { ...json, 'Idempotency-Key': idempotencyKey }, body: JSON.stringify({ outcome }) }));
+        headers: { ...json, 'Idempotency-Key': idempotencyKey }, body: JSON.stringify({ outcome, expectedRound, expectedWinnerBidId }) }));
       return { status: response.status, error: errorCode(response), body: response.status === 200 || response.status === 201 ? response.body : undefined };
     },
 

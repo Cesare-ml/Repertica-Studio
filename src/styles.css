@@ -9,3 +9,7 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
   outline: 2px solid #9d7d55; outline-offset: 2px;
 }
 @media print { body { background: white; } }
+/* Native file drop targets retain their existing buttons for keyboard access. */
+[rpImageDrop] { outline: 1px dashed #9caea1; outline-offset: -2px; border-radius: 8px; }
+[rpImageDrop].image-drop-active { outline: 3px dashed #3f7d68; background-color: #e6f3eb; }
+.drop-hint { display: block; color: #64766d; font-size: 11px; margin: 4px 0; }

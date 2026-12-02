@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parseAuction, parseBid, parseBidPage, parseCancelResult, cancelOutcomeFromError, leadingConsistency,
-  resultNeedsExplicitSale, maskEmail, AUCTION_API_CONNECTED, AUCTION_CONTRACT_VERSION } from '../src/app/auction-contract.ts';
+  resultNeedsExplicitSale, maskEmail, parseTenants, AUCTION_API_CONNECTED, AUCTION_CONTRACT_VERSION } from '../src/app/auction-contract.ts';
 import { beginOperation, afterTransport, retry, confirmPublication, confirmCancellation } from '../src/app/auction-operations.ts';
 import { loadDrafts, saveDraft, removeDraft, localInputToUtc, euroToCents, centsToEuro, loadSavedBankDetails, loadWinnerDefaults,
   saveWinnerDefaults } from '../src/app/auction-drafts.ts';
@@ -18,6 +18,16 @@ const bid = (id, amount, at, extra = {}) => ({ bidId: id, amount, placedAt: at, 
   state: 'valid', isLeading: false, cancelledAt: null, cancelReason: null, ...extra });
 const memory = () => { const m = new Map(); return { getItem: k => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), m }; };
 
+test('personal site appears only when the server grants a valid capability', () => {
+  const tenant = { id:'artist-a', name:'Artist', role:'owner', canPublish:true };
+  assert.equal(parseTenants({ tenants:[tenant] })[0].personalSite, undefined);
+  assert.deepEqual(parseTenants({ tenants:[{ ...tenant, personalSite:{ slug:'artist-a' } }] })[0].personalSite, { slug:'artist-a' });
+  assert.throws(() => parseTenants({ tenants:[{ ...tenant, personalSite:{ slug:'https://attacker.test/' } }] }), /invalid_response/);
+  const store = memory();
+  saveDraft(store, { ...newAuctionDraft({ id:'work', title:'Opera', status:'available' }), alsoRepertica:true });
+  assert.equal(loadDrafts(store)[0].alsoRepertica, true);
+});
+
 test('the client is connected to the deployed services (mirrors ONLINE_ENABLED)', () => {
   assert.equal(AUCTION_API_CONNECTED, true);
   assert.equal(AUCTION_CONTRACT_VERSION, 'artist-v1');
@@ -29,7 +39,7 @@ test('auction parser keeps an allowlist and rejects malformed values', () => {
   assert.equal(parsed.currentAmount, 14000);
   assert.equal(parseAuction(auction({ state: 'something_new' })).state, 'unknown');
   for (const bad of [{ startsAt: '2027-03-04T10:00:00Z' }, { endsAt: '2027-03-01T00:00:00.000Z' },
-    { startingAmount: 1.5 }, { currency: 'USD' }, { slug: '' }, { auctionId: '../x' }, { paymentRecorded: true },
+    { startingAmount: 1.5 }, { currency: 'USD' }, { slug: '' }, { auctionId: '../x' }, { paymentRecorded: 'yes' },
     { maxEndsAt: '2027-03-05T00:00:00.000Z' }, { bidCount: -1 }, { reserveMet: 'yes' }, { leadingBidId: undefined }]) {
     assert.throws(() => parseAuction(auction(bad)), /invalid_response/);
   }
@@ -67,6 +77,7 @@ test('leading bid is checked against the server history, never recomputed', () =
 });
 
 test('award is not payment', () => {
+  assert.equal(parseAuction(auction({ paymentRecorded:true })).paymentRecorded, true);
   assert.equal(resultNeedsExplicitSale('awarded'), true);
   assert.equal(resultNeedsExplicitSale('live'), false);
   assert.equal(resultNeedsExplicitSale('not_awarded'), false);
@@ -170,7 +181,7 @@ test('winner choices are kept on this computer; the template uses saved bank det
   saveWinnerDefaults(store, { artistEmail: 'studio@example.test', winnerMode: 'custom_email', winnerSubject: 'Hai vinto', winnerBody: 'Testo' });
   assert.deepEqual(loadWinnerDefaults(store), { artistEmail: 'studio@example.test', winnerMode: 'custom_email', winnerSubject: 'Hai vinto', winnerBody: 'Testo', paymentDays: 7, ifUnpaid: 'second_bidder' });
   saveWinnerDefaults(store, { artistEmail: 'studio@example.test', winnerMode: 'custom_email', winnerSubject: 'Hai vinto', winnerBody: 'Testo', paymentDays: 10, ifUnpaid: 'cancel_sale' });
-  assert.deepEqual([loadWinnerDefaults(store).paymentDays, loadWinnerDefaults(store).ifUnpaid], [10, 'cancel_sale'], 'the last payment choices are kept for the next draft');
+  assert.deepEqual([loadWinnerDefaults(store).paymentDays, loadWinnerDefaults(store).ifUnpaid], [10, 'cancel_sale']);
   assert.equal(loadSavedBankDetails(store), null);
   store.setItem('repertica-auction-payment-v1', JSON.stringify({ bankBeneficiary: 'Artista di prova', bankIban: 'it60 x054 2811 1010 0000 0123 456',
     bankBicSwift: 'bpmo it2s', bankNameAndAddress: 'Banca di prova, Milano', italyShippingCost: 2500 }));

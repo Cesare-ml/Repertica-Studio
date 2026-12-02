@@ -1,5 +1,5 @@
-# Publishes a signed release for Windows and macOS (Apple Silicon and Intel): installers plus the
-# `latest.json` feed read by the in-app updater.
+# Prepares a signed draft for Windows and macOS (Apple Silicon and Intel): installers plus the
+# `latest.json` feed read by the in-app updater. Publication remains an explicit separate step.
 # Start it by pushing a tag such as `v0.2.0`, or run it by hand with the name of an existing tag to add
 # builds to that release (see docs/RELEASING.md for the one-time key setup).
 # The private signing key lives only in the repository secrets; the public key is a repository variable.
@@ -51,6 +51,20 @@ jobs:
           test "$tag" = "$app" && test "$tag" = "$pkg" && test "$tag" = "$crate" || { echo "::error::The tag does not match the version in tauri.conf.json, package.json and Cargo.toml"; exit 1; }
           test -n "$PUBLIC_KEY" || { echo "::error::Repository variable REPERTICA_UPDATER_PUBLIC_KEY is not set"; exit 1; }
           test -n "$PRIVATE_KEY" || { echo "::error::Repository secret TAURI_SIGNING_PRIVATE_KEY is not set"; exit 1; }
+      - name: Refuse to alter an already published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" > "$RUNNER_TEMP/existing-release.json" 2> "$RUNNER_TEMP/release-lookup-error"; then
+            node -e 'const r=require(process.argv[1]);if(!r.draft)throw Error("Release is already published; refusing to replace its update feed")' "$RUNNER_TEMP/existing-release.json"
+          elif grep -q 'HTTP 404' "$RUNNER_TEMP/release-lookup-error"; then
+            echo 'No release exists for this tag; a draft will be created.'
+          else
+            cat "$RUNNER_TEMP/release-lookup-error" >&2
+            exit 1
+          fi
       - name: Choose the platforms to build
         id: plan
         shell: bash
@@ -121,10 +135,44 @@ jobs:
           tagName: ${{ env.RELEASE_TAG }}
           releaseName: 'Repertica Studio ${{ env.RELEASE_TAG }}'
           releaseBody: 'Vedi le note di rilascio e il file CHANGELOG per le novità di questa versione.'
-          releaseDraft: false
+          releaseDraft: true
           prerelease: false
           includeUpdaterJson: true
           # The project has no `tauri` npm script (only tauri:dev / tauri:build), so call the CLI directly.
           tauriScript: npx tauri
           # The extra config only switches on the signed update packages, which need the private key.
           args: ${{ matrix.args }} --config src-tauri/tauri.release.conf.json
+  attest-schema:
+    # tauri-action merges the same feed one platform at a time. Attest it only
+    # after *all* selected jobs complete, so adding Intel/ARM cannot invalidate
+    # an already signed partial manifest.
+    name: Sign archive compatibility for all platforms
+    needs: [check, publish]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - name: Download, attest and replace the completed updater feed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          REPERTICA_UPDATER_PUBLIC_KEY: ${{ vars.REPERTICA_UPDATER_PUBLIC_KEY }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/repertica-update"
+          mkdir -p "$dir"
+          gh release download "$RELEASE_TAG" --pattern latest.json --dir "$dir"
+          node -e 'const f=require(process.argv[1]);if(f.version.replace(/^v/,"")!==process.argv[2].replace(/^v/,""))throw Error("Feed version does not match release tag");for(const p of ["windows-x86_64","darwin-aarch64","darwin-x86_64"])if(!f.platforms?.[p])throw Error("Feed is missing "+p)' "$dir/latest.json" "$RELEASE_TAG"
+          node scripts/update-schema-manifest.mjs prepare "$dir/latest.json" "$dir/schema-attestation.txt" src-tauri/src/db.rs
+          npx tauri signer sign "$dir/schema-attestation.txt" --app-version "${RELEASE_TAG#v}"
+          node scripts/update-schema-manifest.mjs finalize "$dir/latest.json" "$dir/schema-attestation.txt" "$dir/schema-attestation.txt.sig"
+          gh release upload "$RELEASE_TAG" "$dir/latest.json" --clobber
+          echo 'The signed release remains a draft for review; publish it only after validation.'

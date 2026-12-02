@@ -6,6 +6,7 @@ import { api } from './api';
 import { confirmed } from './confirm-dialog';
 import { AppLanguage, translate } from './i18n';
 import { MediaEditorComponent } from './media-editor.component';
+import { ImageDropDirective } from './image-drop.directive';
 import type {
   Artwork, CopyrightStatus, DuplicateGroup, EditOperation, MediaCollection, MediaDetail, MediaItem, MediaTag, PreviewData, SimilarPair
 } from './models';
@@ -17,7 +18,7 @@ type Tab = 'info' | 'usages' | 'versions' | 'edit' | 'export';
 @Component({
   selector: 'rp-media-center',
   standalone: true,
-  imports: [CommonModule, FormsModule, MediaEditorComponent],
+  imports: [CommonModule, FormsModule, MediaEditorComponent, ImageDropDirective],
   encapsulation: ViewEncapsulation.None,
   styles: [`
     .mc{display:grid;gap:14px}
@@ -77,7 +78,7 @@ type Tab = 'info' | 'usages' | 'versions' | 'edit' | 'export';
   `],
   template: `
     <div class="mc">
-      <div class="mc-head">
+      <div class="mc-head" rpImageDrop [dropMultiple]="true" [dropDisabled]="busy" (imageDropError)="error = tr($event)" (imageDrop)="importFiles($event)"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
         <h2>{{ tr(pickerMode ? 'Scegli dalla libreria' : 'Libreria immagini') }}</h2>
         <button type="button" class="primary" (click)="importFiles()" [disabled]="busy">{{ tr('Importa immagini…') }}</button>
       </div>
@@ -323,10 +324,10 @@ export class MediaCenterComponent implements OnInit {
     if (!name) return;
     if (await this.run(() => api.mediaCreateCollection(name))) { this.newCollection = ''; await this.reloadSidebar(); }
   }
-  async importFiles(): Promise<void> {
+  async importFiles(droppedPaths?: string[]): Promise<void> {
     if (this.busy) return;
     try {
-      const selected = await open({ directory: false, multiple: true, title: this.tr('Importa immagini…'),
+      const selected = droppedPaths ?? await open({ directory: false, multiple: true, title: this.tr('Importa immagini…'),
         filters: [{ name: 'JPEG / PNG / WebP', extensions: ['jpg', 'jpeg', 'png', 'webp'] }] });
       const paths = Array.isArray(selected) ? selected : typeof selected === 'string' ? [selected] : [];
       if (!paths.length) return;

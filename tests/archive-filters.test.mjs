@@ -34,6 +34,19 @@ test('filter artworks by status and actual recorded collector relationship', () 
     .map(a => a.id), ['c']);
 });
 
+test('imported historical statuses can be filtered without inventing sales', () => {
+  const works = [artwork('sold', { status: 'archived', source_status: 'VENDUTA' }),
+    artwork('donated', { status: 'archived', source_status: 'DONATA' }),
+    artwork('private', { status: 'archived', source_status: 'COLLEZIONE_PRIVATA' }),
+    artwork('work', { status: 'archived', source_status: 'IN_LAVORAZIONE' }),
+    artwork('native', { status: 'archived' })];
+  const indexes = buildSaleIndexes([]);
+  for (const [status, id] of [['sold','sold'],['donated','donated'],['private_collection','private'],['in_progress','work'],['archived','native']]) {
+    assert.deepEqual(filterArtworks(works, options({ status }), indexes).map(a => a.id), [id]);
+  }
+  assert.equal(Object.keys(indexes.byArtwork).length, 0);
+});
+
 test('text search includes metadata and related collector, case-insensitively', () => {
   const artworks = [
     artwork('a', { title: 'Ritratto', technique: 'Olio su tela' }),

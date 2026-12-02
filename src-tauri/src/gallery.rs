@@ -24,7 +24,6 @@ pub(crate) fn normalize_kind(kind: Option<&str>) -> Result<String, String> {
     }
 }
 const GALLERY_COLUMNS: &str = "id,artwork_id,image_path,caption,created_at,sort_order,kind";
-const MAX_GALLERY_PREVIEW_BYTES: u64 = 12 * 1024 * 1024;
 fn err(e: impl std::fmt::Display) -> String { crate::util::friendly(e) }
 fn row(r: &Row<'_>) -> rusqlite::Result<GalleryImage> {
     Ok(GalleryImage { id: r.get(0)?, artwork_id: r.get(1)?, image_path: r.get(2)?,
@@ -85,7 +84,6 @@ pub fn list_artwork_gallery(db: State<'_, Database>, artwork_id: String) -> Resu
 }
 #[tauri::command]
 pub fn add_artwork_gallery_image(db: State<'_, Database>, artwork_id: String, data_base64: String, caption: Option<String>) -> Result<GalleryImage, String> {
-    if data_base64.len() > 16_800_000 { return Err("Immagine troppo grande (massimo 12 MiB)".into()); }
     let bytes = STANDARD.decode(&data_base64).map_err(|_| "Immagine non valida")?;
     add_gallery_bytes(&db, &artwork_id, &bytes, caption)
 }
@@ -102,8 +100,7 @@ fn add_gallery_bytes(db: &Database, artwork_id: &str, bytes: &[u8], caption: Opt
 }
 
 // Staging can involve a slow or removable disk. Never hold the shared SQLite
-// mutex during that I/O. The transaction below re-checks both the artwork and
-// the gallery limit, since either may have changed while the file was written.
+// mutex during that I/O. The transaction below re-checks the artwork.
 // The injected writer allows a deterministic lock-order regression test.
 fn add_gallery_bytes_with_stage<F>(
     db: &Database, artwork_id: &str, bytes: &[u8], caption: Option<String>, stage: F,
@@ -111,9 +108,7 @@ fn add_gallery_bytes_with_stage<F>(
 where
     F: FnOnce(&Path, &Path, &[u8]) -> Result<(), String>,
 {
-    if bytes.is_empty() || bytes.len() > crate::commands::MAX_IMAGE_BYTES {
-        return Err("Immagine vuota o troppo grande".into());
-    }
+    if bytes.is_empty() { return Err("Immagine vuota".into()); }
     let (ext, _) = mime(bytes).ok_or("Sono consentite solo immagini JPEG, PNG o WebP")?;
     let caption = normalize_caption(caption)?;
     require_regular_media_dir(db)?;
@@ -138,9 +133,8 @@ where
         ).map_err(err)?;
         if !exists { return Err("Opera non trovata".into()); }
 
-        // This query also provides the count, so a concurrent addition cannot
-        // bypass the limit. Compact imported, duplicated or overflowing sort
-        // positions in the same transaction as the insertion.
+        // Compact imported, duplicated or overflowing sort positions in the
+        // same transaction as the insertion.
         let ordered_ids: Vec<String> = {
             let mut query = tx.prepare(
                 "SELECT id FROM artwork_images WHERE artwork_id=?1 ORDER BY sort_order,id"
@@ -148,9 +142,6 @@ where
             let rows = query.query_map(params![artwork_id], |r| r.get::<_, String>(0)).map_err(err)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(err)?
         };
-        if ordered_ids.len() >= 20 {
-            return Err("Massimo 20 fotografie aggiuntive per opera".into());
-        }
         for (index, existing_id) in ordered_ids.iter().enumerate() {
             let position = i64::try_from(index + 1).map_err(|_| "Troppe fotografie per l'ordinamento")?;
             tx.execute(
@@ -171,7 +162,7 @@ where
         tx.commit().map_err(err)?;
         Ok(image)
     })();
-    // If the artwork disappeared, the gallery filled up or SQLite rejected
+    // If the artwork disappeared or SQLite rejected
     // the transaction, remove the staged file; original data stays untouched.
     if inserted.is_err() { let _ = fs::remove_file(&target); }
     inserted
@@ -220,14 +211,12 @@ fn promote_core(db: &Database, artwork_id: &str, image_id: &str) -> Result<(), S
         return Err("Immagini principale e aggiuntiva duplicate".into());
     }
     // Imported archives and external tools can leave a regular file containing
-    // anything (or a sparse, oversized file) behind a gallery reference.
+    // anything behind a gallery reference.
     // Reject it before the transaction changes the cover or gallery metadata.
     // Only its first 12 bytes are needed to detect our supported formats.
     let candidate = fs::File::open(db.directory.join(&new_primary)).map_err(err)?;
     let size = candidate.metadata().map_err(err)?.len();
-    if size == 0 || size > MAX_GALLERY_PREVIEW_BYTES {
-        return Err("Fotografia da promuovere vuota o troppo grande (massimo 12 MiB)".into());
-    }
+    if size == 0 { return Err("Fotografia da promuovere vuota".into()); }
     let mut signature = Vec::with_capacity(12);
     candidate.take(12).read_to_end(&mut signature).map_err(err)?;
     if mime(&signature).is_none() {
@@ -298,8 +287,7 @@ pub fn move_artwork_gallery_image(
 ) -> Result<(), String> {
     move_core(&db, &artwork_id, &image_id, &direction)
 }
-// Preview bytes enter the Tauri IPC response as base64. Even if a media file
-// was replaced on disk after import, never allocate an unbounded buffer for it.
+// Preview bytes enter the Tauri IPC response as base64.
 // Resolve the reference under the SQLite lock, then release it before any
 // potentially slow filesystem read or base64 conversion. USB and NAS media
 // previews must not block edits to unrelated artworks and collectors.
@@ -320,19 +308,8 @@ fn gallery_image_data_with_reader(
 fn read_gallery_image_file(path: &Path) -> Result<String, String> {
     let typ = fs::symlink_metadata(path).map_err(err)?.file_type();
     if !typ.is_file() || typ.is_symlink() { return Err("File media non valido".into()); }
-    let file = fs::File::open(path).map_err(err)?;
-    let length = file.metadata().map_err(err)?.len();
-    if length == 0 || length > MAX_GALLERY_PREVIEW_BYTES {
-        return Err("Fotografia vuota o troppo grande (massimo 12 MiB)".into());
-    }
-    // Metadata is only an early rejection; cap the actual read as well in case
-    // the file grows between the size check and the read.
-    let mut bytes = Vec::new();
-    file.take(MAX_GALLERY_PREVIEW_BYTES + 1)
-        .read_to_end(&mut bytes).map_err(err)?;
-    if bytes.is_empty() || bytes.len() as u64 > MAX_GALLERY_PREVIEW_BYTES {
-        return Err("Fotografia vuota o troppo grande (massimo 12 MiB)".into());
-    }
+    let bytes = fs::read(path).map_err(err)?;
+    if bytes.is_empty() { return Err("Fotografia vuota".into()); }
     let (_, media_type) = mime(&bytes).ok_or("Formato file non valido")?;
     Ok(format!("data:{media_type};base64,{}", STANDARD.encode(bytes)))
 }
@@ -413,6 +390,21 @@ pub fn delete_artwork_gallery_image(db: State<'_, Database>, image_id: String) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gallery_accepts_more_than_twenty_photos_and_large_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(tmp.path().join("app")).unwrap();
+        db.conn.lock().unwrap().execute("INSERT INTO artworks(id,code,title,created_at,updated_at) VALUES('a','A','A','t','t')", []).unwrap();
+        let mut large = vec![0xff, 0xd8, 0xff, 0x01];
+        large.resize(12 * 1024 * 1024 + 1, 0);
+        let first = add_gallery_bytes(&db, "a", &large, None).unwrap();
+        for _ in 0..20 { add_gallery_bytes(&db, "a", &[0xff, 0xd8, 0xff, 1], None).unwrap(); }
+        assert_eq!(list_core(&db, "a").unwrap().len(), 21);
+        assert_eq!(fs::read(db.directory.join(&first.image_path)).unwrap(), large);
+        assert!(gallery_image_data_core(&db, &first.id).unwrap().starts_with("data:image/jpeg;base64,"));
+        promote_core(&db, "a", &first.id).unwrap();
+        assert_eq!(db.conn.lock().unwrap().query_row("SELECT image_path FROM artworks WHERE id='a'", [], |r| r.get::<_, String>(0)).unwrap(), first.image_path);
+    }
     #[test]
     fn gallery_upload_stages_without_sqlite_mutex_and_cleans_rejected_files() {
         let tmp = tempfile::tempdir().unwrap();
@@ -754,7 +746,7 @@ mod tests {
     }
 
     #[test]
-    fn promotion_refuses_corrupted_or_oversized_gallery_files_without_changing_references() {
+    fn promotion_refuses_corrupted_gallery_files_without_changing_references() {
         let tmp = tempfile::tempdir().unwrap();
         let db = crate::db::open(tmp.path().join("app")).unwrap();
         let cover = "media/cover.jpg";
@@ -785,11 +777,6 @@ mod tests {
             assert!(db.directory.join(gallery).is_file());
         };
         assert!(promote_core(&db, "art", "photo").unwrap_err().contains("Formato"));
-        assert_unchanged();
-
-        fs::File::create(db.directory.join(gallery)).unwrap()
-            .set_len(MAX_GALLERY_PREVIEW_BYTES + 1).unwrap();
-        assert!(promote_core(&db, "art", "photo").unwrap_err().contains("12 MiB"));
         assert_unchanged();
 
         fs::write(db.directory.join(gallery), png_bytes).unwrap();
@@ -867,7 +854,7 @@ mod tests {
     }
 
     #[test]
-    fn gallery_preview_bounds_reads_and_does_not_modify_media_or_references() {
+    fn gallery_preview_does_not_modify_media_or_references() {
         let tmp = tempfile::tempdir().unwrap();
         let db = crate::db::open(tmp.path().join("app")).unwrap();
         let file = db.directory.join("media/photo.jpg");
@@ -883,10 +870,6 @@ mod tests {
         assert_eq!(gallery_image_data_core(&db, "photo").unwrap(),
             format!("data:image/jpeg;base64,{}", STANDARD.encode(valid)));
 
-        // A sparse file imitates external replacement without allocating 12 MiB.
-        fs::File::create(&file).unwrap()
-            .set_len(MAX_GALLERY_PREVIEW_BYTES + 1).unwrap();
-        assert!(gallery_image_data_core(&db, "photo").unwrap_err().contains("12 MiB"));
         fs::write(&file, []).unwrap();
         assert!(gallery_image_data_core(&db, "photo").is_err());
         fs::write(&file, b"not a jpeg").unwrap();

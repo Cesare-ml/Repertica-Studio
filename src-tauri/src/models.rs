@@ -1,8 +1,22 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ArtworkTranslation {
+    pub language: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+}
+
+// Missing means “leave unchanged”; an explicitly supplied null clears the value.
+fn optional_nullable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Artwork {
     pub id: String, pub code: String, pub title: String,
+    pub title_en: Option<String>, pub description_en: Option<String>,
+    pub translations: Vec<ArtworkTranslation>,
     pub year: Option<String>, pub technique: Option<String>, pub support: Option<String>,
     pub width_cm: Option<f64>, pub height_cm: Option<f64>, pub depth_cm: Option<f64>,
     pub description: Option<String>, pub location: Option<String>, pub status: String,
@@ -16,6 +30,9 @@ pub struct Artwork {
     pub artist_coefficient_override: Option<f64>,
     /// A price set by hand, which wins over any calculation (None: the price is calculated).
     pub fixed_price_cents: Option<i64>,
+    /// Historical status from an imported source, separate from native sale records.
+    pub source_status: Option<String>,
+    pub local_status: Option<String>,
     /// Hours of work spent on the artwork.
     pub work_hours: Option<f64>,
     /// Value of one hour for this artwork instead of the studio's one.
@@ -29,6 +46,9 @@ pub struct ArtworkInput {
     /// Empty or missing = assigned automatically (new artwork) or unchanged (edit).
     #[serde(default)] pub code: Option<String>,
     pub title: String,
+    #[serde(default, deserialize_with = "optional_nullable")] pub title_en: Option<Option<String>>,
+    #[serde(default, deserialize_with = "optional_nullable")] pub description_en: Option<Option<String>>,
+    #[serde(default)] pub translations: Option<Vec<ArtworkTranslation>>,
     pub year: Option<String>, pub technique: Option<String>, pub support: Option<String>,
     pub width_cm: Option<f64>, pub height_cm: Option<f64>, pub depth_cm: Option<f64>,
     pub description: Option<String>, pub location: Option<String>, pub status: String,
@@ -43,9 +63,12 @@ pub struct ArtworkInput {
 }
 #[derive(Debug, Serialize)]
 pub struct Sale {
-    pub id: String, pub artwork_id: String, pub collector_id: String, pub amount_cents: i64,
+    pub id: String, pub artwork_id: String, pub collector_id: Option<String>, pub amount_cents: i64,
     pub currency: String, pub sold_at: String, pub notes: Option<String>,
-    pub artwork_title: String, pub collector_name: String, pub created_at: String,
+    pub artwork_title: String, pub collector_name: Option<String>, pub created_at: String,
+    pub current_sale: bool, pub imported_source_id: Option<String>, pub occurred_at: Option<String>,
+    pub time_known: Option<bool>, pub payment_method: Option<String>, pub channel: Option<String>, pub campaign: Option<String>,
+    pub tax_cents:i64, pub shipping_cents:i64,
 }
 #[derive(Debug, Deserialize)]
 pub struct SaleInput {
@@ -54,6 +77,9 @@ pub struct SaleInput {
     #[serde(default)] pub tax_cents: i64,
     #[serde(default)] pub shipping_cents: i64,
     #[serde(default)] pub payment: Option<crate::installments::PaymentInput>,
+    #[serde(default)] pub payment_method:Option<String>,
+    #[serde(default)] pub channel:Option<String>,
+    #[serde(default)] pub campaign:Option<String>,
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct Certificate {
@@ -64,6 +90,10 @@ pub struct Certificate {
     pub language: String, pub issued_place: Option<String>,
     /// Name that signs the declaration (the artist's full name); None on certificates issued before it was recorded.
     pub declarant_name: Option<String>,
+    pub imported_source_id: Option<String>,
+    pub original_pdf_available: bool,
+    pub public_verification: bool,
+    pub imported_status: Option<String>,
 }
 #[derive(Debug, Deserialize)]
 pub struct CertificateInput {
@@ -73,6 +103,10 @@ pub struct CertificateInput {
     pub collector_name: Option<String>, pub notes: Option<String>,
     #[serde(default)] pub language: Option<String>,
     #[serde(default)] pub place: Option<String>,
+    #[serde(default)] pub site_tenant_id: Option<String>,
+    #[serde(default)] pub materials: Option<String>,
+    #[serde(default)] pub artwork_type: Option<String>,
+    #[serde(default)] pub signature_position: Option<String>,
 }
 #[derive(Debug, Serialize)]
 pub struct Overview {

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createNativeConnection, nativeErrorCode, parseStatus } from '../src/app/auction-native.ts';
+import { createNativeConnection, nativeErrorCode, parseStatus, parseTestCapability } from '../src/app/auction-native.ts';
 import { createArtistV1Transport } from '../src/app/auction-http-transport.ts';
 import { createAuctionManager } from '../src/app/auction-manager.ts';
 import { dropPublication, loadPublications, newIdempotencyKey, recordPublication } from '../src/app/auction-publications.ts';
@@ -24,6 +24,24 @@ test('a missing native side degrades to "not available", never to signed in', as
   await assert.rejects(connection.signIn(), /native_unavailable/);
   assert.equal(nativeErrorCode('auctions_not_available'), 'auctions_not_available');
   assert.equal(nativeErrorCode('Some <html> text'), 'native_unavailable');
+});
+
+test('opening management passes no URL or credentials from the webview and reports browser errors', async () => {
+  const calls = [];
+  const connection = createNativeConnection(async (...args) => { calls.push(args); });
+  await connection.openManagement();
+  assert.deepEqual(calls, [['auction_open_management']]);
+  const failing = createNativeConnection(async () => { throw 'browser_unavailable'; });
+  await assert.rejects(failing.openManagement(), /browser_unavailable/);
+});
+
+test('test-auction permission is accepted only from a valid authenticated capability response', () => {
+  assert.equal(parseTestCapability({ status:200, body:{ canTestAuctions:true } }), true);
+  assert.equal(parseTestCapability({ status:200, body:{ canTestAuctions:false } }), false);
+  assert.throws(() => parseTestCapability({ status:401, body:{} }), /sign_in_required/);
+  for (const body of [null, {}, { canTestAuctions:'true' }, []])
+    assert.throws(() => parseTestCapability({ status:200, body }), /test_auction_capability_unavailable/);
+  assert.throws(() => parseTestCapability({ status:404, body:{ canTestAuctions:true } }), /test_auction_capability_unavailable/);
 });
 
 test('the port hands one artist-v1 operation to the native side, without any token', async () => {

@@ -115,7 +115,7 @@
               </label>
             </div>
             <label>{{ tr('Titolo personalizzato (facoltativo)') }}
-              <input [(ngModel)]="item.title_override" maxlength="300" [placeholder]="artwork(item.artwork_id)?.title || ''">
+              <input [(ngModel)]="item.title_override" maxlength="300" [placeholder]="artworkTitle(item)">
             </label>
             <label class="check-line">
               <input type="checkbox" [(ngModel)]="item.include_description">
@@ -123,7 +123,7 @@
             </label>
             <label *ngIf="item.include_description">{{ tr('Descrizione personalizzata (facoltativa)') }}
               <textarea [(ngModel)]="item.description_override" rows="3" maxlength="10000"
-                [placeholder]="artwork(item.artwork_id)?.description || tr('Nessuna descrizione in archivio')"></textarea>
+                [placeholder]="artworkDescription(item) || tr('Nessuna descrizione in archivio')"></textarea>
             </label>
           </article>
         </section>
@@ -176,9 +176,9 @@
               <span class="pv-at pv-ink" style="--x:50;--y:70;--w:495;--h:1"></span>
               <div class="pv-at pv-pageno" style="--x:522;--y:795;--w:40;--fs:9">{{ pageNumber(n) }}</div>
             </ng-container>
-            <div class="pv-at pv-sans pv-wtitle">{{ item.title_override || artwork(item.artwork_id)?.title }}</div>
+            <div class="pv-at pv-sans pv-wtitle">{{ item.title_override.trim() ? item.title_override : artworkTitle(item) }}</div>
             <div class="pv-at pv-sans pv-wtech">{{ technicalLine(item) }}</div>
-            <div class="pv-at pv-sans pv-wdesc" *ngIf="item.include_description">{{ item.description_override || artwork(item.artwork_id)?.description }}</div>
+            <div class="pv-at pv-sans pv-wdesc" *ngIf="item.include_description">{{ item.description_override.trim() ? item.description_override : artworkDescription(item) }}</div>
           </div></div>
 
           <!-- Last page: contacts -->

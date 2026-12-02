@@ -108,18 +108,21 @@ pub fn delete_brochure(db: State<'_, Database>, id: String) -> Result<(), String
 }
 
 struct ArtPage {
-    title: String, code: String, year: Option<String>, technique: Option<String>,
+    title: String, translated_title: Option<String>, code: String, year: Option<String>, technique: Option<String>,
     support: Option<String>, width: Option<f64>, height: Option<f64>,
-    description: Option<String>, image_path: Option<String>,
+    description: Option<String>, translated_description: Option<String>, image_path: Option<String>,
 }
-fn selected_artwork(db: &Database, id: &str, gallery_id: Option<&str>) -> Result<ArtPage, String> {
+fn selected_artwork(db: &Database, id: &str, gallery_id: Option<&str>, language: &str) -> Result<ArtPage, String> {
     let conn=connection(db)?;
     let mut artwork=conn.query_row(
-        "SELECT title,code,year,technique,support,width_cm,height_cm,description,image_path
-          FROM artworks WHERE id=?1", [id],
+        "SELECT a.title,a.code,a.year,a.technique,a.support,a.width_cm,a.height_cm,a.description,a.image_path,
+          CASE WHEN ?2='en' THEN a.title_en ELSE t.title END,
+          CASE WHEN ?2='en' THEN a.description_en ELSE t.description END
+          FROM artworks a LEFT JOIN artwork_translations t ON t.artwork_id=a.id AND t.language=?2 COLLATE NOCASE
+          WHERE a.id=?1", params![id,language],
         |row| Ok(ArtPage {title:row.get(0)?,code:row.get(1)?,year:row.get(2)?,
             technique:row.get(3)?,support:row.get(4)?,width:row.get(5)?,height:row.get(6)?,
-            description:row.get(7)?,image_path:row.get(8)?})
+            description:row.get(7)?,image_path:row.get(8)?,translated_title:row.get(9)?,translated_description:row.get(10)?})
     ).optional().map_err(error)?.ok_or_else(|| "Una delle opere della brochure non è più nell’archivio".to_string())?;
     if let Some(image_id)=gallery_id {
         artwork.image_path=conn.query_row(
@@ -386,9 +389,18 @@ fn contacts(b:&Brochure)->Page {
     closing_ornament(&mut out);
     Page{drawing:out,photo:None}
 }
+fn non_empty_text(text: Option<&str>) -> Option<&str> {
+    text.filter(|value| !value.trim().is_empty())
+}
 fn artwork_pages(item:&BrochureItem, art:&ArtPage,photo:Photo,page_num:u32,header:&str)->Vec<Page> {
-    let title=if item.title_override.trim().is_empty(){&art.title}else{&item.title_override};
-    let desc=if item.description_override.trim().is_empty(){art.description.as_deref().unwrap_or("")}else{&item.description_override};
+    // Explicit brochure text always wins; otherwise use the requested translation
+    // independently for each field, retaining the original if it is unavailable.
+    let title=if item.title_override.trim().is_empty(){
+        non_empty_text(art.translated_title.as_deref()).unwrap_or(&art.title)
+    }else{&item.title_override};
+    let desc=if item.description_override.trim().is_empty(){
+        non_empty_text(art.translated_description.as_deref()).or(art.description.as_deref()).unwrap_or("")
+    }else{&item.description_override};
     let technical=format!("{}  ·  {}  ·  {}  ·  {}",
         art.code,art.year.as_deref().unwrap_or(""),
         [art.technique.as_deref().unwrap_or(""),art.support.as_deref().unwrap_or("")].iter().filter(|x|!x.is_empty()).copied().collect::<Vec<_>>().join(" / "),
@@ -516,7 +528,7 @@ pub fn export_brochure_pdf(db: State<'_,Database>, brochure_id:String, destinati
     let mut pages=vec![cover(&document)];
     if !document.introduction.trim().is_empty(){pages.push(intro(&document));}
     for item in &document.items{
-        let artwork=selected_artwork(&db,&item.artwork_id,item.gallery_image_id.as_deref())?;
+        let artwork=selected_artwork(&db,&item.artwork_id,item.gallery_image_id.as_deref(),&document.language)?;
         let path=artwork.image_path.as_deref()
             .ok_or_else(||format!("Manca la fotografia per l'opera {}",artwork.title))?;
         let photo=load_photo(&db,path)?;
@@ -604,5 +616,46 @@ mod tests{
     fn line_breaks_do_not_truncate_extremely_long_words(){
         let s="x".repeat(200);
         assert_eq!(lines(&s,40).iter().map(|x|x.len()).sum::<usize>(),200);
+    }
+    #[test]
+    fn artwork_text_uses_brochure_language_and_honours_overrides(){
+        let art=ArtPage{title:"Titolo".into(),translated_title:Some("English title".into()),code:"A-1".into(),year:None,
+            technique:None,support:None,width:None,height:None,description:Some("Descrizione".into()),
+            translated_description:Some("English description".into()),image_path:None};
+        let photo=|| Photo{jpg:vec![],width:1,height:1};
+        let mut item=BrochureItem::default();
+        let en=artwork_pages(&item,&art,photo(),1,"");
+        assert!(en[0].drawing.contains(&hex_text("English title")));
+        assert!(en[0].drawing.contains(&hex_text("English description")));
+        item.title_override="Custom title".into();
+        item.description_override="Custom description".into();
+        let override_page=artwork_pages(&item,&art,photo(),1,"");
+        assert!(override_page[0].drawing.contains(&hex_text("Custom title")));
+        assert!(override_page[0].drawing.contains(&hex_text("Custom description")));
+        let untranslated=ArtPage{translated_title:None,translated_description:Some("   ".into()),..art};
+        let fallback=artwork_pages(&BrochureItem::default(),&untranslated,photo(),1,"");
+        assert!(fallback[0].drawing.contains(&hex_text("Titolo")));
+        assert!(fallback[0].drawing.contains(&hex_text("Descrizione")));
+    }
+    #[test]
+    fn artwork_query_selects_only_the_brochure_language(){
+        let dir=tempfile::tempdir().unwrap();
+        let db=crate::db::open(dir.path().into()).unwrap();
+        {
+            let conn=db.conn.lock().unwrap();
+            conn.execute("INSERT INTO artworks(id,code,title,description,title_en,description_en,created_at,updated_at) VALUES('a','A','Titolo','Descrizione','English title','English description','t','t')",[]).unwrap();
+            conn.execute("INSERT INTO artwork_translations(artwork_id,language,title,description) VALUES('a','fr','Titre','Description francaise')",[]).unwrap();
+            conn.execute("INSERT INTO artwork_translations(artwork_id,language,title,description) VALUES('a','it','Traduzione italiana','Descrizione tradotta')",[]).unwrap();
+        }
+        let fr=selected_artwork(&db,"a",None,"fr").unwrap();
+        assert_eq!(fr.translated_title.as_deref(),Some("Titre"));
+        assert_eq!(fr.translated_description.as_deref(),Some("Description francaise"));
+        let en=selected_artwork(&db,"a",None,"en").unwrap();
+        assert_eq!(en.translated_title.as_deref(),Some("English title"));
+        let it=selected_artwork(&db,"a",None,"it").unwrap();
+        assert_eq!(it.translated_title.as_deref(),Some("Traduzione italiana"));
+        let de=selected_artwork(&db,"a",None,"de").unwrap();
+        assert_eq!(de.translated_title,None);
+        assert_eq!(de.translated_description,None);
     }
 }

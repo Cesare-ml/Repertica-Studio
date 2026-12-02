@@ -1,12 +1,15 @@
 # Note di rilascio
 
-## Prossima versione
+## 0.1.12 · 2 dicembre 2026
 
-Nella scheda di un’opera puoi indicare le **ore di lavoro**. In **Impostazioni → Prezzi e vendite → Tempo di lavoro** scegli quanto vale un’ora e se il prezzo si precalcola col coefficiente artista (come prima) o dal tempo di lavoro. Ogni opera può avere un valore orario proprio; con un prezzo fisso, Studio mostra quanto vale ogni ora. Se non ti interessa, spegni la funzione: sparisce dalle opere e dai prezzi senza cancellare i dati né cambiare i prezzi salvati. I certificati non riportano ore né valore orario.
-
-### English
-
-Each artwork can now record its **hours of work**. Under **Settings → Pricing and sales → Working time** set the value of one hour and choose whether prices are pre-calculated with the artist coefficient (as before) or from working time. An artwork can have its own hourly value; with a fixed price, Studio shows what each hour is worth. If you do not need it, switch the feature off: it disappears from artworks and prices without deleting data or changing saved prices. Certificates never include hours or hourly values.
+- Scelta dei canali per ogni nuova asta: sito personale, Repertica Auctions o entrambi, se il profilo lo consente.
+- Foto trascinate o selezionate con anteprime nei punti di inserimento dell'archivio.
+- Titolo e descrizione delle opere traducibili in più lingue, con testi localizzati nelle brochure.
+- Certificati personalizzabili con modelli grafici, formati e orientamenti di stampa.
+- Possibilità di calcolare il prezzo delle opere considerando le ore di lavoro e il valore orario.
+- Aggiornamento dello schema dell'archivio e ulteriori verifiche prima degli aggiornamenti firmati.
+- Conservazione delle funzioni già distribuite e dei dati importati nelle versioni locali precedenti.
+- Le aste di prova si creano da Desktop per gli account abilitati e si aprono dall'area artista nel browser con una sessione privata.
 
 ## 0.1.11 · 2 dicembre 2026
 

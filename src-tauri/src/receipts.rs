@@ -20,6 +20,7 @@ fn clean(v:Option<String>,max:usize)->Result<Option<String>,String>{
 pub struct SaleReceipt {
     pub id:String,pub sale_id:String,pub received_at:String,pub amount_cents:i64,
     pub method:String,pub reference:Option<String>,pub notes:Option<String>,pub created_at:String,
+    pub original_method:Option<String>,
 }
 #[derive(Debug,Deserialize)]
 pub struct SaleReceiptInput {
@@ -30,10 +31,10 @@ pub struct SaleReceiptInput {
 pub struct SaleBalance {
     pub sale_id:String,pub sale_cents:i64,pub received_cents:i64,pub outstanding_cents:i64,
 }
-const FIELDS:&str="id,sale_id,received_at,amount_cents,method,reference,notes,created_at";
+const FIELDS:&str="id,sale_id,received_at,amount_cents,method,reference,notes,created_at,(SELECT original_method FROM sale_receipt_import_details WHERE receipt_id=sale_receipts.id)";
 fn row(r:&Row<'_>)->rusqlite::Result<SaleReceipt>{
     Ok(SaleReceipt{id:r.get(0)?,sale_id:r.get(1)?,received_at:r.get(2)?,amount_cents:r.get(3)?,
-        method:r.get(4)?,reference:r.get(5)?,notes:r.get(6)?,created_at:r.get(7)?})
+        method:r.get(4)?,reference:r.get(5)?,notes:r.get(6)?,created_at:r.get(7)?,original_method:r.get(8)?})
 }
 fn list_core(c:&Connection)->Result<Vec<SaleReceipt>,String>{
     let mut q=c.prepare(&format!("SELECT {FIELDS} FROM sale_receipts ORDER BY received_at DESC,created_at DESC,id DESC")).map_err(err)?;

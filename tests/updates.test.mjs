@@ -4,11 +4,11 @@ import { readFileSync } from 'node:fs';
 import { isQuietStatus, messageKeys, progressPercent, updateMessage, UPDATE_CHECK_INTERVAL_MS } from '../src/app/updates.ts';
 
 test('every update outcome has a message and silent checks stay quiet', () => {
-  const statuses = ['available', 'current', 'not_configured', 'check_failed', 'invalid_release', 'busy', 'stale',
+  const statuses = ['available', 'current', 'not_configured', 'check_failed', 'invalid_release', 'incompatible_archive', 'unverified_archive', 'busy', 'stale',
     'backup_failed', 'download_failed', 'signature_invalid', 'install_failed', 'installing'];
   for (const status of statuses) assert.ok(updateMessage(status).length > 10, status);
-  for (const status of ['current', 'not_configured', 'check_failed', 'busy']) assert.ok(isQuietStatus(status), status);
-  for (const status of ['available', 'signature_invalid', 'backup_failed', 'install_failed']) assert.ok(!isQuietStatus(status), status);
+  for (const status of ['current', 'check_failed', 'busy']) assert.ok(isQuietStatus(status), status);
+  for (const status of ['available', 'not_configured', 'unverified_archive', 'signature_invalid', 'backup_failed', 'install_failed']) assert.ok(!isQuietStatus(status), status);
   assert.equal(UPDATE_CHECK_INTERVAL_MS, 6 * 3600 * 1000);
 });
 

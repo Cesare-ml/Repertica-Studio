@@ -9,7 +9,8 @@ import { confirmed } from './confirm-dialog';
 import type { PendingPublication } from './auction-publications';
 import { NOT_SENT, centsToEuro, euroToCents, loadDrafts, loadSavedBankDetails, loadWinnerDefaults, localInputToUtc, removeDraft,
   saveDraft, saveWinnerDefaults, utcToLocalInput, type KeyValueStore, type LocalAuctionDraft } from './auction-drafts';
-import { newAuctionDraft, PAYMENT_DAYS_DEFAULT, publicArtworkFrom, reviewRows, type AuctionDraft, type ReviewRow } from './auction-preview';
+import { auctionDestination, destinationLabel, destinationSite, validateTestChannel, newAuctionDraft, PAYMENT_DAYS_DEFAULT,
+  publicArtworkFrom, reviewRows, type AuctionDestination, type AuctionDraft, type ReviewRow } from './auction-preview';
 import { WINNER_PLACEHOLDERS, defaultWinnerEmail, type WinnerMode } from './auction-winner-email';
 import type { AppLanguage } from './i18n';
 import { translate } from './i18n';
@@ -40,6 +41,11 @@ const ERRORS: Record<string, string> = {
   invalid_terms: 'Controlla la tua email, il messaggio per il vincitore e il termine di pagamento',
   invalid_payment_days: 'Il termine di pagamento deve essere da 1 a 30 giorni',
   invalid_if_unpaid: 'Scegli che cosa succede se il vincitore non paga',
+  test_personal_site_unavailable: 'Le aste di prova possono usare solo Repertica Auctions.',
+  test_auction_not_authorized: 'Il tuo account non è abilitato alle aste di prova.',
+  test_auction_capability_unavailable: 'Impossibile verificare se il tuo account può creare aste di prova. Riprova.',
+  personal_site_unavailable: 'Per pubblicare sul sito personale, seleziona un profilo con sito abilitato.',
+  tenant_changed: 'Il profilo è cambiato: rivedi i dati prima di pubblicare.',
 };
 /** Server refusals of a publication (artist-v1 error codes). */
 const REFUSALS: Record<string, string> = {
@@ -74,7 +80,7 @@ const REFUSALS: Record<string, string> = {
     <h3 id="auctions-published">{{ tr('Aste pubblicate') }}</h3>
     <p class="auctions-muted">{{ tr('Offerte, importi e risultati vengono letti dal server dopo il collegamento. Qui non vengono mai simulati.') }}</p>
   </section>
-  <section class="auctions-card" *ngIf="online.status.available"><rp-auction-online [language]="language" (composeToWinner)="composeToWinner.emit($event)"></rp-auction-online></section>
+  <section class="auctions-card"><rp-auction-online [language]="language" (composeToWinner)="composeToWinner.emit($event)"></rp-auction-online></section>
 
   <section class="auctions-card" aria-labelledby="auctions-pending" *ngIf="online.publications.length">
     <h3 id="auctions-pending">{{ tr('Pubblicazioni da confermare') }}</h3>
@@ -146,6 +152,45 @@ const REFUSALS: Record<string, string> = {
       </div>
       <p class="auctions-muted">{{ tr('Un’offerta negli ultimi 2 minuti prolunga la chiusura di 2 minuti. Sotto il prezzo di riserva l’asta non viene aggiudicata.') }}</p>
       <fieldset class="auctions-payment">
+        <legend>{{ tr('Dove pubblicare') }}</legend>
+        <label class="auctions-choice"><input type="radio" name="auction-destination" value="personal"
+          [ngModel]="destination" (ngModelChange)="setDestination($event)" [disabled]="!online.selectedTenant?.personalSite || editing.test === true">
+          <span>{{ tr('Solo sito personale') }}</span></label>
+        <label class="auctions-choice"><input type="radio" name="auction-destination" value="auctions"
+          [ngModel]="destination" (ngModelChange)="setDestination($event)">
+          <span>{{ tr('Solo Repertica Auctions') }}</span></label>
+        <label class="auctions-choice"><input type="radio" name="auction-destination" value="both"
+          [ngModel]="destination" (ngModelChange)="setDestination($event)" [disabled]="!online.selectedTenant?.personalSite || editing.test === true">
+          <span>{{ tr('Sito personale e Repertica Auctions') }}</span></label>
+        <p class="auctions-muted" *ngIf="!online.selectedTenant?.personalSite">{{ tr('Per pubblicare sul sito personale, seleziona un profilo con sito abilitato.') }}</p>
+        <p class="auctions-muted" *ngIf="editing.test === true">{{ tr('Le aste di prova possono usare solo Repertica Auctions.') }}</p>
+      </fieldset>
+      <fieldset class="auctions-payment">
+        <legend>{{ tr('Pagamento del vincitore') }}</legend>
+        <label>{{ tr('Il vincitore deve pagare entro (giorni dalla chiusura)') }}
+          <input type="number" min="1" max="30" step="1" inputmode="numeric" [(ngModel)]="editing.paymentDays" (ngModelChange)="reviewed = false">
+          <small>{{ tr('Da 1 a 30 giorni. Lo leggono anche gli offerenti, nel regolamento dell’asta.') }}</small></label>
+        <label class="auctions-choice">
+          <input type="radio" name="auction-if-unpaid" value="second_bidder" [ngModel]="editing.ifUnpaid" (ngModelChange)="editing.ifUnpaid = $event; reviewed = false">
+          <span><strong>{{ tr('Se non paga, passa al secondo miglior offerente') }}</strong>
+            <small>{{ tr('Le offerte del vincitore vengono annullate: vince la miglior offerta valida successiva, con un nuovo termine, e riceve la tua email di vittoria.') }}</small></span></label>
+        <label class="auctions-choice">
+          <input type="radio" name="auction-if-unpaid" value="cancel_sale" [ngModel]="editing.ifUnpaid" (ngModelChange)="editing.ifUnpaid = $event; reviewed = false">
+          <span><strong>{{ tr('Se non paga, la vendita viene annullata') }}</strong>
+            <small>{{ tr('L’asta risulta annullata e l’opera non è venduta.') }}</small></span></label>
+        <p class="auctions-muted">{{ tr('Sulla piattaforma non passano pagamenti: scaduto il termine sei tu a dire se il vincitore ha pagato.') }}</p>
+      </fieldset>
+      <fieldset class="auctions-payment">
+        <legend>{{ tr('Asta di prova') }}</legend>
+        <label class="auctions-choice">
+          <input type="checkbox" name="auction-test" [ngModel]="editing.test === true" [disabled]="online.status.signedIn && online.testCapability !== true && editing.test !== true" (ngModelChange)="setTest($event)">
+          <span><strong>{{ tr('Questa è un’asta di prova') }}</strong>
+            <small>{{ tr('Non compare in home, nell’elenco delle aste né nella tua pagina. Si apre dall’area artista nel browser dopo l’accesso, con una sessione privata, ed è segnata come prova. Offerte ed email funzionano davvero. Non conta nel limite mensile e puoi eliminarla quando vuoi.') }}</small></span></label>
+      </fieldset>
+      <p class="auctions-muted" *ngIf="online.status.signedIn && online.testCapability === false">{{ tr('Il tuo account non è abilitato alle aste di prova.') }}</p>
+      <p class="auctions-muted" *ngIf="online.status.signedIn && online.testCapability === null">{{ tr('Impossibile verificare se il tuo account può creare aste di prova. Riprova.') }}
+        <button type="button" (click)="checkTestCapability()">{{ tr('Riprova') }}</button></p>
+      <fieldset class="auctions-payment">
         <legend>{{ tr('Quando l’asta si chiude con un vincitore') }}</legend>
         <label>{{ tr('La tua email') }}
           <input type="email" maxlength="254" autocomplete="email" [(ngModel)]="editing.artistEmail" (ngModelChange)="reviewed = false">
@@ -168,28 +213,6 @@ const REFUSALS: Record<string, string> = {
           <p class="auctions-muted">{{ tr('In fondo al messaggio Repertica aggiunge una riga che spiega che arriva da te.') }}</p>
           <div><button type="button" (click)="resetWinnerEmail()">{{ tr('Ripristina il modello') }}</button></div>
         </ng-container>
-      </fieldset>
-      <fieldset class="auctions-payment">
-        <legend>{{ tr('Pagamento del vincitore') }}</legend>
-        <label>{{ tr('Il vincitore deve pagare entro (giorni dalla chiusura)') }}
-          <input type="number" min="1" max="30" step="1" inputmode="numeric" [(ngModel)]="editing.paymentDays" (ngModelChange)="reviewed = false">
-          <small>{{ tr('Da 1 a 30 giorni. Lo leggono anche gli offerenti, nel regolamento dell’asta.') }}</small></label>
-        <label class="auctions-choice">
-          <input type="radio" name="auction-if-unpaid" value="second_bidder" [ngModel]="editing.ifUnpaid" (ngModelChange)="editing.ifUnpaid = $event; reviewed = false">
-          <span><strong>{{ tr('Se non paga, passa al secondo miglior offerente') }}</strong>
-            <small>{{ tr('Le offerte del vincitore vengono annullate: vince la miglior offerta valida successiva, con un nuovo termine, e riceve la tua email di vittoria.') }}</small></span></label>
-        <label class="auctions-choice">
-          <input type="radio" name="auction-if-unpaid" value="cancel_sale" [ngModel]="editing.ifUnpaid" (ngModelChange)="editing.ifUnpaid = $event; reviewed = false">
-          <span><strong>{{ tr('Se non paga, la vendita viene annullata') }}</strong>
-            <small>{{ tr('L’asta risulta annullata e l’opera non è venduta.') }}</small></span></label>
-        <p class="auctions-muted">{{ tr('Sulla piattaforma non passano pagamenti: scaduto il termine sei tu a dire se il vincitore ha pagato.') }}</p>
-      </fieldset>
-      <fieldset class="auctions-payment">
-        <legend>{{ tr('Asta di prova') }}</legend>
-        <label class="auctions-choice">
-          <input type="checkbox" name="auction-test" [ngModel]="editing.test === true" (ngModelChange)="editing.test = $event; reviewed = false">
-          <span><strong>{{ tr('Questa è un’asta di prova') }}</strong>
-            <small>{{ tr('Non compare in home, nell’elenco delle aste né nella tua pagina: si apre solo con il suo link, segnata come prova. Offerte ed email funzionano davvero. Non conta nel limite mensile e puoi eliminarla quando vuoi.') }}</small></span></label>
       </fieldset>
     </div>
     <div class="auctions-row">
@@ -290,6 +313,10 @@ export class AuctionsComponent implements OnInit, OnChanges {
   reserveText = '';
   rows: ReviewRow[] = [];
   reviewed = false;
+  private reviewedTenant: string | null = null;
+  private reviewedSite: string | null = null;
+  private reviewedDraft = '';
+  private reviewedDestination: AuctionDestination | null = null;
   error = '';
 
   tr(label: string): string { return translate(label, this.language); }
@@ -297,6 +324,29 @@ export class AuctionsComponent implements OnInit, OnChanges {
     try { return typeof localStorage === 'undefined' ? null : localStorage; } catch { return null; }
   }
   get available(): Artwork[] { return this.artworks.filter(a => a.status === 'available'); }
+  get destination(): AuctionDestination {
+    return auctionDestination(this.editing ?? {}, !!this.online.selectedTenant?.personalSite);
+  }
+  setDestination(destination: AuctionDestination): void {
+    if (!this.editing) return;
+    this.editing.destination = destination;
+    this.reviewed = false;
+  }
+  setTest(test: boolean): void {
+    if (!this.editing) return;
+    this.editing.test = test;
+    // Test auctions cannot use the personal-site channel; make the change visible
+    // before review rather than silently publishing to a different destination.
+    if (test) this.editing.destination = 'auctions';
+    this.reviewed = false;
+  }
+  async checkTestCapability(): Promise<void> {
+    try { await this.online.refreshTestCapability(); this.error = ''; }
+    catch (error) {
+      const code = error instanceof Error ? error.message : '';
+      this.error = this.tr(ERRORS[code] ?? ERRORS['test_auction_capability_unavailable']);
+    }
+  }
 
   ngOnInit(): void { this.refresh(); this.openPreselected(); void this.online.refreshStatus(); }
   ngOnChanges(changes: SimpleChanges): void { if (changes['preselectedArtworkId']) this.openPreselected(); }
@@ -332,7 +382,7 @@ export class AuctionsComponent implements OnInit, OnChanges {
     this.incrementText = centsToEuro(draft.minimumIncrementAmount);
     this.reserveText = centsToEuro(draft.reserveAmount ?? null);
     if (!this.editing.winnerMode) this.editing.winnerMode = 'contact_privately';
-    if (this.editing.paymentDays === undefined || this.editing.paymentDays === null) this.editing.paymentDays = PAYMENT_DAYS_DEFAULT;
+    if (this.editing.paymentDays === undefined) this.editing.paymentDays = PAYMENT_DAYS_DEFAULT;
     if (!this.editing.ifUnpaid) this.editing.ifUnpaid = 'second_bidder';
     this.reviewed = false; this.error = ''; this.rows = [];
   }
@@ -371,7 +421,9 @@ export class AuctionsComponent implements OnInit, OnChanges {
       startingAmount: euroToCents(this.startingText), minimumIncrementAmount: euroToCents(this.incrementText),
       reserveAmount: this.reserveText.trim() ? euroToCents(this.reserveText) ?? -1 : null,
       artistEmail: e.artistEmail ?? '', winnerMode: e.winnerMode ?? 'contact_privately', winnerSubject: e.winnerSubject ?? '',
-      winnerBody: e.winnerBody ?? '', paymentDays: e.paymentDays ?? null, ifUnpaid: e.ifUnpaid ?? 'second_bidder',
+      winnerBody: e.winnerBody ?? '', alsoRepertica: e.alsoRepertica === true,
+      ...(e.destination !== undefined ? { destination: e.destination } : {}),
+      paymentDays: e.paymentDays ?? null, ifUnpaid: e.ifUnpaid ?? 'second_bidder',
       ...(e.test === true ? { test: true } : {}) };
   }
 
@@ -392,7 +444,17 @@ export class AuctionsComponent implements OnInit, OnChanges {
     if (!draft) return;
     const artwork = this.artworks.find(a => a.id === draft.artworkId);
     if (!artwork?.image_path) { this.reviewed = false; this.error = this.tr(ERRORS['artwork_image_missing']); return; }
-    try { this.rows = reviewRows(draft, Date.now(), publicArtworkFrom(artwork)); this.reviewed = true; this.error = ''; }
+    try {
+      this.rows = reviewRows(draft, Date.now(), publicArtworkFrom(artwork));
+      this.reviewedTenant = this.online.tenantId;
+      this.reviewedSite = this.online.selectedTenant?.personalSite?.slug ?? null;
+      this.reviewedDestination = auctionDestination(draft, !!this.reviewedSite);
+      const channel = destinationSite(this.reviewedDestination, this.reviewedSite); // Fail closed when the selected site is no longer available.
+      validateTestChannel(draft, channel);
+      this.reviewedDraft = JSON.stringify(draft);
+      this.rows.push({ field:'channels', value: destinationLabel(this.reviewedDestination) });
+      this.reviewed = true; this.error = '';
+    }
     catch (e) {
       this.reviewed = false;
       const code = e instanceof Error ? e.message : '';
@@ -423,11 +485,23 @@ export class AuctionsComponent implements OnInit, OnChanges {
   async publish(): Promise<void> {
     const draft = this.collect();
     if (!draft || !this.reviewed || !this.online.canPublish) return;
-    if (!(await confirmed(this.tr('Pubblicare l’asta su Repertica Auctions? Verranno inviati solo i dati mostrati nella revisione.')))) return;
+    const unchanged = () => this.reviewed && this.online.canPublish && this.reviewedTenant === this.online.tenantId
+      && this.reviewedSite === (this.online.selectedTenant?.personalSite?.slug ?? null)
+      && this.reviewedDraft === JSON.stringify(this.collect())
+      && this.reviewedDestination === auctionDestination(draft, !!this.reviewedSite);
+    if (!unchanged()) {
+      this.reviewed = false; this.error = this.tr('Il profilo è cambiato: rivedi i dati prima di pubblicare.'); return;
+    }
+    const question = this.reviewedSite ? 'Pubblicare l’asta nei canali mostrati nella revisione?' : 'Pubblicare l’asta su Repertica Auctions? Verranno inviati solo i dati mostrati nella revisione.';
+    if (!(await confirmed(this.tr(question)))) return;
+    if (!unchanged()) {
+      this.reviewed = false; this.error = this.tr('Il profilo è cambiato: rivedi i dati prima di pubblicare.'); return;
+    }
     this.publishing = true; this.publishMessage = this.tr('Invio in corso…');
     try {
       const { operation, needsSignIn } = await this.online.publish(draft, draft.title.trim(),
-        this.artworks.find(a => a.id === draft.artworkId) ?? null);
+        this.artworks.find(a => a.id === draft.artworkId) ?? null,
+        { destination: this.reviewedDestination!, siteSlug: this.reviewedSite });
       if (operation.state === 'confirmed') await this.published(draft.artworkId);
       this.publishMessage = needsSignIn ? this.tr('Sessione scaduta: accedi di nuovo.') : this.outcomeMessage(operation.state, operation.reason);
     } catch (e) {
@@ -466,18 +540,17 @@ export class AuctionsComponent implements OnInit, OnChanges {
       minimumIncrementAmount: 'Rilancio minimo (centesimi)', currency: 'Valuta', reserveAmount: 'Prezzo di riserva (centesimi)',
       artistEmail: 'La tua email', winnerMode: 'Contatto con il vincitore', winnerSubject: 'Oggetto dell’email di vittoria',
       winnerBody: 'Messaggio per il vincitore', paymentDays: 'Termine di pagamento (giorni)', ifUnpaid: 'Se il vincitore non paga', test: 'Asta di prova', mainImage: 'Fotografia principale', year: 'Anno', technique: 'Tecnica',
-      support: 'Supporto', dimensions: 'Misure' };
+      support: 'Supporto', dimensions: 'Misure', channels: 'Canali di pubblicazione' };
     return this.tr(labels[field] ?? field);
   }
 
   rowValue(row: ReviewRow): string {
+    if (row.field === 'channels') return this.tr(row.value);
+    if (row.field === 'test') return this.tr('Sì');
+    if (row.field === 'ifUnpaid') return this.tr(row.value === 'cancel_sale' ? 'La vendita viene annullata' : 'Passa al secondo miglior offerente');
     if (row.field === 'mainImage') return this.tr('Dall’archivio, ridotta a 2400 px e senza metadati (EXIF, GPS)');
     if (row.field === 'winnerMode') {
       return this.tr(row.value === 'custom_email' ? 'Il vincitore riceve una mia email di vittoria' : 'Ricevo i dati del vincitore e lo contatto io');
-    }
-    if (row.field === 'test') return this.tr('Sì');
-    if (row.field === 'ifUnpaid') {
-      return this.tr(row.value === 'cancel_sale' ? 'La vendita viene annullata' : 'Passa al secondo miglior offerente');
     }
     return row.value;
   }

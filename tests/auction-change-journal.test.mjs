@@ -1,0 +1,16 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readAuctionChange, saveAuctionChange, clearAuctionChange } from '../src/app/auction-change-journal.ts';
+
+test('a pending change survives restart with exactly the same action, body and key', () => {
+  const data=new Map(), store={getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value)};
+  const request={tenantId:'artist-a',auctionId:'auc-1',kind:'edit',key:'operation-key-00001',
+    body:JSON.stringify({expectedVersion:3,description:'Testo pubblico'})};
+  saveAuctionChange(store,request);
+  assert.deepEqual(readAuctionChange(store),request);
+  assert.throws(()=>saveAuctionChange(store,request),/change_pending/);
+  clearAuctionChange(store);
+  assert.equal(readAuctionChange(store),null);
+  data.set('repertica-auction-change-v1',JSON.stringify({...request,auctionId:'../unsafe'}));
+  assert.equal(readAuctionChange(store),null);
+});

@@ -1,13 +1,17 @@
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, Input, OnInit, Output } from '@angular/core';
+import { Component, EventEmitter, Input, OnDestroy, OnInit, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { invoke } from '@tauri-apps/api/core';
+import { AuctionHistoryComponent, type HistoricAuction } from './auction-history.component';
 import { CANCEL_REASONS, leadingConsistency, type AuctionBid, type AuctionParticipant, type AuctionState, type AuctionSummary,
   type AuctionTermsView, type CancelReason, type EmailPolicy, type PaymentView, type ArtistProfile } from './auction-contract';
 import { winnerMailDraft, type WinnerMailDraft } from './auction-winner-mail';
 import { AuctionOnlineService } from './auction-online.service';
+import type { BidSnapshot } from './auction-bid-snapshot';
 import { confirmed } from './confirm-dialog';
 import type { Operation } from './auction-operations';
 import { newIdempotencyKey } from './auction-publications';
+import { centsToEuro, euroToCents, localInputToUtc, utcToLocalInput } from './auction-drafts';
 import type { AppLanguage } from './i18n';
 import { translate } from './i18n';
 
@@ -28,6 +32,7 @@ const ERROR_LABELS: Record<string, string> = {
   sign_in_timeout: 'Tempo scaduto: l’accesso nel browser non è stato completato.',
   oauth_denied: 'Accesso negato nel browser.',
   oauth_exchange_failed: 'Accesso non completato: il servizio Repertica non ha confermato la sessione.',
+  oauth_secure_storage_unavailable: 'Impossibile conservare la sessione nel portachiavi del sistema.',
   sign_in_required: 'Sessione scaduta: accedi di nuovo.',
   network_unavailable: 'Server non raggiungibile. Controlla la connessione e riprova.',
   service_unavailable: 'Servizio aste temporaneamente non disponibile.',
@@ -41,6 +46,16 @@ const ERROR_LABELS: Record<string, string> = {
   invalid_email: 'Indirizzo email non valido.',
   not_found: 'Il blocco non esiste più: aggiorna l’elenco.',
   invalid_request: 'Richiesta non valida.',
+  stale_auction: 'L’asta è cambiata nel frattempo: aggiorna i dati e riprova.',
+  bids_restrict_edit: 'Sono già presenti offerte: puoi modificare solo descrizione e scadenza.',
+  invalid_schedule: 'Controlla apertura e chiusura: la chiusura deve essere futura e la durata non superiore a 7 giorni.',
+  invalid_auction: 'Controlla gli importi indicati.',
+  invalid_public_details: 'Controlla titolo e descrizione.',
+  beta_capacity_reached: 'Il nuovo intervallo supera la capacità disponibile del servizio.',
+  change_pending: 'Prima verifica la richiesta precedente in sospeso.',
+  change_unconfirmed: 'Il server non ha ancora confermato lo stato aggiornato: riprova la richiesta in sospeso.',
+  tenant_changed: 'Seleziona il profilo usato per la richiesta in sospeso.',
+  storage_unavailable: 'Impossibile salvare la richiesta per un eventuale tentativo successivo.',
   payment_not_due: 'Il termine di pagamento non è ancora scaduto.',
   payment_already_recorded: 'Il pagamento è già stato registrato.',
   no_winner: 'L’asta non ha un vincitore.',
@@ -48,19 +63,32 @@ const ERROR_LABELS: Record<string, string> = {
   not_a_test_auction: 'Si possono eliminare solo le aste di prova.',
   invalid_profile: 'Controlla i campi della pagina: lunghezze, biografie da 10 caratteri e link https.',
   invalid_payment: 'Richiesta non valida.',
+  award_changed: 'Il vincitore è cambiato: aggiorna i dati dell’asta e riprova.',
 };
 /** Public address of the auction pages (the service the Desktop is connected to). */
 const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
+interface EditingAuction {
+  original: AuctionSummary; title:string; description:string; startsLocal:string; endsLocal:string;
+  originalStartsLocal:string; originalEndsLocal:string; starting:string; increment:string; reserve:string;
+  hasBids:boolean; hasStarted:boolean;
+  isClosed:boolean;
+}
+interface StudioAuction {
+  id:string;artwork_id:string|null;artwork_title:string|null;artwork_code:string|null;title:string;
+  source_status:string;observed_status:string|null;observed_at:string|null;remote_id:string|null;observed_current_cents:number|null;
+  starts_at:string|null;ends_at:string|null;starting_cents:number;increment_cents:number;reserve_cents:number|null;
+  shipping_cents:number;internal_notes:string|null;bid_count:number;participant_count:number;
+}
 
 /** Signed-in management of the artist's auctions (MVP 2). Shown only when the native connection is available. */
 @Component({
   selector: 'rp-auction-online',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, AuctionHistoryComponent],
   template: `
 <section class="online" aria-labelledby="online-title">
   <div class="online-row">
-    <h3 id="online-title">{{ tr('Aste online') }}
+    <h3 id="online-title">{{ tr('Registro aste') }}
       <span class="online-badge" *ngIf="online.status.development">{{ tr('Servizi locali di prova') }}</span></h3>
     <div class="online-actions" *ngIf="online.status.signedIn">
       <label *ngIf="online.tenants.length > 1">{{ tr('Profilo artista') }}
@@ -78,14 +106,64 @@ const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
 
   <div *ngIf="!online.status.signedIn" class="online-signin">
     <p>{{ tr('Per gestire le aste online accedi con il tuo account Repertica nel browser di sistema. L’archivio resta sul computer: viene inviato solo ciò che confermi.') }}</p>
-    <button type="button" class="primary" (click)="signIn()" [disabled]="online.status.signingIn">{{ tr('Accedi con Repertica') }}</button>
+    <button type="button" class="primary" (click)="signIn()" [disabled]="!online.status.available || online.status.signingIn">{{ tr('Accedi con Repertica') }}</button>
     <ng-container *ngIf="online.status.signingIn">
       <p class="online-muted">{{ tr('Completa l’accesso nella finestra del browser, poi torna qui.') }}</p>
       <button type="button" class="link" (click)="signOut()">{{ tr('Annulla l’accesso') }}</button>
     </ng-container>
   </div>
 
+  <div class="online-note" *ngIf="!online.status.signedIn && online.cache as cached">
+    <strong>{{ tr('Ultima copia delle aste online') }}</strong>
+    <p>{{ tr('Dati non aggiornati: accedi per verificare lo stato attuale.') }} {{ tr('Ultimo aggiornamento') }}: {{ when(cached.checkedAt, 'short') }}</p>
+    <div *ngIf="savedBids as saved"><p>{{ tr('Ultima verifica delle offerte') }}: {{ when(saved.checkedAt,'short') }}</p>
+      <p *ngIf="!saved.bids.length">{{ tr('Nessuna offerta salvata per questa asta.') }}</p>
+      <table class="online-table" *ngIf="saved.bids.length"><thead><tr><th>{{ tr('Partecipante') }}</th><th>{{ tr('Importo') }}</th><th>{{ tr('Data') }}</th><th>{{ tr('Stato') }}</th></tr></thead>
+        <tbody><tr *ngFor="let bid of saved.bids"><td>{{ bid.bidderLabel }}<span *ngIf="bid.bidderName"> · {{ bid.bidderName }}</span><span *ngIf="bid.bidderEmail"> · {{ bid.bidderEmail }}</span></td>
+          <td>{{ euro(bid.amount) }}</td><td>{{ when(bid.placedAt,'short') }}</td><td>{{ tr(bid.state === 'cancelled' ? 'Annullata' : (bid.isLeading ? 'Guida' : 'Valida')) }}
+            <small *ngIf="bid.state === 'cancelled'">{{ when(bid.cancelledAt,'short') }} · {{ tr(reasonLabel(bid.cancelReason)) }}<span *ngIf="bid.cancelNote"> · {{ bid.cancelNote }}</span></small></td></tr></tbody></table>
+    </div><p *ngIf="savedBidsError">{{ savedBidsError }}</p>
+  </div>
+
+  <table class="online-table" *ngIf="displayedAuctions.length || localAuctions.length">
+    <caption class="sr-only">{{ tr('Aste del profilo selezionato') }}</caption>
+    <thead><tr><th>{{ tr('Opera') }}</th><th>{{ tr('Stato') }}</th><th>{{ tr('Offerta guida') }}</th><th>{{ tr('Offerte') }}</th><th>{{ tr('Chiusura') }}</th><th><span class="sr-only">{{ tr('Azione') }}</span></th></tr></thead>
+    <tbody>
+      <tr *ngFor="let a of displayedAuctions" [class.selected]="a.auctionId === selected?.auctionId">
+        <td><strong>{{ a.title }}</strong></td><td>{{ tr(stateLabel(a.state)) }}</td>
+        <td>{{ a.currentAmount === null ? tr('Nessuna offerta') : euro(a.currentAmount) }}</td><td>{{ a.bidCount }}</td><td>{{ when(a.endsAt,'short') }}</td>
+        <td><button *ngIf="online.status.signedIn" type="button" (click)="open(a)" [attr.aria-label]="tr('Gestisci') + ': ' + a.title">{{ tr('Gestisci') }}</button>
+          <button *ngIf="!online.status.signedIn" type="button" (click)="openSavedBids(a)">{{ tr('Offerte salvate') }}</button>
+          <ng-container *ngIf="historicFor(a.auctionId) as h"><button type="button" (click)="openHistoric(h)">{{ tr('Dettagli asta') }}</button> <button type="button" (click)="editHistoric(h)">{{ tr('Modifica dati locali') }}</button></ng-container></td>
+      </tr>
+      <tr *ngFor="let h of localAuctions"><td><strong>{{ h.title }}</strong></td>
+        <td>{{ historicStatus(h) }}</td><td>{{ h.observed_current_cents === null ? '—' : euro(h.observed_current_cents) }}</td><td>{{ h.bid_count }}</td><td>{{ h.ends_at ? when(h.ends_at,'short') : '—' }}</td>
+        <td><button type="button" (click)="openHistoric(h)">{{ tr('Dettagli asta') }}</button> <button type="button" (click)="editHistoric(h)">{{ tr('Modifica') }}</button></td></tr>
+    </tbody>
+  </table>
+  <div class="online-edit" *ngIf="historicEditing as e">
+    <h4>{{ tr('Modifica dati locali dell’asta') }}</h4>
+    <p class="online-muted">{{ tr('Le modifiche riguardano solo questo archivio e non cambiano l’asta pubblicata.') }}</p>
+    <label>{{ tr('Titolo pubblico') }}<input [(ngModel)]="e.title" maxlength="160"></label>
+    <label>{{ tr('Stato nel Gestionale') }}<input [(ngModel)]="e.status" maxlength="80"></label>
+    <label>{{ tr('Apertura') }}<input type="datetime-local" [(ngModel)]="e.startsLocal"></label>
+    <label>{{ tr('Chiusura') }}<input type="datetime-local" [(ngModel)]="e.endsLocal"></label>
+    <label>{{ tr('Base asta') }} (€)<input type="text" inputmode="decimal" [(ngModel)]="e.starting"></label>
+    <label>{{ tr('Rilancio minimo') }} (€)<input type="text" inputmode="decimal" [(ngModel)]="e.increment"></label>
+    <label>{{ tr('Prezzo di riserva') }} (€)<input type="text" inputmode="decimal" [(ngModel)]="e.reserve"></label>
+    <label>{{ tr('Costi di spedizione') }} (€)<input type="text" inputmode="decimal" [(ngModel)]="e.shipping"></label>
+    <label>{{ tr('Stato pagamento') }}<input [(ngModel)]="e.payment" maxlength="120"></label>
+    <label>{{ tr('Contatto vincitore') }}<input [(ngModel)]="e.contact" maxlength="120"></label>
+    <label>{{ tr('Note interne') }}<textarea [(ngModel)]="e.notes" rows="3"></textarea></label>
+    <div class="online-actions"><button type="button" (click)="historicEditing=null">{{ tr('Annulla') }}</button><button type="button" (click)="saveHistoric()">{{ tr('Salva modifiche') }}</button></div>
+  </div>
+  <rp-auction-history [language]="language" [record]="historicDetail" (saveCorrection)="saveHistoricEntry($event)"></rp-auction-history>
+
   <ng-container *ngIf="online.status.signedIn">
+    <div class="online-note" *ngIf="online.pendingChange">
+      <p>{{ tr('Una modifica o chiusura è in attesa di conferma. Riprova: verrà inviata la stessa richiesta.') }}</p>
+      <button type="button" (click)="retryPendingChange()" [disabled]="busy || online.pendingChange.tenantId !== online.tenantId">{{ tr('Verifica e riprova') }}</button>
+    </div>
     <p class="online-muted" *ngIf="online.tenants.length === 0">{{ tr('Il tuo account non gestisce ancora profili artista abilitati alle aste.') }}</p>
     <details class="od-page" *ngIf="online.tenants.length" (toggle)="onPageToggle($event)">
       <summary>{{ tr('La mia pagina artista') }}</summary>
@@ -110,17 +188,7 @@ const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
         <div class="online-actions"><button type="submit" class="primary" [disabled]="busy">{{ tr('Salva la pagina') }}</button></div>
       </form>
     </details>
-    <table class="online-table" *ngIf="auctions.length">
-      <caption class="sr-only">{{ tr('Aste del profilo selezionato') }}</caption>
-      <thead><tr><th>{{ tr('Opera') }}</th><th>{{ tr('Stato') }}</th><th>{{ tr('Offerta guida') }}</th><th>{{ tr('Offerte') }}</th><th>{{ tr('Chiusura') }}</th><th><span class="sr-only">{{ tr('Azione') }}</span></th></tr></thead>
-      <tbody><tr *ngFor="let a of auctions" [class.selected]="a.auctionId === selected?.auctionId">
-        <td><strong>{{ a.title }}</strong> <small class="od-test" *ngIf="a.test">{{ tr('Asta di prova') }}</small></td><td>{{ tr(stateLabel(a.state)) }}</td>
-        <td>{{ a.currentAmount === null ? tr('Nessuna offerta') : euro(a.currentAmount) }}</td><td>{{ a.bidCount }}</td>
-        <td>{{ when(a.endsAt, 'short') }}</td>
-        <td><button type="button" (click)="open(a)" [attr.aria-label]="tr('Gestisci') + ': ' + a.title">{{ tr('Gestisci') }}</button></td>
-      </tr></tbody>
-    </table>
-    <p class="online-muted" *ngIf="loaded && !auctions.length && online.tenants.length">{{ tr('Nessuna asta pubblicata per questo profilo.') }}</p>
+    <p class="online-muted" *ngIf="loaded && !auctions.length && !localAuctions.length && online.tenants.length">{{ tr('Nessuna asta pubblicata per questo profilo.') }}</p>
 
     <div class="online-detail" *ngIf="selected as a">
       <div class="od-hero">
@@ -133,9 +201,27 @@ const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
       </div>
       <div class="online-actions">
         <button type="button" (click)="refreshDetail()" [disabled]="busy">{{ tr('Aggiorna dal server') }}</button>
+        <button type="button" *ngIf="canEdit(a)" (click)="beginEdit(a)" [disabled]="busy || !!online.pendingChange">{{ tr('Modifica asta') }}</button>
+        <button type="button" class="danger" *ngIf="canClose(a)" (click)="closeEarly(a)" [disabled]="busy || !!online.pendingChange">{{ tr('Chiudi anticipatamente') }}</button>
         <button type="button" class="primary" *ngIf="winnerMail" (click)="writeToWinner()">{{ tr('Scrivi al vincitore') }}</button>
         <button type="button" class="danger" *ngIf="a.test" (click)="removeTest()" [disabled]="busy">{{ tr('Elimina l’asta di prova') }}</button>
       </div>
+      <p class="online-note" *ngIf="a.closedWithoutAward">{{ tr('Asta chiusa anticipatamente senza aggiudicazione.') }} <span *ngIf="a.closedAt">{{ when(a.closedAt, 'medium') }}</span></p>
+      <form class="online-edit" *ngIf="editing as e" (ngSubmit)="saveEdit()">
+        <h4>{{ tr('Modifica asta pubblicata') }}</h4>
+        <p class="online-muted">{{ tr('L’indirizzo pubblico rimane invariato. Le modifiche saranno visibili sui canali scelti.') }}</p>
+        <p class="online-note" *ngIf="e.hasBids && !e.isClosed">{{ tr('Sono già presenti offerte: puoi modificare solo descrizione e scadenza.') }}</p>
+        <p class="online-note" *ngIf="e.isClosed">{{ tr('L’asta è conclusa: puoi correggere la descrizione senza modificare il risultato.') }}</p>
+        <label>{{ tr('Titolo pubblico') }}<input name="title" maxlength="160" [(ngModel)]="e.title" [readonly]="e.hasBids || e.isClosed"></label>
+        <label>{{ tr('Descrizione pubblica') }}<textarea name="description" maxlength="1500" rows="4" [(ngModel)]="e.description"></textarea></label>
+        <label>{{ tr('Apertura') }}<input name="starts" type="datetime-local" [(ngModel)]="e.startsLocal" [readonly]="e.hasBids || e.hasStarted || e.isClosed"></label>
+        <label>{{ tr('Chiusura') }}<input name="ends" type="datetime-local" [(ngModel)]="e.endsLocal" [readonly]="e.isClosed"></label>
+        <label>{{ tr('Prezzo di partenza (€)') }}<input name="starting" inputmode="decimal" [(ngModel)]="e.starting" [readonly]="e.hasBids || e.isClosed"></label>
+        <label>{{ tr('Rilancio minimo (€)') }}<input name="increment" inputmode="decimal" [(ngModel)]="e.increment" [readonly]="e.hasBids || e.isClosed"></label>
+        <label>{{ tr('Prezzo di riserva (€, facoltativo)') }}<input name="reserve" inputmode="decimal" [(ngModel)]="e.reserve" [readonly]="e.hasBids || e.isClosed"></label>
+        <div class="online-actions"><button type="button" (click)="editing = null" [disabled]="busy">{{ tr('Annulla') }}</button>
+          <button type="submit" class="primary" [disabled]="busy || !!online.pendingChange">{{ tr('Salva modifiche') }}</button></div>
+      </form>
       <dl>
         <div><dt>{{ tr('Stato') }}</dt><dd>{{ tr(stateLabel(a.state)) }}</dd></div>
         <div><dt>{{ tr('Offerta guida') }}</dt><dd>{{ a.currentAmount === null ? tr('Nessuna offerta') : euro(a.currentAmount) }}</dd></div>
@@ -150,7 +236,10 @@ const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
         <div><dt>{{ tr('Ultima offerta') }}</dt><dd>{{ latestBid ? euro(latestBid.amount) : tr('Nessuna offerta') }}</dd></div>
         <div><dt>{{ tr('Ultimo aggiornamento') }}</dt><dd>{{ loadedAt ? when(loadedAt, 'short') : tr('Mai') }}</dd></div>
       </dl>
-      <p class="online-note" *ngIf="a.test">{{ tr('Asta di prova: non compare nel sito né negli elenchi, la apri solo con questo link:') }} <a [href]="publicAddress(a, 'it')" target="_blank" rel="noopener">{{ publicAddress(a, 'it') }}</a> <button type="button" class="link" (click)="copyText(publicAddress(a, 'it'))">{{ tr('Copia indirizzo') }}</button></p>
+      <div class="online-note" *ngIf="a.test">
+        <p>{{ tr('Nel browser accedi con lo stesso account, apri questa asta e scegli Apri la tua asta di prova. Il collegamento diretto richiede una sessione privata.') }}</p>
+        <button type="button" (click)="openManagement()" [disabled]="busy">{{ tr('Apri la gestione delle aste nel browser') }}</button>
+      </div>
       <p class="online-note" *ngIf="a.state === 'awarded'">{{ tr('Aggiudicazione non significa pagamento: nessuna vendita viene registrata automaticamente nell’archivio.') }}</p>
       <p class="online-alert" *ngIf="consistency === 'mismatch'">{{ tr('Offerta guida e cronologia del server non coincidono: aggiorna dal server. Nulla viene corretto qui.') }}</p>
 
@@ -167,8 +256,8 @@ const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
         <p class="online-muted" *ngIf="a.payment.status === 'awaiting'">{{ tr('Sulla piattaforma non passano pagamenti: quando il vincitore paga, registralo qui. Se il termine scade senza pagamento potrai applicare la scelta fatta alla pubblicazione.') }}</p>
         <p class="online-note" *ngIf="a.payment.status === 'overdue'">{{ tr('Il termine è scaduto. Se il vincitore non ha pagato puoi applicare la scelta fatta alla pubblicazione.') }}</p>
         <div class="online-actions" *ngIf="a.payment.status !== 'paid'">
-          <button type="button" class="primary" (click)="recordPayment('paid')" [disabled]="busy">{{ tr('Il vincitore ha pagato') }}</button>
-          <button type="button" class="danger" *ngIf="a.payment.status === 'overdue'" (click)="recordPayment('unpaid')" [disabled]="busy">{{ tr(a.payment.ifUnpaid === 'cancel_sale' ? 'Non ha pagato: annulla la vendita' : 'Non ha pagato: passa al secondo miglior offerente') }}</button>
+          <button type="button" class="primary" (click)="recordPayment('paid')" [disabled]="busy || paymentRefreshRequired">{{ tr('Il vincitore ha pagato') }}</button>
+          <button type="button" class="danger" *ngIf="a.payment.status === 'overdue'" (click)="recordPayment('unpaid')" [disabled]="busy || paymentRefreshRequired">{{ tr(a.payment.ifUnpaid === 'cancel_sale' ? 'Non ha pagato: annulla la vendita' : 'Non ha pagato: passa al secondo miglior offerente') }}</button>
         </div>
       </section>
 
@@ -329,6 +418,8 @@ const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
 .online-detail dt{font-size:11px;color:#657b6e;text-transform:uppercase}.online-detail dd{margin:0;font-size:14px}
 .online-detail dd small{display:block;color:#657b6e;font-size:11px}
 .online-cancel{display:grid;gap:8px;border:1px solid #e8cfcf;border-radius:8px;padding:12px;background:#fffafa}
+.online-edit{display:grid;gap:10px;border:1px solid #dfe5e1;border-radius:8px;padding:12px}
+.online-edit label{display:grid;gap:4px;font-size:13px}.online-edit input,.online-edit textarea{font:inherit;padding:8px;border:1px solid #d9ddd5;border-radius:8px}
 .online-cancel p{margin:0;font-size:13px}
 .online-check{display:flex !important;gap:8px;align-items:center}
 .online-table td small{display:block}.online-cancel label{display:grid;gap:4px;font-size:13px}
@@ -367,16 +458,62 @@ const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
 .sr-only{position:absolute;clip:rect(0,0,0,0);width:1px;height:1px;overflow:hidden;white-space:nowrap}
 `],
 })
-export class AuctionOnlineComponent implements OnInit {
+export class AuctionOnlineComponent implements OnInit, OnDestroy {
   @Input() language: AppLanguage = 'en';
   /** The artist asks to write to the winner: the mail window opens with this draft (nothing is sent). */
   @Output() readonly composeToWinner = new EventEmitter<WinnerMailDraft>();
   readonly timeZone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return 'UTC'; } })();
-  auctions: AuctionSummary[] = [];
+  private detailTimer: ReturnType<typeof setInterval> | null = null;
+  private currentAuctions: AuctionSummary[] = [];
+  studioAuctions:StudioAuction[]=[];
+  historicDetail:HistoricAuction|null=null;
+  historicEditing:{id:string;title:string;notes:string;status:string;startsLocal:string;endsLocal:string;originalStartsLocal:string;originalEndsLocal:string;originalStarts:string|null;originalEnds:string|null;starting:string;increment:string;reserve:string;shipping:string;payment:string;contact:string}|null=null;
+  savedBids:BidSnapshot|null=null;
+  savedBidsError='';
+  get auctions(): AuctionSummary[] {
+    return this.online.status.signedIn && this.online.cache?.tenantId === this.online.tenantId
+      ? this.online.cache.auctions : this.currentAuctions;
+  }
+  set auctions(value: AuctionSummary[]) { this.currentAuctions = value; }
+  get displayedAuctions():AuctionSummary[] { return this.online.status.signedIn?this.auctions:(this.online.cache?.auctions ?? []); }
+  get localAuctions():StudioAuction[] { return this.studioAuctions.filter(h=>!this.displayedAuctions.some(a=>h.remote_id && a.auctionId===h.remote_id)); }
+  historicFor(remoteId:string):StudioAuction|null {return this.studioAuctions.find(h=>h.remote_id===remoteId) ?? null;}
+  async editHistoric(a:StudioAuction):Promise<void> {
+    try {
+      const data=await invoke<Record<string,unknown>>('studio_auction_evidence',{auctionId:a.id});
+      const detail=(data['auction'] ?? {}) as Record<string,unknown>;
+      const starts=a.starts_at?utcToLocalInput(a.starts_at):'',ends=a.ends_at?utcToLocalInput(a.ends_at):'';
+      this.historicEditing={id:a.id,title:a.title,notes:a.internal_notes ?? '',status:a.source_status,startsLocal:starts,endsLocal:ends,originalStartsLocal:starts,originalEndsLocal:ends,originalStarts:a.starts_at,originalEnds:a.ends_at,starting:centsToEuro(a.starting_cents),increment:centsToEuro(a.increment_cents),reserve:a.reserve_cents===null?'':centsToEuro(a.reserve_cents),shipping:centsToEuro(a.shipping_cents),payment:String(detail['stato_pagamento'] ?? ''),contact:String(detail['stato_contatto_vincitore'] ?? '')};
+    } catch {this.error=this.tr('Impossibile leggere lo storico aste importato.');}
+  }
+  async saveHistoric():Promise<void> {
+    const d=this.historicEditing;if(!d)return;
+    const starting=euroToCents(d.starting),increment=euroToCents(d.increment),shipping=euroToCents(d.shipping),reserve=d.reserve.trim()?euroToCents(d.reserve):null;
+    if(starting===null||increment===null||shipping===null||(d.reserve.trim()&&reserve===null)){this.error=this.tr('Controlla gli importi inseriti.');return;}
+    const starts=d.startsLocal===d.originalStartsLocal?d.originalStarts:(d.startsLocal?localInputToUtc(d.startsLocal):null);
+    const ends=d.endsLocal===d.originalEndsLocal?d.originalEnds:(d.endsLocal?localInputToUtc(d.endsLocal):null);
+    if((d.startsLocal&&!starts)||(d.endsLocal&&!ends)||(starts&&ends&&Date.parse(starts)>Date.parse(ends))){this.error=this.tr('Controlla le date inserite.');return;}
+    try {await invoke('update_studio_auction',{auctionId:d.id,input:{title:d.title,notes:d.notes||null,source_status:d.status,starts_at:starts,ends_at:ends,starting_cents:starting,increment_cents:increment,reserve_cents:reserve,shipping_cents:shipping,payment_status:d.payment||null,winner_contact_status:d.contact||null}});
+      this.studioAuctions=await invoke<StudioAuction[]>('list_studio_auctions');this.historicEditing=null;
+      const updated=this.studioAuctions.find(a=>a.id===d.id);if(updated&&this.historicDetail)await this.openHistoric(updated);
+    } catch (err) {this.error=String(err)||this.tr('Operazione non riuscita.');}
+  }
+  historicStatus(a:StudioAuction):string {return a.observed_status==='closed'?this.tr('Chiusa'):(a.observed_status || this.tr('Non verificato'));}
+  async openHistoric(a:StudioAuction):Promise<void> {
+    this.selected=null;this.historicDetail=null;
+    try {const data=await invoke<Record<string,unknown>>('studio_auction_evidence',{auctionId:a.id});
+      this.historicDetail={id:a.id,artwork_id:a.artwork_id,artwork_title:a.artwork_title,artwork_code:a.artwork_code,imported_at:'',data};
+    } catch {this.error=this.tr('Impossibile leggere lo storico aste importato.');}
+  }
+  async saveHistoricEntry(edit:{auctionId:string;sourceId:string;input:Record<string,unknown>}):Promise<void>{
+    try {await invoke('update_studio_auction_entry',edit);const a=this.studioAuctions.find(v=>v.id===edit.auctionId);if(a)await this.openHistoric(a);}
+    catch(err){this.error=String(err)||this.tr('Operazione non riuscita.');}
+  }
   selected: AuctionSummary | null = null;
   bids: AuctionBid[] = [];
   loaded = false;
   busy = false;
+  paymentRefreshRequired = false;
   error = '';
   notice = '';
   consistency: 'consistent' | 'mismatch' | 'unknown' = 'unknown';
@@ -394,6 +531,7 @@ export class AuctionOnlineComponent implements OnInit {
   /** When the detail was last read from the server (ISO), shown as "Ultimo aggiornamento". */
   loadedAt = '';
   cancelling: { bid: AuctionBid; reason: CancelReason; note: string; blockEmail: boolean; key: string; operation: Operation | null } | null = null;
+  editing: EditingAuction | null = null;
   readonly reasons = CANCEL_REASONS;
 
   constructor(readonly online: AuctionOnlineService) {}
@@ -405,9 +543,17 @@ export class AuctionOnlineComponent implements OnInit {
   }
 
   async ngOnInit(): Promise<void> {
+    try {this.studioAuctions=await invoke<StudioAuction[]>('list_studio_auctions');}
+    catch {this.error=this.tr('Impossibile leggere lo storico aste importato.');}
+    this.detailTimer = setInterval(() => {
+      if (this.selected && this.online.status.signedIn && !this.busy && !this.editing && !this.cancelling)
+        void this.refreshDetail();
+    }, 60_000);
     await this.online.refreshStatus();
     if (this.online.status.signedIn) await this.run(async () => { await this.online.loadTenants(); await this.loadAuctions(); });
   }
+
+  ngOnDestroy(): void { if (this.detailTimer) clearInterval(this.detailTimer); }
 
   private message(error: unknown): string {
     const code = error instanceof Error ? error.message : typeof error === 'string' ? error : 'unknown';
@@ -434,14 +580,26 @@ export class AuctionOnlineComponent implements OnInit {
   }
 
   async signOut(): Promise<void> {
-    await this.online.signOut();
+    try { await this.online.signOut(); }
+    catch (error) { this.error=this.message(error); return; }
     this.auctions = []; this.selected = null; this.bids = []; this.cancelling = null; this.loaded = false;
     this.participants = []; this.terms = null; this.policy = null;
+    this.editing = null;
+    this.resetPage();
     this.notice = this.tr('Sei uscito: il collegamento è stato chiuso su questo computer.');
   }
 
+  async openSavedBids(a:AuctionSummary):Promise<void> {
+    this.savedBids=null; this.savedBidsError='';
+    try {
+      this.savedBids=await this.online.savedBids(a.tenantId,a.auctionId);
+      if (!this.savedBids) this.savedBidsError=this.tr('Non esiste ancora una copia locale delle offerte per questa asta.');
+    } catch { this.savedBidsError=this.tr('Impossibile leggere le offerte salvate.'); }
+  }
+
   async pickTenant(id: string): Promise<void> {
-    this.online.tenantId = id; this.selected = null; this.bids = []; this.cancelling = null;
+    this.resetPage();
+    this.online.tenantId = id; this.selected = null; this.bids = []; this.cancelling = null; this.editing = null;
     await this.run(() => this.loadAuctions());
   }
 
@@ -449,10 +607,11 @@ export class AuctionOnlineComponent implements OnInit {
 
   private async loadAuctions(): Promise<void> {
     if (!this.online.tenantId) { this.auctions = []; this.loaded = true; return; }
-    this.auctions = await this.online.manager.loadAuctions();
+    this.auctions = await this.online.loadAuctions();
     this.loaded = true;
     const keep = this.selected && this.auctions.find(a => a.auctionId === this.selected!.auctionId);
     if (keep) await this.loadBids(keep); else { this.selected = null; this.bids = []; }
+    this.paymentRefreshRequired = false;
     this.notice = this.tr('Aggiornato dal server alle') + ' ' + new Date().toLocaleTimeString(this.language);
   }
 
@@ -481,10 +640,73 @@ export class AuctionOnlineComponent implements OnInit {
 
   closeDetail(): void {
     this.selected = null; this.bids = []; this.cancelling = null; this.participants = []; this.terms = null; this.policy = null;
+    this.editing = null;
     this.copyMessage = ''; this.policyError = '';
   }
 
   async refreshDetail(): Promise<void> { await this.run(() => this.loadAuctions()); }
+
+  canClose(a: AuctionSummary): boolean {
+    return !!this.online.selectedTenant?.personalSite && (a.state === 'upcoming' || a.state === 'live');
+  }
+
+  canEdit(a: AuctionSummary): boolean {
+    return !!this.online.selectedTenant?.personalSite && ['upcoming','live','awarded','not_awarded'].includes(a.state);
+  }
+
+  beginEdit(a: AuctionSummary): void {
+    const starts = utcToLocalInput(a.startsAt), ends = utcToLocalInput(a.endsAt);
+    this.editing = { original:a, title:a.title, description:a.description, startsLocal:starts, endsLocal:ends,
+      originalStartsLocal:starts, originalEndsLocal:ends, starting:centsToEuro(a.startingAmount),
+      increment:centsToEuro(a.minimumIncrementAmount), reserve:centsToEuro(a.reserveAmount),
+      hasBids:a.bidCount + a.cancelledBidCount > 0, hasStarted:Date.parse(a.startsAt) <= Date.now(),
+      isClosed:a.state === 'awarded' || a.state === 'not_awarded' };
+  }
+
+  private async finishChange(result: { status:number; error:string|null; version:number|null }, auctionId:string): Promise<void> {
+    if (result.status !== 200 && result.status !== 201) {
+      if (result.status === 401) { await this.online.refreshStatus(); throw new Error('sign_in_required'); }
+      throw new Error(result.error ?? 'service_unavailable');
+    }
+    await this.loadAuctions();
+    const current = this.auctions.find(a => a.auctionId === auctionId);
+    if (!current || result.version === null || current.version < result.version) throw new Error('change_unconfirmed');
+    this.online.confirmChange();
+    this.editing = null;
+    this.notice = this.tr('Operazione confermata dal server.');
+  }
+
+  async saveEdit(): Promise<void> {
+    const e=this.editing, current=this.selected;
+    if (!e || !current || !this.canEdit(current)) return;
+    const startsAt=e.startsLocal === e.originalStartsLocal ? Date.parse(e.original.startsAt) : Date.parse(localInputToUtc(e.startsLocal));
+    const endsAt=e.endsLocal === e.originalEndsLocal ? Date.parse(e.original.endsAt) : Date.parse(localInputToUtc(e.endsLocal));
+    const startingAmount=euroToCents(e.starting), incrementAmount=euroToCents(e.increment);
+    const reserveAmount=e.reserve.trim() ? euroToCents(e.reserve) : null;
+    if (!Number.isFinite(startsAt) || !Number.isFinite(endsAt) || startingAmount === null || incrementAmount === null
+        || (e.reserve.trim() && reserveAmount === null)) { this.error=this.tr('Controlla date e importi.'); return; }
+    if (!(await confirmed(this.tr('Salvare le modifiche all’asta pubblicata? Saranno visibili sui canali scelti.')))) return;
+    if (this.online.tenantId !== e.original.tenantId || this.selected?.auctionId !== e.original.auctionId || this.selected.version !== e.original.version) {
+      this.editing=null; this.error=this.tr(ERROR_LABELS['stale_auction']); return;
+    }
+    const body={ expectedVersion:e.original.version, title:e.title, description:e.description, startsAt, endsAt,
+      startingAmount, incrementAmount, reserveAmount };
+    await this.run(async () => { const result=await this.online.changeAuction(e.original.auctionId,'edit',body);
+      await this.finishChange(result,e.original.auctionId); });
+  }
+
+  async closeEarly(a: AuctionSummary): Promise<void> {
+    if (!this.canClose(a) || this.online.pendingChange) return;
+    if (!(await confirmed(this.tr('Chiudere subito l’asta senza aggiudicazione? Le offerte resteranno nello storico e non verrà scelto alcun vincitore.')))) return;
+    if (this.online.tenantId !== a.tenantId || this.selected?.auctionId !== a.auctionId || this.selected.version !== a.version) { this.error=this.tr(ERROR_LABELS['stale_auction']); return; }
+    await this.run(async () => { const result=await this.online.changeAuction(a.auctionId,'close-without-award',{ expectedVersion:a.version });
+      await this.finishChange(result,a.auctionId); });
+  }
+
+  async retryPendingChange(): Promise<void> {
+    const entry=this.online.pendingChange; if (!entry) return;
+    await this.run(async () => { const result=await this.online.retryChange(); await this.finishChange(result,entry.auctionId); });
+  }
 
   /** Participants shown in the e-mail list, after the two filters of the Gestionale. */
   get emailList(): string {
@@ -515,6 +737,8 @@ export class AuctionOnlineComponent implements OnInit {
   // The artist's public page: loaded when the section is opened, saved as a whole.
   pageForm: { tagline: string; city: string; bioIt: string; bioEn: string; links: { label: string; url: string }[] } | null = null;
   pageName = ''; pagePublished = false; pageSlug = ''; pageLoading = false; pageError = '';
+  private pageVersion = 0;
+  private resetPage(): void { this.pageVersion++; this.pageForm = null; this.pageName = ''; this.pageSlug = ''; this.pagePublished = false; this.pageError = ''; this.pageLoading = false; }
   get publicPageAddress(): string { const path = `/${this.language === 'en' ? 'en/artists' : 'it/artisti'}/${this.pageSlug}`; return this.online.status.development ? path : PUBLIC_ORIGIN + path; }
   onPageToggle(event: Event): void {
     if ((event.target as HTMLDetailsElement).open && !this.pageForm && !this.pageLoading) void this.loadPage();
@@ -525,20 +749,24 @@ export class AuctionOnlineComponent implements OnInit {
       links: profile.links.map(l => ({ label: l.label, url: l.url })) };
   }
   async loadPage(): Promise<void> {
+    const tenant = this.online.tenantId, version = ++this.pageVersion;
+    if (!tenant) return;
     this.pageLoading = true; this.pageError = '';
-    try { this.applyProfile(await this.online.manager.loadProfile()); }
-    catch (error) { this.pageError = this.message(error); }
-    finally { this.pageLoading = false; }
+    try { const profile = await this.online.manager.loadProfile(); if (version === this.pageVersion && tenant === this.online.tenantId) this.applyProfile(profile); }
+    catch (error) { if (version === this.pageVersion && tenant === this.online.tenantId) this.pageError = this.message(error); }
+    finally { if (version === this.pageVersion) this.pageLoading = false; }
   }
   addPageLink(): void { if (this.pageForm && this.pageForm.links.length < 6) this.pageForm.links.push({ label: '', url: '' }); }
   removePageLink(index: number): void { this.pageForm?.links.splice(index, 1); }
   async savePage(): Promise<void> {
-    const form = this.pageForm;
-    if (!form) return;
+    const form = this.pageForm, tenant = this.online.tenantId, version = this.pageVersion;
+    if (!form || !tenant) return;
     await this.run(async () => {
+      if (tenant !== this.online.tenantId || version !== this.pageVersion) return;
       let outcome;
       try { outcome = await this.online.manager.saveProfile({ tagline: form.tagline, city: form.city, bioIt: form.bioIt, bioEn: form.bioEn, links: form.links }); }
-      catch (error) { this.pageError = this.message(error); return; }
+      catch (error) { if (tenant === this.online.tenantId && version === this.pageVersion) this.pageError = this.message(error); return; }
+      if (tenant !== this.online.tenantId || version !== this.pageVersion) return;
       if (outcome.needsSignIn) { await this.online.refreshStatus(); throw new Error('sign_in_required'); }
       if (!outcome.ok || !outcome.profile) { this.pageError = this.message(new Error(outcome.code ?? 'unknown')); return; }
       this.pageError = '';
@@ -549,9 +777,10 @@ export class AuctionOnlineComponent implements OnInit {
 
   /** Removes a test auction from every page, after confirmation; the server refuses anything that is not a test auction. */
   async removeTest(): Promise<void> {
-    const auction = this.selected;
-    if (!auction?.test) return;
+    const auction = this.selected, tenant = this.online.tenantId;
+    if (!auction?.test || !tenant || auction.tenantId !== tenant) return;
     if (!(await confirmed(this.tr('Eliminare questa asta di prova? Sparisce da ogni pagina e non accetta più offerte. L’operazione non si annulla.')))) return;
+    if (this.online.tenantId !== tenant || this.selected?.auctionId !== auction.auctionId || !this.selected.test) return;
     await this.run(async () => {
       const outcome = await this.online.manager.removeTestAuction(auction.auctionId);
       if (outcome.needsSignIn) { await this.online.refreshStatus(); throw new Error('sign_in_required'); }
@@ -576,14 +805,27 @@ export class AuctionOnlineComponent implements OnInit {
 
   /** The artist records what happened with the winner's payment; the server applies the choice made at publication. */
   async recordPayment(outcome: 'paid' | 'unpaid'): Promise<void> {
-    const auction = this.selected;
-    if (!auction?.payment) return;
+    const auction = this.selected, tenant = this.online.tenantId;
+    if (!auction?.payment || !auction.winnerBidId || !tenant || auction.tenantId !== tenant || this.paymentRefreshRequired) return;
     const question = outcome === 'paid' ? 'Confermi che il vincitore ha pagato?'
       : auction.payment.ifUnpaid === 'cancel_sale' ? 'Confermi che il vincitore non ha pagato? La vendita viene annullata.'
         : 'Confermi che il vincitore non ha pagato? Le sue offerte vengono annullate e vince il secondo miglior offerente, che riceve la tua email di vittoria.';
     if (!(await confirmed(this.tr(question)))) return;
+    if (this.online.tenantId !== tenant || this.selected?.auctionId !== auction.auctionId
+        || this.selected.winnerBidId !== auction.winnerBidId || this.selected.payment?.round !== auction.payment.round) return;
     await this.run(async () => {
-      const record = await this.online.manager.recordPayment(auction.auctionId, outcome);
+      let record;
+      try { record = await this.online.manager.recordPayment(auction, outcome); }
+      catch {
+        // The server might have committed despite a lost response. Block another
+        // action until fresh auction data has been obtained.
+        this.paymentRefreshRequired = true;
+        if (this.online.tenantId === tenant) {
+          try { await this.loadAuctions(); } catch { /* Leave actions disabled until an explicit refresh succeeds. */ }
+        }
+        this.error = this.tr('Esito del pagamento non confermato. Aggiorna e controlla lo stato prima di riprovare.');
+        return;
+      }
       if (record.needsSignIn) { await this.online.refreshStatus(); throw new Error('sign_in_required'); }
       if (!record.ok) throw new Error(record.code ?? 'unknown');
       await this.loadAuctions();
@@ -600,11 +842,16 @@ export class AuctionOnlineComponent implements OnInit {
     if (draft) this.composeToWinner.emit(draft);
   }
 
+  async openManagement(): Promise<void> {
+    await this.run(() => this.online.openManagement());
+  }
+
   customWinner(terms: AuctionTermsView): { subject: string; body: string } | null {
     return terms.winner.mode === 'custom_email' ? { subject: terms.winner.subject, body: terms.winner.body } : null;
   }
 
   publicAddress(auction: AuctionSummary, lang: 'it' | 'en'): string {
+    if (auction.personalSite) return `https://${auction.personalSite.host}/${lang}/${lang === 'it' ? 'aste' : 'auctions'}?auction=${encodeURIComponent(auction.slug)}`;
     const path = `/${lang}/${lang === 'it' ? 'aste' : 'auctions'}/${auction.slug}`;
     return this.online.status.development ? path : PUBLIC_ORIGIN + path;
   }
@@ -651,7 +898,7 @@ export class AuctionOnlineComponent implements OnInit {
   }
 
   async open(auction: AuctionSummary): Promise<void> {
-    this.cancelling = null; this.copyMessage = ''; this.participants = []; this.terms = null;
+    this.historicDetail=null;this.cancelling = null; this.copyMessage = ''; this.participants = []; this.terms = null;
     await this.run(() => this.loadBids(auction));
   }
 
@@ -692,7 +939,7 @@ export class AuctionOnlineComponent implements OnInit {
       switch (outcome.operation.state) {
         case 'confirmed':
           this.cancelling = null;
-          this.auctions = await this.online.manager.loadAuctions();
+          this.auctions = await this.online.loadAuctions();
           this.selected = this.auctions.find(a => a.auctionId === auction.auctionId) ?? auction;
           this.consistency = leadingConsistency(this.selected, this.bids);
           await this.loadExtras(this.selected);

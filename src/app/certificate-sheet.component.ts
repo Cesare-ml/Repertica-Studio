@@ -1,12 +1,13 @@
 import { CommonModule, DOCUMENT } from '@angular/common';
 import { AfterViewChecked, ChangeDetectorRef, Component, ElementRef, Input, OnChanges, OnDestroy, SimpleChanges, ViewEncapsulation, inject } from '@angular/core';
+import * as QRCode from 'qrcode';
 import { translate } from './i18n';
 import { DEFAULT_CERTIFICATE_LAYOUT, certificateCanvas, certificateInitials, certificatePaper, normalizeLayout } from './certificate-layout';
 import type { CertificateLayout, CertificatePaper } from './certificate-layout';
 import { certificateOrnament, certificateSeal } from './certificate-ornaments';
 import { certificateFingerprint, certificateTexts, dimensionsText, formatIssueDate, localizedValue } from './certificate-text';
 import type { CertificateTexts } from './certificate-text';
-import type { Artwork, Certificate } from './models';
+import type { Artwork, Certificate, SiteCertificate } from './models';
 
 /** Keeps apart the gradients of the several sheets that can be on the page at once. */
 let sheets = 0;
@@ -50,6 +51,7 @@ let sheets = 0;
     .cs-seal{display:none}
     .cs-verify{border-left:2px solid #a8873c;padding-left:5mm;overflow-wrap:anywhere}
     .cs-hash{color:#777;font-size:8px;margin-top:3mm;overflow-wrap:anywhere}
+    .cs-verification-row{display:flex;align-items:flex-start;gap:3mm}.cs-qr{width:24mm;height:24mm;object-fit:contain;flex:none}.cs-verification-link{overflow-wrap:anywhere;font-size:8px}
 
     /* Horizontal sheets: picture on the left, text in a column on the right. */
     .cs-landscape .cs-sheet{padding:12mm 15mm}
@@ -134,6 +136,9 @@ let sheets = 0;
                   <div class="cs-pair"><b>{{ t.labels.artist }}</b><span>{{ certificate.artist_name }}</span></div>
                   <div class="cs-pair"><b>{{ t.labels.technique }}</b><span>{{ technique(t) }}</span></div>
                   <div class="cs-pair"><b>{{ t.labels.dimensions }}</b><span>{{ dimensions }}</span></div>
+                  <div class="cs-pair" *ngIf="extra('materials') as value"><b>{{ translateExtra('Materiali') }}</b><span>{{ value }}</span></div>
+                  <div class="cs-pair" *ngIf="extra('artwork_type') as value"><b>{{ translateExtra('Tipologia opera') }}</b><span>{{ value }}</span></div>
+                  <div class="cs-pair" *ngIf="extra('signature_position') as value"><b>{{ translateExtra('Posizione della firma') }}</b><span>{{ value }}</span></div>
                   <div class="cs-pair" *ngIf="certificate.collector_name"><b>{{ t.labels.recipient }}</b><span>{{ certificate.collector_name }}</span></div>
                 </div>
               </section>
@@ -142,7 +147,7 @@ let sheets = 0;
               <footer class="cs-foot">
                 <div>{{ certificate.issued_place }}{{ certificate.issued_place && date ? ' · ' : '' }}{{ date }}<div class="cs-sign">{{ t.labels.signature }}</div></div>
                 <div class="cs-seal" aria-hidden="true"><span class="cs-seal-art"></span><span class="cs-seal-initials">{{ initials }}</span></div>
-                <div class="cs-verify"><b>{{ t.labels.verification }}</b><br>{{ certificate.serial }}<div class="cs-hash" *ngIf="hash">SHA-256 {{ hash }}</div></div>
+                <div class="cs-verify"><b>{{ t.labels.verification }}</b><br>{{ certificate.serial }}<div class="cs-verification-row" *ngIf="verification as site"><img class="cs-qr" *ngIf="qr" [src]="qr" alt="QR"><div><b>{{ site.verificationCode }}</b><div class="cs-verification-link">{{ site.verificationUrl }}</div></div></div><div class="cs-hash" *ngIf="hash">SHA-256 {{ hash }}</div></div>
               </footer>
             </div>
           </div>
@@ -155,6 +160,7 @@ export class CertificateSheetComponent implements OnChanges, AfterViewChecked, O
   @Input({ required: true }) snapshot!: Artwork;
   /** Data URL of the artwork picture frozen in the certificate (null: a placeholder is printed). */
   @Input() image: string | null = null;
+  @Input() verification: SiteCertificate | null = null;
   /** Graphic template, paper format and orientation. */
   @Input() layout: CertificateLayout = DEFAULT_CERTIFICATE_LAYOUT;
   /** The sheet that goes to the printer: it also declares the paper size of the print job. */
@@ -175,6 +181,7 @@ export class CertificateSheetComponent implements OnChanges, AfterViewChecked, O
   dimensions = '';
   initials = '';
   hash = '';
+  qr = '';
 
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['layout'] || changes['forPrint']) {
@@ -183,7 +190,7 @@ export class CertificateSheetComponent implements OnChanges, AfterViewChecked, O
       this.declarePageSize();
     }
     if (!this.certificate || !this.snapshot) return;
-    if (changes['certificate'] || changes['snapshot']) {
+    if (changes['certificate'] || changes['snapshot'] || changes['verification']) {
       const c = this.certificate;
       // The header and the artist line show the (stage) name; the declaration is signed with the full name.
       this.texts = certificateTexts(c.language, c.declarant_name || c.artist_name);
@@ -191,10 +198,15 @@ export class CertificateSheetComponent implements OnChanges, AfterViewChecked, O
       this.identity = [this.snapshot.year, this.snapshot.code].filter(Boolean).join(' · ');
       this.dimensions = dimensionsText(this.snapshot);
       this.initials = certificateInitials(c.artist_name);
-      this.hash = '';
+      this.hash = this.verification?.contentHash ?? '';
+      this.qr = '';
       this.fitted = '';
       const token = c.id;
-      void certificateFingerprint(c.serial, c.snapshot_json).then(hex => { if (this.certificate?.id === token) { this.hash = hex; this.change.detectChanges(); } });
+      const url=this.verification?.verificationUrl ?? '';
+      if(url) void QRCode.toDataURL(url,{errorCorrectionLevel:'M',margin:2,width:256}).then(value=>{
+        if(this.certificate?.id===token && this.verification?.verificationUrl===url){this.qr=value;this.change.detectChanges();}
+      }).catch(()=>undefined);
+      if(!this.verification) void certificateFingerprint(c.serial, c.snapshot_json).then(hex => { if (this.certificate?.id === token && !this.verification) { this.hash = hex; this.change.detectChanges(); } });
     }
   }
 
@@ -208,6 +220,8 @@ export class CertificateSheetComponent implements OnChanges, AfterViewChecked, O
     const support = localizedValue(this.snapshot.support, this.certificate.language, english);
     return technique ? technique + (support ? t.labels.support + support : '') : support || '—';
   }
+  extra(key:string):string {const value=(this.snapshot as unknown as Record<string,unknown>)[key];return typeof value==='string'?value:'';}
+  translateExtra(key:string):string {return translate(key,this.certificate.language==='en'?'en':'it');}
 
   /** Vintage templates draw paper, frame and seal for the exact size of the canvas. */
   private decorate(canvas: HTMLElement, width: number, height: number): void {
@@ -233,7 +247,7 @@ export class CertificateSheetComponent implements OnChanges, AfterViewChecked, O
   private fit(): void {
     const canvas = this.host.nativeElement.querySelector<HTMLElement>('.cs-canvas');
     if (!canvas || !canvas.clientHeight) return;
-    const signature = JSON.stringify([this.view, this.certificate.id, this.hash]);
+    const signature = JSON.stringify([this.view, this.certificate.id, this.hash, this.qr]);
     if (signature === this.fitted) return;
     this.fitted = signature;
     const regions = Array.from(canvas.querySelectorAll<HTMLElement>('[data-fit]'));

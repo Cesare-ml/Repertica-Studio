@@ -11,7 +11,7 @@ import type {
   AllocationPlan, AllocationPlanInput, BackupScheduleStatus, BackupScheduleInput,
   Installment, InstallmentLineInput, PlanLine,
   EditOperation, RawFile, MediaTag, MediaDetail, MediaPage, MediaCollection, MediaMetadataInput, PreviewData, ImportResult,
-  DuplicateGroup, SimilarPair, MediaExportOptions, UpdateReply, DownloadProgress
+  DuplicateGroup, SimilarPair, MediaExportOptions, UpdateReply, DownloadProgress, ImportedArtworkDetails, ImportedArtworkRevision, ImportedArtworkEdit
 } from './models';
 import type { CsvRegisterKind } from './csv-registers';
 
@@ -41,6 +41,11 @@ export const api = {
   exportBrochurePdf: (brochureId: string, destination: string) =>
     invoke<string>('export_brochure_pdf', { brochureId, destination }),
   listArtworks: () => invoke<Artwork[]>('list_artworks'),
+  importedArtworkDetails: (artworkId: string) => invoke<ImportedArtworkDetails | null>('imported_artwork_details', { artworkId }),
+  saveImportedArtworkDetails: (artworkId: string, edit: ImportedArtworkEdit) => invoke<ImportedArtworkDetails>('save_imported_artwork_details', { artworkId, edit }),
+  importedArtworkHistory: (artworkId: string) => invoke<ImportedArtworkRevision[]>('imported_artwork_history', { artworkId }),
+  restoreImportedArtworkRevision: (artworkId: string, revisionId: string, expectedRevision: string) =>
+    invoke<ImportedArtworkDetails>('restore_imported_artwork_revision', { artworkId, revisionId, expectedRevision }),
   saveArtwork: (input: ArtworkInput) => invoke<Artwork>('save_artwork', { input }),
   createArtworkFull: (input: NewArtworkInput) => invoke<Artwork>('create_artwork_full', { input }),
   /** `cascade` also deletes the certificates and the sale of the artwork: only after the user confirmed the impact. */

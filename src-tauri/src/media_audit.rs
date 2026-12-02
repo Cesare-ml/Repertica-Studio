@@ -8,7 +8,6 @@ use std::{fs, io::Read, path::{Component, Path}};
 use tauri::State;
 
 const MAX_VISIBLE_ISSUES: usize = 100;
-const MAX_IMAGE_BYTES: u64 = 12 * 1024 * 1024;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -77,7 +76,7 @@ fn check_media(root: &Path, relative: &str) -> Option<&'static str> {
     if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
         return Some("not_regular");
     }
-    if metadata.len() == 0 || metadata.len() > MAX_IMAGE_BYTES {
+    if metadata.len() == 0 {
         return Some("invalid_size");
     }
     let mut header = [0_u8; 12];
@@ -93,6 +92,18 @@ fn check_media(root: &Path, relative: &str) -> Option<&'static str> {
         return Some("invalid_header");
     }
     None
+}
+
+#[cfg(test)]
+#[test]
+fn audit_accepts_a_valid_header_beyond_the_old_size_limit() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("media")).unwrap();
+    let mut file = fs::File::create(dir.path().join("media/large.jpg")).unwrap();
+    file.write_all(&[0xff, 0xd8, 0xff, 1]).unwrap();
+    file.set_len(12 * 1024 * 1024 + 1).unwrap();
+    assert_eq!(check_media(dir.path(), "media/large.jpg"), None);
 }
 
 fn reference(row: &Row<'_>) -> rusqlite::Result<MediaReference> {

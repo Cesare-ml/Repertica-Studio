@@ -13,6 +13,15 @@ const draft = () => ({ ...newAuctionDraft(artwork), description: 'Olio su tela',
   winnerSubject: ' Hai vinto «{title}» ', winnerBody: 'Ciao {name},\r\nla tua offerta di {amount} ha vinto «{title}».\r\nIBAN IT60X0542811101000000123456\r\n' });
 const prepare = d => preparePreview(d, 'tenant-test', key, now);
 
+test('personal publication includes the chosen shared channel and rejects an unsafe site slug', () => {
+  const local = preparePreview(draft(), 'tenant-test', key, now, undefined, { slug:'artist-site', alsoRepertica:false });
+  assert.deepEqual(JSON.parse(local.body).personalSite, { site:'artist-site', alsoRepertica:false });
+  const shared = preparePreview(draft(), 'tenant-test', key, now, undefined, { slug:'artist-site', alsoRepertica:true });
+  assert.equal(JSON.parse(shared.body).personalSite.alsoRepertica, true);
+  assert.throws(() => preparePreview(draft(), 'tenant-test', key, now, undefined, { slug:'evil.example/', alsoRepertica:true }), /invalid_personal_site/);
+  assert.equal(JSON.parse(prepare(draft()).body).personalSite, undefined);
+});
+
 test('offline draft selects exactly one available work and excludes private defaults', () => {
   assert.deepEqual(newAuctionDraft(artwork), { artworkId: artwork.id, title: artwork.title,
     description: '', startsAt: '', endsAt: '', startingAmount: null, minimumIncrementAmount: null, reserveAmount: null,
@@ -68,13 +77,13 @@ test('contacting the winner privately sends only the e-mail and the mode, never 
   assert.deepEqual(body.terms, { artistEmail: 'studio@example.test', winner: { mode: 'contact_privately' }, payment: { windowHours: 168, ifUnpaid: 'second_bidder' } });
 });
 
-test('payment terms: whole days from 1 to 30 become hours, with one of the two outcomes; invalid ones never reach the network', () => {
-  const terms = overrides => JSON.parse(prepare({ ...draft(), ...overrides }).body).terms.payment;
-  assert.deepEqual(terms({ paymentDays: 1, ifUnpaid: 'cancel_sale' }), { windowHours: 24, ifUnpaid: 'cancel_sale' });
-  assert.deepEqual(terms({ paymentDays: 30, ifUnpaid: 'second_bidder' }), { windowHours: 720, ifUnpaid: 'second_bidder' });
-  assert.deepEqual(terms({ paymentDays: undefined, ifUnpaid: undefined }), { windowHours: 168, ifUnpaid: 'second_bidder' }, 'drafts saved before use the defaults');
-  for (const paymentDays of [0, 31, 2.5, -1, NaN, '7', null].filter(v => v !== null))
-    assert.throws(() => prepare({ ...draft(), paymentDays }), /invalid_payment_days/, String(paymentDays));
+test('payment terms and test mode retain the released behavior and reject incomplete values', () => {
+  assert.deepEqual(JSON.parse(prepare({ ...draft(), paymentDays: 1, ifUnpaid: 'cancel_sale', test: true }).body).terms.payment,
+    { windowHours: 24, ifUnpaid: 'cancel_sale' });
+  assert.equal(JSON.parse(prepare({ ...draft(), test: true }).body).terms.test, true);
+  assert.equal(JSON.parse(prepare({ ...draft(), test: false }).body).terms.test, undefined);
+  for (const paymentDays of [0, 31, 2.5, -1, NaN, '7', null])
+    assert.throws(() => prepare({ ...draft(), paymentDays }), /invalid_payment_days/);
   assert.throws(() => prepare({ ...draft(), ifUnpaid: 'refund' }), /invalid_if_unpaid/);
 });
 

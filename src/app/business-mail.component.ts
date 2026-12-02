@@ -3,6 +3,7 @@ import { Component, EventEmitter, Input, OnChanges, OnDestroy, OnInit, Output, S
 import { FormsModule } from '@angular/forms';
 import { open } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
+import { ImageDropDirective } from './image-drop.directive';
 import { confirmed } from './confirm-dialog';
 import type { AppLanguage } from './i18n';
 import type { Collector, MailAccount, MailAccountInput, MailDetail, MailDraft, MailDraftInput, MailFolder, MailHeader, MailList, MailOverview, MailSyncState } from './models';
@@ -45,7 +46,7 @@ const REFRESH_MS = 60_000;
  */
 @Component({
   selector:'rp-business-mail', standalone:true,
-  imports:[CommonModule,FormsModule,MailIconComponent],
+  imports:[CommonModule,FormsModule,MailIconComponent,ImageDropDirective],
   templateUrl:'./business-mail.component.html',
   styleUrls:['./business-mail.component.css']
 })
@@ -423,10 +424,10 @@ export class BusinessMailComponent implements OnInit, OnChanges, OnDestroy {
 
   // ---- compose actions
   attachmentName(path:string):string { return path.split(/[\\/]/).pop()??path; }
-  async addAttachments():Promise<void>{
+  async addAttachments(droppedPaths?: string[]):Promise<void>{
     if(this.busy)return;
     try{
-      const selection=await open({multiple:true,title:this.t('Choose attachments (max 5 files)')});
+      const selection=droppedPaths ?? await open({multiple:true,title:this.t('Choose attachments (max 5 files)')});
       const paths=typeof selection==='string'?[selection]:Array.isArray(selection)?selection:[];
       const merged=[...new Set([...this.composer.attachments,...paths])];
       if(merged.length>5){this.error=this.t('You can attach up to five files.');return;}

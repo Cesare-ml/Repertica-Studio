@@ -314,20 +314,20 @@ fn finance_overview_core(c:&rusqlite::Connection,year:i32)->Result<FinanceOvervi
     // Check owners alongside the monetary figures: a report must not silently
     // count turnover for an artwork or collector that no longer exists.
     let mut q=c.prepare("SELECT s.id,s.amount_cents,s.sold_at,sf.tax_cents,sf.shipping_cents,
-            a.id,co.id
+            a.id,co.id,s.collector_id,EXISTS(SELECT 1 FROM sale_import_details d WHERE d.sale_id=s.id)
         FROM sales s
         LEFT JOIN sale_finances sf ON sf.sale_id=s.id
         LEFT JOIN artworks a ON a.id=s.artwork_id
         LEFT JOIN collectors co ON co.id=s.collector_id
         WHERE substr(s.sold_at,1,4)=?1").map_err(error)?;
     let rows=q.query_map(params![year.to_string()],|r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,
-        r.get::<_,Option<i64>>(3)?,r.get::<_,Option<i64>>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Option<String>>(6)?))).map_err(error)?
+        r.get::<_,Option<i64>>(3)?,r.get::<_,Option<i64>>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Option<String>>(6)?,r.get::<_,Option<String>>(7)?,r.get::<_,bool>(8)?))).map_err(error)?
         .collect::<Result<Vec<_>,_>>().map_err(error)?;
-    for (sale,gross,date,taxes,shipping,artwork,collector) in rows {
+    for (sale,gross,date,taxes,shipping,artwork,collector,collector_id,imported) in rows {
         if settings.treasury_start_date.as_ref().is_some_and(|start|date.as_str()<start.as_str()){continue;}
         if !date_ok(&date) {return Err(format!("Invalid sale date in archive: {sale}"));}
         if artwork.is_none() {return Err(format!("Archived sale has missing artwork: {sale}"));}
-        if collector.is_none() {return Err(format!("Archived sale has missing collector: {sale}"));}
+        if collector.is_none() && (collector_id.is_some() || !imported) {return Err(format!("Archived sale has missing collector: {sale}"));}
         // Sales are created with a detail row, and schema v2 backfills legacy sales.
         // If imported SQLite lost that row, never invent zero taxes/shipping.
         let taxes=taxes.ok_or_else(||format!("Archived sale has missing financial details: {sale}"))?;
@@ -958,5 +958,15 @@ mod tests{
         assert_eq!(fund.as_deref(),Some("savings"));
         assert!(c.execute("INSERT INTO expenses(id,expense_date,category,description,amount_cents,fund,created_at,updated_at) VALUES('x','2026-02-12','m','d',1,'inesistente','t','t')",[]).is_err());
         assert!(c.execute("INSERT INTO expenses(id,expense_date,category,description,amount_cents,fund,created_at,updated_at) VALUES('y','2026-02-12','m','d',1,NULL,'t','t')",[]).is_ok());
+    }
+    #[test]
+    #[ignore = "requires a pre-made SQLite copy in REPERTICA_REHEARSAL_DB"]
+    fn real_import_financial_totals_include_anonymous_sale_without_counting_transfers() {
+        let input=std::env::var_os("REPERTICA_REHEARSAL_DB").unwrap();
+        let dir=tempfile::tempdir().unwrap();std::fs::copy(input,dir.path().join("repertica.sqlite")).unwrap();
+        let db=crate::db::open(dir.path().into()).unwrap();let c=db.conn.lock().unwrap();
+        for (year,expected) in [(2021,80000),(2022,114600),(2023,139100),(2025,30888),(2026,769700)] {
+            assert_eq!(finance_overview_core(&c,year).unwrap().gross_cents,expected);
+        }
     }
 }

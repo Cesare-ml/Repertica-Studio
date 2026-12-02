@@ -1,0 +1,14 @@
+{
+  "publicKey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJFQTUzN0NFNjZCRkQyNzEKUldSeDByOW16amVsdnZSUk9lelFUMjBlblNuRXJVWk9KamdwREcrclN6SjZzVzBGT3JwYm5KckQK",
+  "feed": {
+    "version": "0.1.12",
+    "platforms": {
+      "windows-x86_64": {
+        "url": "https://github.com/Cesare-ml/Repertica-Studio/releases/download/v0.1.12/test.exe",
+        "signature": "fixture-pack-signature"
+      }
+    },
+    "repertica_schema_version": 30,
+    "repertica_schema_signature": "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVSeDByOW16amVsdmxqUlVZSDdGQ2F5aThiU3FheVN3SkVMRlVUMkV0RjluUWw5dG9YMTE3akdVOTFwYUs4RkVsRFVqbkJob1FBL3F2dVBkUS9wV01JWWxWVTdyNFVnV2c4PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk2MjM4ODAwCWZpbGU6c2NoZW1hLnR4dAl2ZXJzaW9uOjAuMS4xMgpFbk14R05HVWZ5WWw5YWc4aEhIbXV4UFN3RjlyVFRLV2JWelFCNDQ1cEtrS0g2d3pjNnMzRmhteUJNcjJCM0VMRzJ4MnlxSkVJOFZCWkxZclU4bmVEUT09Cg=="
+  }
+}

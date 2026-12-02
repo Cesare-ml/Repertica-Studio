@@ -175,7 +175,7 @@ fn search_artworks(archive: &Archive, args: &Value) -> Result<Value, String> {
     let mut statement = sql(archive.conn.prepare(
         "SELECT a.id,a.code,a.title,a.year,a.technique,a.support,a.width_cm,a.height_cm,a.depth_cm,
                 a.description,a.status,a.updated_at,
-                (SELECT c.name FROM sales s JOIN collectors c ON c.id=s.collector_id WHERE s.artwork_id=a.id)
+                (SELECT c.name FROM sales s JOIN collectors c ON c.id=s.collector_id WHERE s.artwork_id=a.id AND s.current_sale=1)
          FROM artworks a ORDER BY a.updated_at DESC, a.title COLLATE NOCASE",
     ))?;
     let rows = sql(statement.query_map([], |r| {
@@ -256,7 +256,7 @@ fn get_artwork(archive: &Archive, args: &Value) -> Result<Value, String> {
     let sale = c.query_row(
         "SELECT s.id,s.sold_at,s.amount_cents,c.name,
                 (SELECT COALESCE(SUM(amount_cents),0) FROM sale_receipts WHERE sale_id=s.id)
-         FROM sales s JOIN collectors c ON c.id=s.collector_id WHERE s.artwork_id=?1",
+         FROM sales s JOIN collectors c ON c.id=s.collector_id WHERE s.artwork_id=?1 AND s.current_sale=1",
         params![id],
         |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, String>(3)?, r.get::<_, i64>(4)?)),
     );
@@ -337,9 +337,9 @@ fn list_sales(archive: &Archive, args: &Value) -> Result<Value, String> {
         }
     };
     let mut statement = sql(archive.conn.prepare(
-        "SELECT s.id,s.sold_at,a.id,a.code,a.title,c.name,s.amount_cents,
+        "SELECT s.id,s.sold_at,a.id,a.code,a.title,COALESCE(c.name,''),s.amount_cents,
                 (SELECT COALESCE(SUM(amount_cents),0) FROM sale_receipts WHERE sale_id=s.id)
-         FROM sales s JOIN artworks a ON a.id=s.artwork_id JOIN collectors c ON c.id=s.collector_id
+         FROM sales s JOIN artworks a ON a.id=s.artwork_id LEFT JOIN collectors c ON c.id=s.collector_id
          WHERE s.sold_at >= ?1 AND s.sold_at < ?2
          ORDER BY s.sold_at DESC, s.created_at DESC",
     ))?;

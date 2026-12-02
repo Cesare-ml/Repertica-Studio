@@ -5,13 +5,17 @@
  */
 import { Injectable } from '@angular/core';
 import { invoke } from '@tauri-apps/api/core';
-import { parseTenants, type ArtistTenant } from './auction-contract';
+import { parseTenants, type ArtistTenant, type AuctionSummary } from './auction-contract';
+import { clearAuctionCache, readAuctionCache, saveAuctionCache, type AuctionCache } from './auction-cache';
+import { parseBidSnapshot, type BidSnapshot } from './auction-bid-snapshot';
 import { createArtistV1Transport } from './auction-http-transport';
 import { createAuctionManager, type AuctionManager, type OperationOutcome } from './auction-manager';
-import { createNativeConnection, type ConnectionStatus, type NativeConnection } from './auction-native';
-import { preparePreview, publicArtworkFrom, type AuctionDraft } from './auction-preview';
+import { createNativeConnection, parseTestCapability, type ConnectionStatus, type NativeConnection } from './auction-native';
+import { publicationChannel, preparePreview, publicArtworkFrom, type AuctionDestination, type AuctionDraft } from './auction-preview';
 import { dropPublication, loadPublications, newIdempotencyKey, recordPublication, type KeyValueStore,
   type PendingPublication } from './auction-publications';
+import { clearAuctionChange, readAuctionChange, saveAuctionChange, type PendingAuctionChange } from './auction-change-journal';
+import type { SiteCertificate } from './models';
 
 const OFFLINE: ConnectionStatus = { available: false, signedIn: false, expiresInSeconds: null, development: false, signingIn: false };
 
@@ -22,13 +26,48 @@ export class AuctionOnlineService {
   status: ConnectionStatus = OFFLINE;
   tenants: ArtistTenant[] = [];
   tenantId: string | null = null;
+  /** null until the server confirms the signed-in account's test-auction permission. */
+  testCapability: boolean | null = null;
   publications: PendingPublication[] = [];
+  pendingChange: PendingAuctionChange | null = null;
+  cache: AuctionCache | null = null;
+  siteCertificates: SiteCertificate[] = [];
+  siteCertificateError = '';
+  private started = false;
+  private checking = false;
+  private syncingBids = false;
+  private syncingCertificates = false;
 
   constructor() {
     const transport = createArtistV1Transport(this.native.port, () => this.tenantId);
     this.manager = createAuctionManager(transport, () => typeof navigator === 'undefined' || navigator.onLine);
     const store = this.store;
     this.publications = store ? loadPublications(store) : [];
+    this.pendingChange = store ? readAuctionChange(store) : null;
+    this.cache = store ? readAuctionCache(store) : null;
+  }
+
+  /** Keep the last verified view and check automatically while the app is open. */
+  initialize(): void {
+    if (this.started) return;
+    this.started = true;
+    void this.loadLocalSiteCertificates();
+    void this.checkOnline();
+    setInterval(() => void this.checkOnline(), 60_000);
+    if (typeof window !== 'undefined') window.addEventListener('online', () => void this.checkOnline());
+  }
+
+  private async checkOnline(): Promise<void> {
+    if (this.checking) return;
+    this.checking = true;
+    try {
+      await this.refreshStatus();
+      if (!this.status.signedIn) return;
+      if (!this.tenants.length) await this.loadTenants();
+      if (this.tenantId) await this.loadAuctions();
+      void this.syncSiteCertificates();
+    } catch { /* Offline or unavailable: retain the dated snapshot. */ }
+    finally { this.checking = false; }
   }
 
   private get store(): KeyValueStore | null {
@@ -37,10 +76,11 @@ export class AuctionOnlineService {
 
   get selectedTenant(): ArtistTenant | null { return this.tenants.find(t => t.id === this.tenantId) ?? null; }
   get canPublish(): boolean { return this.status.signedIn && this.selectedTenant?.canPublish === true; }
+  get canPublishSiteCertificates(): boolean { return this.canPublish && this.selectedTenant?.personalSite?.slug === 'mirko-lancerotto'; }
 
   async refreshStatus(): Promise<ConnectionStatus> {
     this.status = await this.native.status();
-    if (!this.status.signedIn) { this.tenants = []; this.tenantId = null; }
+    if (!this.status.signedIn) { this.tenants = []; this.tenantId = null; this.testCapability = null; }
     return this.status;
   }
 
@@ -49,11 +89,56 @@ export class AuctionOnlineService {
     try { this.status = await this.native.signIn(); }
     finally { if (this.status.signingIn) this.status = await this.native.status(); }
     if (this.status.signedIn) await this.loadTenants();
+    if (this.status.signedIn) void this.syncSiteCertificates();
   }
 
   async signOut(): Promise<void> {
     this.status = await this.native.signOut();
-    this.tenants = []; this.tenantId = null;
+    this.tenants = []; this.tenantId = null; this.testCapability = null;
+  }
+
+  async openManagement(): Promise<void> { await this.native.openManagement(); }
+
+  async refreshTestCapability(): Promise<boolean> {
+    this.testCapability = null;
+    const response = await this.native.port({ method:'GET', path:'/api/artist/test-capability', headers:{ Accept:'application/json' } });
+    const allowed = parseTestCapability(response);
+    if (!this.status.signedIn) throw new Error('sign_in_required');
+    this.testCapability = allowed;
+    return allowed;
+  }
+
+  siteCertificate(id:string):SiteCertificate|null { return this.siteCertificates.find(c=>c.certificateId===id) ?? null; }
+
+  async loadLocalSiteCertificates():Promise<void> {
+    try { this.siteCertificates=await invoke<SiteCertificate[]>('site_certificate_list'); }
+    catch { /* Existing certificates and archive remain usable without online state. */ }
+  }
+
+  async queueSiteCertificate(id:string):Promise<void> {
+    const tenantId=this.tenantId;
+    if(!this.canPublishSiteCertificates || !tenantId) throw new Error('tenant_access_denied');
+    await invoke('site_certificate_prepare',{certificateId:id,tenantId});
+    await this.loadLocalSiteCertificates();
+    await this.syncSiteCertificates();
+  }
+
+  async syncSiteCertificates():Promise<void> {
+    if(this.syncingCertificates || !this.canPublishSiteCertificates || !this.tenantId)return;
+    const tenantId=this.tenantId;this.syncingCertificates=true;
+    try {
+      let records=await invoke<SiteCertificate[]>('site_certificate_list');
+      if(this.tenantId!==tenantId)return;
+      this.siteCertificates=records;
+      for(const certificate of records.filter(c=>c.state==='pending' && c.tenantId===tenantId)) {
+        if(!this.canPublishSiteCertificates || this.tenantId!==tenantId)break;
+        try { await invoke('site_certificate_publish',{certificateId:certificate.certificateId}); this.siteCertificateError=''; }
+        catch(error) { this.siteCertificateError=typeof error==='string'?error:'certificate_service_unavailable'; break; }
+      }
+      records=await invoke<SiteCertificate[]>('site_certificate_list');
+      if(this.tenantId===tenantId)this.siteCertificates=records;
+    } catch { this.siteCertificateError='certificate_service_unavailable'; }
+    finally { this.syncingCertificates=false; }
   }
 
   async loadTenants(): Promise<ArtistTenant[]> {
@@ -61,24 +146,75 @@ export class AuctionOnlineService {
     if (response.status === 401) { await this.refreshStatus(); throw new Error('sign_in_required'); }
     if (response.status !== 200) throw new Error('service_unavailable');
     this.tenants = parseTenants(response.body);
+    if (this.cache && !this.tenants.some(t => t.id === this.cache!.tenantId)) {
+      const store = this.store; if (store) clearAuctionCache(store);
+      this.cache = null;
+    }
     if (!this.tenants.some(t => t.id === this.tenantId)) this.tenantId = this.tenants[0]?.id ?? null;
+    try { await this.refreshTestCapability(); } catch { /* Normal auctions stay available; test permission remains unknown. */ }
     return this.tenants;
+  }
+
+  async loadAuctions(): Promise<AuctionSummary[]> {
+    const tenantId = this.tenantId;
+    if (!tenantId || !this.status.signedIn) throw new Error('sign_in_required');
+    const auctions = await this.manager.loadAuctions();
+    if (this.tenantId !== tenantId || !this.status.signedIn || auctions.some(a => a.tenantId !== tenantId))
+      throw new Error('tenant_changed');
+    const store = this.store;
+    try { this.cache = store ? saveAuctionCache(store, tenantId, auctions) : { tenantId, checkedAt:new Date().toISOString(), auctions }; }
+    catch { this.cache = { tenantId, checkedAt:new Date().toISOString(), auctions }; }
+    void this.syncBidSnapshots(tenantId,auctions);
+    return auctions;
+  }
+
+  async savedBids(tenantId:string,auctionId:string):Promise<BidSnapshot|null> {
+    return parseBidSnapshot(await invoke('auction_bid_snapshot_get',{tenantId,auctionId}),tenantId,auctionId);
+  }
+
+  private async syncBidSnapshots(tenantId:string,auctions:AuctionSummary[]):Promise<void> {
+    if (this.syncingBids) return;
+    this.syncingBids=true;
+    try {
+      // Sequential requests keep background checks gentle on the service.
+      for (const auction of auctions) {
+        if (!this.status.signedIn || this.tenantId!==tenantId) break;
+        let saved:BidSnapshot|null=null;
+        try { saved=await this.savedBids(tenantId,auction.auctionId); } catch { /* re-fetch malformed local cache */ }
+        if (saved && saved.auctionVersion>=auction.version) continue;
+        try {
+          const bids=await this.manager.loadBids(auction.auctionId);
+          const current=this.cache?.tenantId===tenantId && this.cache.auctions.find(a=>a.auctionId===auction.auctionId);
+          if (!this.status.signedIn || this.tenantId!==tenantId || !current || current.version!==auction.version) continue;
+          await invoke('auction_bid_snapshot_save',{tenantId,auctionId:auction.auctionId,auctionVersion:auction.version,bids});
+        } catch { /* A failed check never replaces the previous verified copy. */ }
+      }
+    } finally { this.syncingBids=false; }
   }
 
   /**
    * Freezes the reviewed draft into the exact request, journals it, then sends it. The journal entry is kept
    * until the server list shows the auction, so a later retry (even after a restart) reuses key and body.
    */
-  async publish(draft: AuctionDraft, title: string, artwork: Parameters<typeof publicArtworkFrom>[0] = null): Promise<OperationOutcome> {
+  async publish(draft: AuctionDraft, title: string, artwork: Parameters<typeof publicArtworkFrom>[0],
+    target: { destination: AuctionDestination; siteSlug: string | null }): Promise<OperationOutcome> {
     const tenantId = this.tenantId;
     if (!this.canPublish || !tenantId) throw new Error('tenant_not_selected');
+    if (draft.test === true && !(await this.refreshTestCapability())) throw new Error('test_auction_not_authorized');
+    if (!this.canPublish || this.tenantId !== tenantId) throw new Error('tenant_changed');
+    const grantedSite = this.selectedTenant?.personalSite?.slug ?? null;
+    // The target must be explicit, including the reviewed site capability for Auctions-only.
+    const personalSite = publicationChannel(target, grantedSite);
     // Gestionale Opere: a main image is required. It is uploaded first (re-encoded natively, staged 24 hours);
     // the publication then names it, and a retry of the same publication reuses the same request.
     const upload = await this.native.uploadArtworkImage(draft.artworkId);
     if (upload.status === 401) { await this.refreshStatus(); throw new Error('sign_in_required'); }
     if (!upload.imageId) throw new Error(upload.error ?? 'image_upload_failed');
+    // Do not publish under a different profile or capability if it changed while the image was uploaded.
+    if (!this.canPublish || this.tenantId !== tenantId || (this.selectedTenant?.personalSite?.slug ?? null) !== grantedSite)
+      throw new Error('tenant_changed');
     const prepared = preparePreview(draft, tenantId, newIdempotencyKey(), Date.now(),
-      { mainImageId: upload.imageId, artwork: publicArtworkFrom(artwork) });
+      { mainImageId: upload.imageId, artwork: publicArtworkFrom(artwork) }, personalSite);
     return this.send({ artworkId: draft.artworkId, tenantId, title, prepared, operation: null });
   }
 
@@ -86,12 +222,51 @@ export class AuctionOnlineService {
     if (entry.tenantId !== this.tenantId) throw new Error('tenant_changed');
     // A refusal is final for this request: the artist corrects the draft and publishes anew.
     if (entry.operation.state === 'rejected') throw new Error('not_retryable');
+    const body = JSON.parse(entry.prepared.body) as { terms?: { test?: boolean } };
+    if (body.terms?.test === true && !(await this.refreshTestCapability())) throw new Error('test_auction_not_authorized');
+    if (entry.tenantId !== this.tenantId || !this.canPublish) throw new Error('tenant_changed');
     return this.send(entry);
   }
 
   discardPublication(entry: PendingPublication): void {
     const store = this.store;
     if (store) this.publications = dropPublication(store, entry.prepared.idempotencyKey);
+  }
+
+  async changeAuction(auctionId: string, kind: PendingAuctionChange['kind'], body: object): Promise<{ status:number; error:string|null; version:number|null }> {
+    const store = this.store;
+    if (!store || !this.tenantId || !this.selectedTenant?.personalSite) throw new Error('storage_unavailable');
+    if (this.pendingChange) throw new Error('change_pending');
+    const entry:PendingAuctionChange = { tenantId:this.tenantId, auctionId, kind, key:newIdempotencyKey(), body:JSON.stringify(body) };
+    saveAuctionChange(store, entry);
+    this.pendingChange = entry;
+    return this.retryChange();
+  }
+
+  async retryChange(): Promise<{ status:number; error:string|null; version:number|null }> {
+    const entry = this.pendingChange, store = this.store;
+    if (!entry || !store) throw new Error('storage_unavailable');
+    if (entry.tenantId !== this.tenantId || !this.selectedTenant?.personalSite) throw new Error('tenant_changed');
+    const response = await this.native.port({ method:'POST', path:`/api/artist/auctions/${entry.auctionId}/${entry.kind}`,
+      headers:{ 'Content-Type':'application/json', Accept:'application/json', 'Idempotency-Key':entry.key }, body:entry.body });
+    const value = response.body && typeof response.body === 'object' && !Array.isArray(response.body)
+      ? response.body as Record<string,unknown> : {};
+    const error = typeof value['error'] === 'string' ? value['error'] : null;
+    let version:number|null = null;
+    if (response.status === 200 || response.status === 201) {
+      if (value['auctionId'] !== entry.auctionId || typeof value['version'] !== 'number'
+          || !Number.isSafeInteger(value['version']) || value['version'] < 0) throw new Error('invalid_response');
+      version = value['version'];
+    }
+    if (response.status >= 400 && response.status < 500 && ![401,408,429].includes(response.status)) {
+      clearAuctionChange(store); this.pendingChange = null;
+    }
+    return { status:response.status, error, version };
+  }
+
+  confirmChange(): void {
+    const store=this.store; if (!store) throw new Error('storage_unavailable');
+    clearAuctionChange(store); this.pendingChange=null;
   }
 
   private async send(entry: Omit<PendingPublication, 'operation'> & { operation: PendingPublication['operation'] | null }): Promise<OperationOutcome> {

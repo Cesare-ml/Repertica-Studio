@@ -3657,7 +3657,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "repertica-studio"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3667,8 +3667,10 @@ dependencies = [
  "keyring",
  "lettre",
  "mailparse",
+ "minisign-verify",
  "native-tls",
  "reqwest",
+ "ring",
  "rusqlite",
  "rustls",
  "serde",
@@ -3681,6 +3683,7 @@ dependencies = [
  "tauri-plugin-os",
  "tauri-plugin-updater",
  "tempfile",
+ "tokio",
  "toml_edit 0.22.27",
  "uuid",
 ]

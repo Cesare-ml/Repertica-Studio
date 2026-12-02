@@ -67,7 +67,7 @@ fn deletion_revision(conn: &Connection, column: &str, id: &str) -> Result<String
         format!("SELECT a.* FROM sale_allocations a JOIN sales s ON s.id=a.sale_id WHERE s.{column}=?1 ORDER BY a.sale_id,a.part_id"),
         format!("SELECT i.* FROM sale_installments i JOIN sales s ON s.id=i.sale_id WHERE s.{column}=?1 ORDER BY i.id"),
         format!("SELECT f.* FROM sale_finances f JOIN sales s ON s.id=f.sale_id WHERE s.{column}=?1 ORDER BY f.sale_id"),
-        format!("SELECT a.id,a.title,c.id,c.name FROM sales s JOIN artworks a ON a.id=s.artwork_id JOIN collectors c ON c.id=s.collector_id WHERE s.{column}=?1 ORDER BY s.id"),
+        format!("SELECT a.id,a.title,c.id,c.name FROM sales s JOIN artworks a ON a.id=s.artwork_id LEFT JOIN collectors c ON c.id=s.collector_id WHERE s.{column}=?1 ORDER BY s.id"),
     ]);
     for sql in queries {
         field(&mut digest, 3, sql.as_bytes());
@@ -103,8 +103,8 @@ pub(crate) fn verify_revision(actual: &DeletionImpact, expected: Option<&str>) -
 fn sales_of(conn: &Connection, column: &str, id: &str) -> Result<(Vec<SaleImpact>, i64, i64), String> {
     let sales = {
         let mut statement = conn.prepare(&format!(
-            "SELECT a.title,c.name,s.amount_cents,s.sold_at FROM sales s
-             JOIN artworks a ON a.id=s.artwork_id JOIN collectors c ON c.id=s.collector_id
+            "SELECT a.title,COALESCE(c.name,'—'),s.amount_cents,s.sold_at FROM sales s
+             JOIN artworks a ON a.id=s.artwork_id LEFT JOIN collectors c ON c.id=s.collector_id
              WHERE s.{column}=?1 ORDER BY s.sold_at,s.created_at,s.id")).map_err(err)?;
         let rows = statement.query_map(params![id], |r| Ok(SaleImpact {
             artwork_title: r.get(0)?, collector_name: r.get(1)?, amount_cents: r.get(2)?, sold_at: r.get(3)? }))
@@ -164,8 +164,8 @@ pub(crate) fn remove_sales(tx: &Transaction, column: &str, id: &str) -> Result<V
         tx.execute("DELETE FROM sale_receipt_attachments WHERE receipt_id IN (SELECT id FROM sale_receipts WHERE sale_id=?1)", params![sale]).map_err(err)?;
         tx.execute("DELETE FROM sale_receipts WHERE sale_id=?1", params![sale]).map_err(err)?;
         let deleted = tx.execute("DELETE FROM sales WHERE id=?1", params![sale]).map_err(err)?;
-        let still_present: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sales WHERE id=?1 OR artwork_id=?2)",
-            params![sale, artwork], |r| r.get(0)).map_err(err)?;
+        let still_present: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sales WHERE id=?1)",
+            params![sale], |r| r.get(0)).map_err(err)?;
         if deleted != 1 || still_present {
             return Err("Vendita non eliminata completamente: verifica l'archivio SQLite".into());
         }

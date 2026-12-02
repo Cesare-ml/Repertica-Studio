@@ -3,7 +3,7 @@
  * Filename suggestions are stable and translated by UI messages, not by the
  * OS locale: importing these CSVs back is intentionally NOT supported.
  */
-export type CsvRegisterKind = 'artworks' | 'gallery' | 'collectors' | 'collector_photos' | 'raw_files' | 'certificates' | 'sales' | 'balances' | 'receipts' | 'expenses' | 'allocations' | 'installments';
+export type CsvRegisterKind = 'artworks' | 'gallery' | 'collectors' | 'collector_photos' | 'raw_files' | 'certificates' | 'sales' | 'transfers' | 'balances' | 'receipts' | 'expenses' | 'allocations' | 'installments';
 
 export interface CsvRegisterOption {
   title: string;
@@ -46,6 +46,9 @@ export const csvRegisterOptions: Record<CsvRegisterKind, CsvRegisterOption> = {
     title: 'Esporta vendite CSV',
     filename: 'vendite',
     success: 'Registro vendite esportato in CSV locale.'
+  },
+  transfers: {
+    title:'Esporta donazioni e scambi CSV', filename:'trasferimenti', success:'Donazioni e scambi esportati in CSV locale.'
   },
   balances: {
     title: 'Esporta saldi vendite CSV',

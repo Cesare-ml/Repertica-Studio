@@ -2,7 +2,8 @@
  * Local auction drafts. They are marked local, hold only the public fields chosen for one artwork and are
  * never sent anywhere by this module. Persistence goes through an injectable key/value store.
  */
-import { IF_UNPAID, PAYMENT_DAYS_DEFAULT, PAYMENT_DAYS_MAX, PAYMENT_DAYS_MIN, type AuctionDraft, type IfUnpaid } from './auction-preview';
+import { AUCTION_DESTINATIONS, IF_UNPAID, PAYMENT_DAYS_DEFAULT, PAYMENT_DAYS_MAX, PAYMENT_DAYS_MIN,
+  type AuctionDestination, type AuctionDraft, type IfUnpaid } from './auction-preview';
 import { WINNER_MODES, type SavedBankDetails, type WinnerMode } from './auction-winner-email';
 
 export interface KeyValueStore {
@@ -35,6 +36,8 @@ function isDraft(value: unknown): value is LocalAuctionDraft {
     && (d['winnerMode'] === undefined || WINNER_MODES.includes(d['winnerMode'] as WinnerMode))
     && (d['winnerSubject'] === undefined || str(d['winnerSubject'], 300))
     && (d['winnerBody'] === undefined || str(d['winnerBody'], 6000))
+    && (d['alsoRepertica'] === undefined || typeof d['alsoRepertica'] === 'boolean')
+    && (d['destination'] === undefined || AUCTION_DESTINATIONS.includes(d['destination'] as AuctionDestination))
     && (d['paymentDays'] === undefined || d['paymentDays'] === null || days(d['paymentDays']))
     && (d['ifUnpaid'] === undefined || IF_UNPAID.includes(d['ifUnpaid'] as IfUnpaid))
     && (d['test'] === undefined || typeof d['test'] === 'boolean');
@@ -63,7 +66,9 @@ function pick(d: LocalAuctionDraft): LocalAuctionDraft {
     startsAt: d.startsAt, endsAt: d.endsAt, startingAmount: d.startingAmount,
     minimumIncrementAmount: d.minimumIncrementAmount, reserveAmount: d.reserveAmount ?? null,
     artistEmail: d.artistEmail ?? '', winnerMode: d.winnerMode ?? 'contact_privately', winnerSubject: d.winnerSubject ?? '',
-    winnerBody: d.winnerBody ?? '', paymentDays: d.paymentDays ?? PAYMENT_DAYS_DEFAULT, ifUnpaid: d.ifUnpaid ?? 'second_bidder',
+    winnerBody: d.winnerBody ?? '', alsoRepertica: d.alsoRepertica === true,
+    ...(d.destination !== undefined ? { destination: d.destination } : {}),
+    paymentDays: d.paymentDays === undefined ? PAYMENT_DAYS_DEFAULT : d.paymentDays, ifUnpaid: d.ifUnpaid ?? 'second_bidder',
     ...(d.test === true ? { test: true } : {}), local: true, updatedAt: d.updatedAt };
 }
 

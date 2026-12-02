@@ -55,7 +55,7 @@ const PIXELS_PER_MM = 96 / 25.4;
               <span class="cd-thumb-box" aria-hidden="true">
                 <span class="cd-frame cd-thumb" [style.width.px]="thumb.width" [style.height.px]="thumb.height">
                   <span class="cd-scale" [style.transform]="'scale(' + thumb.scale + ')'">
-                    <rp-certificate-sheet [certificate]="certificate" [snapshot]="snapshot" [image]="image" [layout]="card.layout"></rp-certificate-sheet>
+                    <rp-certificate-sheet [certificate]="certificate" [snapshot]="snapshot" [image]="image" [layout]="card.layout" [verification]="verification"></rp-certificate-sheet>
                   </span>
                 </span>
               </span>
@@ -81,7 +81,7 @@ const PIXELS_PER_MM = 96 / 25.4;
       <div class="cd-stage">
         <div class="cd-frame cd-page" [style.width.px]="preview.width" [style.height.px]="preview.height">
           <div class="cd-scale" [style.transform]="'scale(' + preview.scale + ')'">
-            <rp-certificate-sheet [certificate]="certificate" [snapshot]="snapshot" [image]="image" [layout]="view"></rp-certificate-sheet>
+            <rp-certificate-sheet [certificate]="certificate" [snapshot]="snapshot" [image]="image" [layout]="view" [verification]="verification"></rp-certificate-sheet>
           </div>
         </div>
       </div>
@@ -91,6 +91,7 @@ export class CertificateDesignerComponent implements OnChanges {
   @Input({ required: true }) certificate!: Certificate;
   @Input({ required: true }) snapshot!: Artwork;
   @Input() image: string | null = null;
+  @Input() verification: import('./models').SiteCertificate | null = null;
   @Input() layout: CertificateLayout = DEFAULT_CERTIFICATE_LAYOUT;
   @Input() language: AppLanguage = 'en';
   @Output() layoutChange = new EventEmitter<CertificateLayout>();

@@ -32,6 +32,57 @@ fn save(db: &Database, value: &Value, owner: i64, cover: Option<&[u8]>) -> Resul
 }
 
 #[test]
+fn legacy_digests_and_new_english_fields_preserve_local_edits() {
+    let (_dir, db) = fixture();
+    let mut remote = row(9, 11, "Opera");
+    let old_work = Work::read(&remote, 11).unwrap();
+    let old_digest = old_work.legacy_digest().unwrap();
+    assert!(matches!(apply(&db, 11, &old_work, &old_digest, None), Ok(Action::New)));
+    remote["titolo_en"] = Value::Null;
+    remote["descrizione_en"] = Value::Null;
+    let work = Work::read(&remote, 11).unwrap();
+    // This is the exact struct layout used by previous releases, with neither
+    // multilingual field. It must hash identically even if JSON ordering changes.
+    #[derive(Serialize)]
+    struct PreviousWork<'a> {
+        id: i64, code: &'a Option<String>, title: &'a String, year: &'a Option<String>,
+        technique: &'a Option<String>, support: &'a Option<String>, description: &'a Option<String>,
+        width: Option<f64>, height: Option<f64>, depth: Option<f64>, cover: Option<i64>,
+        media_revision: &'a Option<String>, status: &'a String, signed: bool, framed: bool, varnish: bool,
+    }
+    let previous = PreviousWork { id: work.id, code: &work.code, title: &work.title, year: &work.year,
+        technique: &work.technique, support: &work.support, description: &work.description,
+        width: work.width, height: work.height, depth: work.depth, cover: work.cover,
+        media_revision: &work.media_revision, status: &work.status, signed: work.signed, framed: work.framed, varnish: work.varnish };
+    let previous_digest = format!("{:x}", Sha256::digest(serde_json::to_vec(&previous).unwrap()));
+    assert_eq!(work.legacy_digest().unwrap(), previous_digest);
+    assert!(matches!(apply(&db, 11, &work, &work.digest().unwrap(), None), Ok(Action::Same)));
+    db.conn.lock().unwrap().execute("UPDATE artworks SET title_en='Local',updated_at='edited'", []).unwrap();
+    assert!(matches!(apply(&db, 11, &work, &work.digest().unwrap(), None), Ok(Action::Conflict)));
+    let title: Option<String> = db.conn.lock().unwrap().query_row("SELECT title_en FROM artworks", [], |r| r.get(0)).unwrap();
+    assert_eq!(title.as_deref(), Some("Local"));
+}
+
+#[test]
+fn download_imports_english_and_preserves_languages_unknown_to_online() {
+    let (_dir, db) = fixture();
+    let mut remote = row(10, 11, "Opera");
+    remote["titolo_en"] = json!("Landscape");
+    remote["descrizione_en"] = json!("Description");
+    assert!(matches!(save(&db, &remote, 11, None), Ok(Action::New)));
+    let conn = db.conn.lock().unwrap();
+    let (id, title): (String,Option<String>) = conn.query_row("SELECT id,title_en FROM artworks", [], |r| Ok((r.get(0)?,r.get(1)?))).unwrap();
+    assert_eq!(title.as_deref(), Some("Landscape"));
+    conn.execute("INSERT INTO artwork_translations(artwork_id,language,title) VALUES(?1,'fr','Paysage')", [&id]).unwrap();
+    drop(conn);
+    remote["titolo"] = json!("Opera aggiornata");
+    assert!(matches!(save(&db, &remote, 11, None), Ok(Action::Update(..))));
+    let conn = db.conn.lock().unwrap();
+    let title: String = conn.query_row("SELECT title FROM artwork_translations WHERE artwork_id=?1 AND language='fr'", [&id], |r| r.get(0)).unwrap();
+    assert_eq!(title, "Paysage");
+}
+
+#[test]
 fn imported_cover_and_mapping_survive_an_offline_backup_restore() {
     let (dir, db) = fixture();
     let remote = row(1, 11, "Paesaggio");

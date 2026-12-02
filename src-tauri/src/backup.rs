@@ -341,6 +341,40 @@ fn validate_snapshot(path: &Path) -> Result<(i64, [i64; 4], Vec<String>), String
     if schema >= 2 { validate_sale_finances(&conn)?; validate_expense_dates(&conn)?; validate_expense_amounts(&conn)?; }
     // Legacy schemas 1-3 have no sale_receipts table: never infer payments.
     if schema >= 4 { validate_receipt_balances(&conn)?; validate_receipt_dates(&conn)?; }
+    if schema >= 25 {
+        let mut s=conn.prepare("SELECT verification_token,verification_url,verification_code,snapshot_json,content_hash,state,published_at FROM site_certificate_publications").map_err(error)?;
+        let rows=s.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?,r.get::<_,Option<String>>(6)?))).map_err(error)?;
+        for row in rows {
+            let (token,url,code,raw,hash,state,published)=row.map_err(error)?;
+            let value:serde_json::Value=serde_json::from_str(&raw).map_err(|_|"Dati del certificato online non validi".to_string())?;
+            if token.len()!=43 || !token.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-')
+                || ![format!("https://www.mirkolancerotto.it/it/certificati/{token}"),format!("https://www.mirkolancerotto.it/en/certificates/{token}")].contains(&url)
+                || value.get("verificationToken").and_then(|v|v.as_str())!=Some(token.as_str())
+                || value.get("verificationUrl").and_then(|v|v.as_str())!=Some(url.as_str())
+                || value.get("verificationCode").and_then(|v|v.as_str())!=Some(code.as_str())
+                || format!("{:x}",Sha256::digest(raw.as_bytes()))!=hash
+                || !matches!(state.as_str(),"pending"|"published") || (state=="published" && published.is_none()) {
+                return Err("Il certificato collegato al sito non supera la verifica".into());
+            }
+        }
+    }
+    if schema >= 26 {
+        let missing:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM certificate_import_sources l LEFT JOIN imported_business_history h ON h.source=l.source AND h.source_owner=l.source_owner AND h.kind='certificate' AND h.source_id=l.source_id WHERE h.source_id IS NULL)",[],|r|r.get(0)).map_err(error)?;
+        if missing{return Err("Il backup non contiene i dati originali di un certificato integrato".into());}
+    }
+    if schema >= 27 {
+        let missing:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM sale_import_details d LEFT JOIN imported_business_history h ON h.source=d.source AND h.source_owner=d.source_owner AND h.kind='sale' AND h.source_id=d.source_id WHERE d.source='gestionale-opere' AND h.source_id IS NULL) OR EXISTS(SELECT 1 FROM artwork_transfers t LEFT JOIN imported_business_history h ON h.source=t.source AND h.source_owner=t.source_owner AND h.kind='sale' AND h.source_id=t.source_id WHERE t.source='gestionale-opere' AND h.source_id IS NULL)",[],|r|r.get(0)).map_err(error)?;
+        if missing{return Err("Il backup non contiene i dati originali di un movimento integrato".into());}
+    }
+    if schema >= 28 {
+        let missing:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM studio_auctions a LEFT JOIN imported_auction_history h ON h.source=a.source AND h.source_owner=a.source_owner AND h.source_id=a.source_id WHERE h.source_id IS NULL)",[],|r|r.get(0)).map_err(error)?;
+        if missing{return Err("Il backup non contiene i dati originali di un'asta integrata".into());}
+        for sql in ["SELECT h.payload_json,h.payload_sha256 FROM imported_business_history h WHERE EXISTS(SELECT 1 FROM certificate_import_sources l WHERE h.kind='certificate' AND l.source=h.source AND l.source_owner=h.source_owner AND l.source_id=h.source_id) OR EXISTS(SELECT 1 FROM sale_import_details d WHERE h.kind='sale' AND d.source=h.source AND d.source_owner=h.source_owner AND d.source_id=h.source_id) OR EXISTS(SELECT 1 FROM artwork_transfers t WHERE h.kind='sale' AND t.source=h.source AND t.source_owner=h.source_owner AND t.source_id=h.source_id)", "SELECT h.payload_json,h.payload_sha256 FROM imported_auction_history h WHERE EXISTS(SELECT 1 FROM studio_auctions a WHERE a.source=h.source AND a.source_owner=h.source_owner AND a.source_id=h.source_id)"] {
+            let mut s=conn.prepare(sql).map_err(error)?;
+            let rows=s.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(error)?;
+            for row in rows {let (raw,sha)=row.map_err(error)?;if format!("{:x}",Sha256::digest(raw.as_bytes()))!=sha{return Err("Il backup contiene dati originali importati alterati".into());}}
+        }
+    }
     let mut counts = [0_i64; 4];
     for (i, table) in ["artworks", "collectors", "sales", "certificates"].iter().enumerate() {
         counts[i] = conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0)).map_err(error)?;
@@ -398,6 +432,11 @@ fn validate_snapshot(path: &Path) -> Result<(i64, [i64; 4], Vec<String>), String
     if schema >= 6 {
         let mut attachments = conn.prepare("SELECT media_path FROM sale_receipt_attachments").map_err(error)?;
         references.extend(attachments.query_map([], |r| r.get::<_, String>(0)).map_err(error)?
+            .collect::<Result<Vec<_>, _>>().map_err(error)?);
+    }
+    if schema >= 23 {
+        let mut pdfs = conn.prepare("SELECT original_pdf FROM imported_business_history WHERE original_pdf IS NOT NULL").map_err(error)?;
+        references.extend(pdfs.query_map([], |r| r.get::<_, String>(0)).map_err(error)?
             .collect::<Result<Vec<_>, _>>().map_err(error)?);
     }
     // Certificates freeze the cover at issue time. After replacing the live
@@ -542,6 +581,23 @@ pub fn inspect_backup_core(folder: &Path) -> Result<BackupSummary, String> {
     if schema != manifest.schema_version { return Err("Inconsistent backup schema version".into()); }
     if schema >= 6 {
         validate_receipt_attachment_evidence(&directory.join(DB_FILE), &directory, &manifest.files)?;
+    }
+    if schema >= 23 {
+        let conn=Connection::open_with_flags(directory.join(DB_FILE),OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(error)?;
+        let mut s=conn.prepare("SELECT original_pdf,original_pdf_sha256 FROM imported_business_history WHERE original_pdf IS NOT NULL OR original_pdf_sha256 IS NOT NULL").map_err(error)?;
+        let rows=s.query_map([],|r|Ok((r.get::<_,Option<String>>(0)?,r.get::<_,Option<String>>(1)?))).map_err(error)?;
+        let by_path:HashMap<&str,&FileRecord>=manifest.files.iter().map(|v|(v.path.as_str(),v)).collect();
+        for row in rows {
+            let (path,sha)=row.map_err(error)?;
+            let (path,sha)=match (path,sha) { (Some(p),Some(s))=>(p,s), _=>return Err("Metadati del PDF originale incompleti".into()) };
+            if !valid_record_path(&path) || path != format!("media/certificate-{sha}.pdf") || sha.len()!=64 || !sha.bytes().all(|b|b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+                return Err("Percorso del PDF originale non valido".into());
+            }
+            let f=by_path.get(path.as_str()).ok_or("PDF originale assente dal backup")?;
+            if f.sha256 != sha { return Err("Il PDF originale non corrisponde al certificato".into()); }
+            let mut header=[0_u8;5]; File::open(directory.join(&path)).map_err(error)?.read_exact(&mut header).map_err(error)?;
+            if &header!=b"%PDF-" { return Err("PDF originale non valido".into()); }
+        }
     }
     for ref_path in references {
         if !seen.contains(&ref_path) {
@@ -791,6 +847,29 @@ mod tests {
         let count: i64 = conn.query_row("SELECT count(*) FROM collectors",[],|r|r.get(0)).unwrap();
         assert_eq!(count, 1);
         assert_eq!(fs::read(db.directory.join("media/example.png")).unwrap(), vec![1,2,3,4]);
+    }
+    #[test]
+    fn artwork_translations_survive_backup_and_restore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = db::open(tmp.path().join("active")).unwrap();
+        seed(&db);
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("UPDATE artworks SET title_en='Landscape',description_en='English' WHERE id='a'", []).unwrap();
+            conn.execute("INSERT INTO artwork_translations(artwork_id,language,title,description) VALUES('a','fr','Paysage','Texte')", []).unwrap();
+        }
+        let destination = tmp.path().join("external"); fs::create_dir(&destination).unwrap();
+        let backup = create_backup_core(&db, &destination).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("UPDATE artworks SET title_en='Changed' WHERE id='a'", []).unwrap();
+            conn.execute("DELETE FROM artwork_translations WHERE artwork_id='a'", []).unwrap();
+        }
+        restore_backup_core(&db, Path::new(&backup.directory)).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let english: String = conn.query_row("SELECT title_en FROM artworks WHERE id='a'", [], |r| r.get(0)).unwrap();
+        let french: String = conn.query_row("SELECT title FROM artwork_translations WHERE artwork_id='a' AND language='fr'", [], |r| r.get(0)).unwrap();
+        assert_eq!((english.as_str(), french.as_str()), ("Landscape", "Paysage"));
     }
     #[test]
     fn gallery_order_survives_verified_backup_and_restore() {
@@ -1600,6 +1679,40 @@ mod tests {
     }
 
     #[test]
+    fn imported_certificate_pdf_remains_required_and_hash_checked() {
+        let tmp=tempfile::tempdir().unwrap();
+        let db=db::open(tmp.path().join("active")).unwrap();
+        seed(&db);
+        let bytes=b"%PDF-1.7\nOriginal certificate";
+        let sha=format!("{:x}",Sha256::digest(bytes));
+        let relative=format!("media/certificate-{sha}.pdf");
+        fs::write(db.directory.join(&relative),bytes).unwrap();
+        db.conn.lock().unwrap().execute("INSERT INTO imported_business_history
+            (source,source_owner,kind,source_id,artwork_id,payload_json,payload_sha256,original_pdf,original_pdf_sha256,imported_at)
+            VALUES('gestionale-opere','1','certificate','10','a','{}','hash',?1,?2,'now')",params![relative,sha]).unwrap();
+        let dest=tmp.path().join("backups"); fs::create_dir(&dest).unwrap();
+        let backup=create_backup_core(&db,&dest).unwrap(); let folder=Path::new(&backup.directory);
+        assert!(inspect_backup_core(folder).unwrap().verified);
+        fs::write(folder.join(&relative),b"%PDF-1.7\nAltered document").unwrap();
+        refresh_manifest_record(folder,&relative);
+        assert!(inspect_backup_core(folder).is_err());
+    }
+
+    #[test]
+    fn modified_site_certificate_snapshot_is_rejected_even_if_manifest_is_rehashed() {
+        let tmp=tempfile::tempdir().unwrap();let db=db::open(tmp.path().join("active")).unwrap();seed(&db);
+        { let c=db.conn.lock().unwrap();
+          c.execute("INSERT INTO certificates(id,artwork_id,serial,issued_at,artist_name,snapshot_json,created_at,language) VALUES('cert','a','RS-1','2026-11-28','Artist',?1,'now','it')",
+            [r#"{"title":"Opera","code":"R-1","year":"2026"}"#]).unwrap();
+          crate::site_certificates::prepare(&c,"cert","artist").unwrap(); }
+        let dest=tmp.path().join("backups");fs::create_dir(&dest).unwrap();let backup=create_backup_core(&db,&dest).unwrap();
+        let folder=Path::new(&backup.directory);assert!(inspect_backup_core(folder).unwrap().verified);
+        {let snapshot=Connection::open(folder.join(DB_FILE)).unwrap();snapshot.execute("UPDATE site_certificate_publications SET snapshot_json='{}'",[]).unwrap();}
+        refresh_manifest_record(folder,DB_FILE);
+        assert!(inspect_backup_core(folder).is_err());
+    }
+
+    #[test]
     fn rehashed_sqlite_receipt_metadata_is_rejected_without_touching_live_archive() {
         let tmp = tempfile::tempdir().unwrap();
         let db = db::open(tmp.path().join("active")).unwrap();
@@ -1833,5 +1946,16 @@ mod tests {
         recover_interrupted_restore(&data_dir).unwrap();
         assert!(data_dir.join(DB_FILE).is_file());
         assert!(!rollback.exists());
+    }
+    #[test]
+    #[ignore = "requires a pre-made SQLite copy in REPERTICA_REHEARSAL_DB"]
+    fn integrated_real_copy_passes_backup_database_validation() {
+        let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join(DB_FILE);
+        std::fs::copy(std::env::var_os("REPERTICA_REHEARSAL_DB").unwrap(),&path).unwrap();
+        let db=db::open(tmp.path().into()).unwrap();
+        db.conn.lock().unwrap().execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();drop(db);
+        let (version,counts,refs)=validate_snapshot(&path).unwrap();
+        assert_eq!(version,crate::db::SCHEMA_VERSION);assert_eq!(counts[2],27);assert_eq!(counts[3],11);
+        assert_eq!(refs.iter().filter(|p|p.starts_with("media/certificate-")&&p.ends_with(".pdf")).count(),11);
     }
 }

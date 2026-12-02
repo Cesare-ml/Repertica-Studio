@@ -1,11 +1,14 @@
 import { WINNER_BODY_MAX, WINNER_BODY_MIN, WINNER_MODES, WINNER_SUBJECT_MAX, type WinnerMode } from './auction-winner-email';
 
-/** What may happen when the winner does not pay by the deadline (owner decision, 28 November 2026). */
+/** Payment policy used by published auctions. */
 export type IfUnpaid = 'second_bidder' | 'cancel_sale';
 export const IF_UNPAID: readonly IfUnpaid[] = ['second_bidder', 'cancel_sale'];
 export const PAYMENT_DAYS_MIN = 1;
 export const PAYMENT_DAYS_MAX = 30;
 export const PAYMENT_DAYS_DEFAULT = 7;
+/** The chosen public destinations; a personal site is separately authorized by the server. */
+export type AuctionDestination = 'personal' | 'auctions' | 'both';
+export const AUCTION_DESTINATIONS: readonly AuctionDestination[] = ['personal', 'auctions', 'both'];
 
 /**
  * Offline-only boundary for one explicitly selected artwork. No transport or credentials.
@@ -27,11 +30,48 @@ export interface AuctionDraft {
   winnerMode?: WinnerMode;
   winnerSubject?: string;
   winnerBody?: string;
-  /** Days the winner has to pay after the close (1 to 30) and what happens if they do not. */
   paymentDays?: number | null;
   ifUnpaid?: IfUnpaid;
-  /** A test auction: not listed anywhere, reached only by its link, outside the beta capacity (owner decision, 28 November 2026). */
   test?: boolean;
+  /** Absent in older drafts: keep their previous site / alsoRepertica behavior. */
+  destination?: AuctionDestination;
+  alsoRepertica?: boolean;
+}
+
+export function auctionDestination(draft: Pick<AuctionDraft, 'destination' | 'alsoRepertica'>, hasPersonalSite: boolean): AuctionDestination {
+  if (draft.destination !== undefined) {
+    if (!AUCTION_DESTINATIONS.includes(draft.destination)) throw new Error('invalid_destination');
+    return draft.destination;
+  }
+  return hasPersonalSite ? (draft.alsoRepertica === true ? 'both' : 'personal') : 'auctions';
+}
+
+export function destinationSite(destination: AuctionDestination, slug: string | null): { slug: string; alsoRepertica: boolean } | undefined {
+  if (!AUCTION_DESTINATIONS.includes(destination)) throw new Error('invalid_destination');
+  if (destination === 'auctions') return undefined;
+  if (!slug) throw new Error('personal_site_unavailable');
+  return { slug, alsoRepertica: destination === 'both' };
+}
+
+/** Test auctions must not be linked to a personal-site channel on the server. */
+export function validateTestChannel(draft: Pick<AuctionDraft, 'test'>, personalSite: unknown): void {
+  if (draft.test === true && personalSite) throw new Error('test_personal_site_unavailable');
+}
+
+/** Use only the capability that was reviewed for the current authenticated profile. */
+export function publicationChannel(target: { destination: AuctionDestination; siteSlug: string | null } | null | undefined,
+  grantedSite: string | null): { slug: string; alsoRepertica: boolean } | undefined {
+  if (!target || target.siteSlug !== grantedSite) throw new Error('tenant_changed');
+  return destinationSite(target.destination, target.siteSlug);
+}
+
+export function destinationLabel(destination: AuctionDestination): string {
+  switch (destination) {
+    case 'personal': return 'Solo sito personale';
+    case 'auctions': return 'Solo Repertica Auctions';
+    case 'both': return 'Sito personale e Repertica Auctions';
+    default: throw new Error('invalid_destination');
+  }
 }
 
 /** Public artwork details shown on the auction page (Gestionale Opere), taken from the archive. */
@@ -113,9 +153,9 @@ export function winnerTerms(draft: AuctionDraft) {
   return { artistEmail: email.toLowerCase(), winner: { mode, subject, body } };
 }
 
-/** Payment terms: whole days from 1 to 30 (sent as hours) and one of the two outcomes, validated as the server does. */
+/** Whole payment days and the outcome when the winner does not pay. */
 export function paymentTerms(draft: AuctionDraft): { windowHours: number; ifUnpaid: IfUnpaid } {
-  const days = draft.paymentDays ?? PAYMENT_DAYS_DEFAULT;
+  const days = draft.paymentDays === undefined ? PAYMENT_DAYS_DEFAULT : draft.paymentDays;
   if (typeof days !== 'number' || !Number.isSafeInteger(days) || days < PAYMENT_DAYS_MIN || days > PAYMENT_DAYS_MAX) throw new Error('invalid_payment_days');
   const ifUnpaid = draft.ifUnpaid ?? 'second_bidder';
   if (!IF_UNPAID.includes(ifUnpaid)) throw new Error('invalid_if_unpaid');
@@ -127,10 +167,13 @@ export function paymentTerms(draft: AuctionDraft): { windowHours: number; ifUnpa
  * A changed payload is a new attempt, not a retry. Never queue automatic publication.
  */
 export function preparePreview(draft: AuctionDraft, tenantId: string, idempotencyKey: string,
-  now: number = Date.now(), media?: PublicationMedia): PreparedPreview {
+  now: number = Date.now(), media?: PublicationMedia, personalSite?: { slug: string; alsoRepertica: boolean }): PreparedPreview {
+  validateTestChannel(draft, personalSite);
   if (!draft.artworkId) throw new Error('artwork_not_selected');
   if (!/^[A-Za-z0-9_-]{3,80}$/.test(tenantId)) throw new Error('invalid_tenant');
   if (!/^[A-Za-z0-9_-]{16,96}$/.test(idempotencyKey)) throw new Error('invalid_idempotency_key');
+  if (personalSite && (typeof personalSite.slug !== 'string' || personalSite.slug.length > 100
+      || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(personalSite.slug) || typeof personalSite.alsoRepertica !== 'boolean')) throw new Error('invalid_personal_site');
   if (draft.title.trim().length < 3 || draft.title.length > 160) throw new Error('invalid_title');
   if (draft.description.length > 1500) throw new Error('invalid_description');
   const start = utc(draft.startsAt), end = utc(draft.endsAt);
@@ -151,6 +194,7 @@ export function preparePreview(draft: AuctionDraft, tenantId: string, idempotenc
       startingAmount, incrementAmount: cents(draft.minimumIncrementAmount), ...(reserve === null ? {} : { reserveAmount: reserve }) },
     details: { title: draft.title.trim(), description: draft.description.trim() },
     terms,
+    ...(personalSite ? { personalSite: { site: personalSite.slug, alsoRepertica: personalSite.alsoRepertica } } : {}),
     ...(media ? { images: { main: media.mainImageId }, ...(artwork && Object.keys(artwork).length ? { artwork } : {}) } : {}),
   });
   if (new TextEncoder().encode(body).length > 8192) throw new Error('payload_too_large');

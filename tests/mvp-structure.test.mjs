@@ -9,7 +9,7 @@ test('no cloud or Sites dependency in runtime', () => {
   const api = get('src/app/api.ts');
   assert.doesNotMatch(api, /fetch\(|axios|http:\/\/|https:\/\//);
   assert.doesNotMatch(cargo, /sqlx|postgres|aws-sdk/);
-  // These optional actions run only when the artist opens them. The local archive works offline.
+  // The archive is local. These two network actions run only when an artist requests them.
   const sources = readdirSync(new URL('../src-tauri/src/', import.meta.url)).filter(file => file.endsWith('.rs'));
   for (const file of sources.filter(file => !['auction_online.rs', 'studio_download.rs'].includes(file))) {
     assert.doesNotMatch(get('src-tauri/src/' + file), /reqwest|rustls/, file);
@@ -224,7 +224,7 @@ test('pictures always go through the library and can be edited right after they 
   const html = get('src/app/app.component.html');
   assert.match(ui, /importToLibrary/);
   assert.match(ui, /openPhotoEditor/);
-  const pickCover = ui.slice(ui.indexOf('async pickCover()'), ui.indexOf('async pickGalleryPhotos()'));
+  const pickCover = ui.slice(ui.indexOf('async pickCover('), ui.indexOf('async pickGalleryPhotos('));
   assert.ok(pickCover.includes('importToLibrary') && pickCover.includes('openPhotoEditor'), 'the editor opens right after the cover is chosen');
   assert.doesNotMatch(ui, /saveArtworkImageFromPath|addArtworkGalleryImageFromPath/, 'no path-based shortcut around the library');
   assert.match(html, /<rp-media-editor/);

@@ -5,8 +5,8 @@
 //!   `repertica-desktop-auctions` registered in the Studio provider. No secret is embedded in the app.
 //! * Artist API: a native HTTP port restricted to the fixed Auctions origin and to the artist-v1 paths.
 //!
-//! The access token lives only in this process' memory: it is never returned to the webview, logged or
-//! written to disk, and it is forgotten on sign-out, expiry, a 401 answer or restart. Nothing is reachable
+//! Access tokens live only in process memory. The device-bound refresh credential and its private key are
+//! stored in the OS credential vault; neither is returned to the webview or logged. Nothing is reachable
 //! until `ONLINE_ENABLED` is switched on (production provider and service deployed) or, in debug builds
 //! only, loopback development origins are configured (`REPERTICA_DEV_STUDIO_ORIGIN`,
 //! `REPERTICA_DEV_AUCTIONS_ORIGIN`). Debug builds can also hand the login page to a test browser through
@@ -63,7 +63,7 @@ impl Endpoints {
         (loopback_origin(&studio) && loopback_origin(&auctions)).then_some(Self { studio, auctions })
     }
 
-    fn current() -> Option<Self> {
+    pub(crate) fn current() -> Option<Self> {
         // Debug builds pointed at local services use them; otherwise the production services, when enabled.
         Self::development().or_else(|| ONLINE_ENABLED.then(Self::production))
     }
@@ -84,6 +84,7 @@ pub struct AuctionSession {
     token: Mutex<Option<Token>>,
     generation: Arc<AtomicU64>,
     signing_in: Arc<AtomicBool>,
+    refresh_lock: tokio::sync::Mutex<()>,
 }
 
 impl AuctionSession {
@@ -104,11 +105,11 @@ impl AuctionSession {
     }
 
     fn store(&self, generation: u64, token: Token) -> bool {
-        if self.generation.load(Ordering::SeqCst) != generation {
-            return false;
-        }
         match self.token.lock() {
             Ok(mut guard) => {
+                if self.generation.load(Ordering::SeqCst) != generation {
+                    return false;
+                }
                 *guard = Some(token);
                 true
             }
@@ -116,7 +117,7 @@ impl AuctionSession {
         }
     }
 
-    fn forget(&self) {
+    pub(crate) fn forget(&self) {
         if let Ok(mut guard) = self.token.lock() {
             *guard = None;
         }
@@ -125,6 +126,23 @@ impl AuctionSession {
     fn sign_out(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.forget();
+    }
+
+    fn store_login(&self,generation:u64,token:Token,origin:&str,key:&crate::auction_device_session::DeviceKey,refresh:Option<&str>)->Result<bool,String> {
+        let mut guard=self.token.lock().map_err(|_|"oauth_unavailable".to_string())?;
+        if self.generation.load(Ordering::SeqCst)!=generation {return Ok(false);}
+        if let Some(value)=refresh {crate::auction_device_session::save(origin,key,value)?;}
+        else if origin==STUDIO_ORIGIN {crate::auction_device_session::clear(origin)?;}
+        *guard=Some(token);Ok(true)
+    }
+
+    fn end_and_remove_credential(&self,origin:&str)->Result<Option<crate::auction_device_session::Credential>,String> {
+        self.generation.fetch_add(1,Ordering::SeqCst);
+        let mut guard=self.token.lock().map_err(|_|"oauth_unavailable".to_string())?;
+        *guard=None;
+        let previous=crate::auction_device_session::load(origin)?;
+        crate::auction_device_session::clear(origin)?;
+        Ok(previous)
     }
 }
 
@@ -206,7 +224,7 @@ pub(crate) fn login_url(endpoints: &Endpoints, redirect: &str, pkce: &Pkce) -> R
     Ok(url.into())
 }
 
-fn open_browser(url: &str) -> Result<(), String> {
+pub(crate) fn open_browser(url: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let mut command = {
         use std::os::windows::process::CommandExt;
@@ -375,7 +393,7 @@ pub(crate) fn await_callback(listener: &TcpListener, expected_state: &str, deadl
 // ---------------------------------------------------------------------------------------------------------
 // HTTP
 
-fn http_client(endpoints: &Endpoints) -> Result<reqwest::Client, String> {
+pub(crate) fn http_client(endpoints: &Endpoints) -> Result<reqwest::Client, String> {
     crypto_provider();
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -397,7 +415,7 @@ async fn bounded_body(mut response: reqwest::Response) -> Result<Vec<u8>, String
     Ok(body)
 }
 
-fn jwt_shaped(value: &str) -> bool {
+pub(crate) fn jwt_shaped(value: &str) -> bool {
     value.len() <= 8_192
         && value.split('.').count() == 3
         && value.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
@@ -408,8 +426,11 @@ pub(crate) fn parse_token_response(body: &[u8], now: Instant) -> Result<Token, S
     let bad = || "oauth_exchange_failed".to_string();
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| bad())?;
     let object = value.as_object().ok_or_else(bad)?;
-    if object.keys().any(|k| !["access_token", "token_type", "expires_in", "scope"].contains(&k.as_str())) {
+    if object.keys().any(|k| !["access_token", "token_type", "expires_in", "scope", "refresh_token"].contains(&k.as_str())) {
         return Err(bad());
+    }
+    if let Some(v)=object.get("refresh_token") {
+        if !v.as_str().is_some_and(jwt_shaped) {return Err(bad());}
     }
     let token = object.get("access_token").and_then(|v| v.as_str()).filter(|t| jwt_shaped(t)).ok_or_else(bad)?;
     let seconds = object.get("expires_in").and_then(|v| v.as_u64()).filter(|s| (1..=MAX_TOKEN_SECONDS).contains(s)).ok_or_else(bad)?;
@@ -419,13 +440,14 @@ pub(crate) fn parse_token_response(body: &[u8], now: Instant) -> Result<Token, S
     Ok(Token { value: token.to_string(), expires_at: now + Duration::from_secs(seconds) })
 }
 
-async fn exchange_code(client: &reqwest::Client, endpoints: &Endpoints, code: &str, redirect: &str, verifier: &str)
-    -> Result<Token, String> {
+async fn exchange_code(client: &reqwest::Client, endpoints: &Endpoints, code: &str, redirect: &str, verifier: &str, proof:&str)
+    -> Result<(Token,Option<String>), String> {
     // No Origin header: the provider accepts native clients only without one.
     let response = client
         .post(format!("{}/api/identity/token", endpoints.studio))
         .header("Content-Type", "application/json")
         .header("Accept", "application/json")
+        .header("DPoP",proof)
         .body(serde_json::json!({ "grant_type": "authorization_code", "client_id": CLIENT_ID,
             "redirect_uri": redirect, "code": code, "code_verifier": verifier }).to_string())
         .send()
@@ -435,7 +457,46 @@ async fn exchange_code(client: &reqwest::Client, endpoints: &Endpoints, code: &s
         return Err("oauth_exchange_failed".into());
     }
     let started = Instant::now();
-    parse_token_response(&bounded_body(response).await.map_err(|_| "oauth_exchange_failed".to_string())?, started)
+    let body=bounded_body(response).await.map_err(|_| "oauth_exchange_failed".to_string())?;
+    let token=parse_token_response(&body,started)?;
+    let value:serde_json::Value=serde_json::from_slice(&body).map_err(|_|"oauth_exchange_failed".to_string())?;
+    let refresh=match value.get("refresh_token") {
+        None=>None,
+        Some(v)=>Some(v.as_str().filter(|v|jwt_shaped(v)).ok_or_else(||"oauth_exchange_failed".to_string())?.to_string()),
+    };
+    Ok((token,refresh))
+}
+
+async fn device_grant(client:&reqwest::Client,endpoints:&Endpoints,credential:&crate::auction_device_session::Credential,revoke:bool)->Result<Option<Token>,String> {
+    let endpoint=format!("{}/api/identity/token",endpoints.studio);
+    let proof=credential.key.proof(&endpoint)?;
+    let response=client.post(endpoint).header("Content-Type","application/json").header("Accept","application/json").header("DPoP",proof)
+        .body(serde_json::json!({"grant_type":if revoke {"revoke"} else {"refresh_token"},"client_id":CLIENT_ID,"refresh_token":credential.refresh_token}).to_string())
+        .send().await.map_err(|_|"network_unavailable".to_string())?;
+    if matches!(response.status().as_u16(),400|401|403){return Err("sign_in_required".into());}
+    if !response.status().is_success(){return Err("service_unavailable".into());}
+    if revoke {return Ok(None);}
+    let started=Instant::now();let body=bounded_body(response).await?;
+    Ok(Some(parse_token_response(&body,started)?))
+}
+
+pub(crate) async fn refresh_if_needed(session:&AuctionSession,endpoints:&Endpoints)->Option<String> {
+    if let Some(token)=session.bearer(){return Some(token);}
+    let _lock=session.refresh_lock.lock().await;
+    if let Some(token)=session.bearer(){return Some(token);}
+    let generation=session.generation.load(Ordering::SeqCst);
+    let credential=crate::auction_device_session::load(&endpoints.studio).ok().flatten()?;
+    let client=http_client(endpoints).ok()?;
+    match device_grant(&client,endpoints,&credential,false).await {
+        Ok(Some(token))=>{if session.store(generation,token){session.bearer()}else{None}}
+        Err(error) if error=="sign_in_required"=>{
+            if let Ok(_guard)=session.token.lock(){
+                if session.generation.load(Ordering::SeqCst)==generation {let _=crate::auction_device_session::clear(&endpoints.studio);}
+            }
+            None
+        },
+        _=>None,
+    }
 }
 
 fn identifier(value: &str) -> bool {
@@ -455,6 +516,8 @@ pub(crate) fn allowed_request(method: &str, target: &str) -> bool {
     let segments: Vec<&str> = path.strip_prefix("/api/artist/").map(|rest| rest.split('/').collect()).unwrap_or_default();
     match (method, segments.as_slice(), query) {
         ("GET", ["tenants"], None) => true,
+        ("GET", ["test-capability"], None) => true,
+        ("POST", ["personal-certificates"], None) => true,
         ("GET", ["auctions"], Some(q)) => {
             let pairs: Vec<(&str, &str)> = q.split('&').filter_map(|p| p.split_once('=')).collect();
             pairs.len() == q.split('&').count() && pairs.len() == 2
@@ -476,6 +539,8 @@ pub(crate) fn allowed_request(method: &str, target: &str) -> bool {
         ("POST", ["auctions", id, "removal"], None) => identifier(id),
         ("GET", ["profile"], Some(q)) => q.strip_prefix("tenantId=").map(identifier).unwrap_or(false),
         ("POST", ["profile"], None) => true,
+        ("POST", ["auctions", id, "edit"], None) => identifier(id),
+        ("POST", ["auctions", id, "close-without-award"], None) => identifier(id),
         ("POST", ["auctions", id, "bids", bid, "cancellation"], None) => identifier(id) && identifier(bid),
         _ => false,
     }
@@ -487,8 +552,8 @@ fn idempotency_key(value: &str) -> bool {
 
 #[derive(Serialize, Debug)]
 pub struct ApiResponse {
-    status: u16,
-    body: serde_json::Value,
+    pub(crate) status: u16,
+    pub(crate) body: serde_json::Value,
 }
 
 /// One artist API call. A transport failure is an error (the caller treats the outcome as uncertain);
@@ -568,14 +633,20 @@ pub(crate) async fn send_image(client: &reqwest::Client, endpoints: &Endpoints, 
 // Commands
 
 #[tauri::command]
-pub fn auction_connection_status(session: tauri::State<'_, AuctionSession>) -> ConnectionStatus {
-    status_of(&session)
+pub async fn auction_connection_status(session: tauri::State<'_, AuctionSession>) -> Result<ConnectionStatus,String> {
+    if let Some(endpoints)=Endpoints::current(){let _=refresh_if_needed(&session,&endpoints).await;}
+    Ok(status_of(&session))
 }
 
 #[tauri::command]
-pub fn auction_sign_out(session: tauri::State<'_, AuctionSession>) -> ConnectionStatus {
-    session.sign_out();
-    status_of(&session)
+pub async fn auction_sign_out(session: tauri::State<'_, AuctionSession>) -> Result<ConnectionStatus,String> {
+    let endpoints=Endpoints::current().ok_or_else(||"auctions_not_available".to_string())?;
+    let previous=session.end_and_remove_credential(&endpoints.studio)?;
+    if let (Some(credential),Ok(client))=(previous,http_client(&endpoints)) {
+        // Local logout is immediate even when the service is offline; revoke remotely when reachable.
+        let _=device_grant(&client,&endpoints,&credential,true).await;
+    }
+    Ok(status_of(&session))
 }
 
 struct SigningIn(Arc<AtomicBool>);
@@ -593,11 +664,12 @@ pub(crate) async fn sign_in_flow(session: &AuctionSession, endpoints: &Endpoints
         return Err("sign_in_in_progress".into());
     }
     let _guard = SigningIn(session.signing_in.clone());
-    let generation = session.generation.load(Ordering::SeqCst);
+    let generation = session.generation.fetch_add(1,Ordering::SeqCst)+1;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| "oauth_unavailable".to_string())?;
     let port = listener.local_addr().map_err(|_| "oauth_unavailable".to_string())?.port();
     let redirect = redirect_uri(port);
     let pkce = new_pkce()?;
+    let key=crate::auction_device_session::DeviceKey::generate()?;
     open(&login_url(endpoints, &redirect, &pkce)?)?;
     let state = pkce.state.clone();
     let generations = session.generation.clone();
@@ -607,8 +679,9 @@ pub(crate) async fn sign_in_flow(session: &AuctionSession, endpoints: &Endpoints
     .await
     .map_err(|_| "oauth_unavailable".to_string())??;
     let client = http_client(endpoints)?;
-    let token = exchange_code(&client, endpoints, &code, &redirect, &pkce.verifier).await?;
-    if !session.store(generation, token) {
+    let proof=key.proof(&format!("{}/api/identity/token",endpoints.studio))?;
+    let (token,refresh) = exchange_code(&client, endpoints, &code, &redirect, &pkce.verifier,&proof).await?;
+    if !session.store_login(generation,token,&endpoints.studio,&key,refresh.as_deref())? {
         return Err("sign_in_cancelled".into());
     }
     Ok(())
@@ -621,12 +694,22 @@ pub async fn auction_sign_in(session: tauri::State<'_, AuctionSession>) -> Resul
     Ok(status_of(&session))
 }
 
+/// Open the fixed management console, where the artist authenticates in the browser and obtains
+/// a private, HttpOnly test-session cookie. No access token or secret is placed in the URL.
+#[tauri::command]
+pub fn auction_open_management() -> Result<(), String> {
+    let endpoints = Endpoints::current().ok_or_else(|| "auctions_not_available".to_string())?;
+    open_browser(&management_url(&endpoints))
+}
+
+fn management_url(endpoints: &Endpoints) -> String { format!("{}/manage/", endpoints.auctions) }
+
 /// Uploads the main image of one archive artwork for an auction; the answer carries the staged image id.
 #[tauri::command]
 pub async fn auction_upload_artwork_image(session: tauri::State<'_, AuctionSession>, db: tauri::State<'_, crate::db::Database>,
     artwork_id: String) -> Result<ApiResponse, String> {
     let endpoints = Endpoints::current().ok_or_else(|| "auctions_not_available".to_string())?;
-    let Some(bearer) = session.bearer() else {
+    let Some(bearer) = refresh_if_needed(&session,&endpoints).await else {
         return Ok(ApiResponse { status: 401, body: serde_json::json!({ "error": "sign_in_required" }) });
     };
     let jpeg = artwork_image_for_upload(&db, &artwork_id)?;
@@ -645,7 +728,7 @@ pub async fn auction_api_request(session: tauri::State<'_, AuctionSession>, meth
     if !allowed_request(&method, &path) {
         return Err("request_not_allowed".into());
     }
-    let Some(bearer) = session.bearer() else {
+    let Some(bearer) = refresh_if_needed(&session,&endpoints).await else {
         // Not a lost answer: the person must sign in, nothing was sent.
         return Ok(ApiResponse { status: 401, body: serde_json::json!({ "error": "sign_in_required" }) });
     };
@@ -706,13 +789,15 @@ mod tests {
         assert!(!local().secure());
         assert!(ONLINE_ENABLED, "the services are deployed");
         assert_eq!(login_page(&Endpoints::production()), "https://studio.repertica.com/id/login");
+        assert_eq!(management_url(&Endpoints::production()), "https://auctions.repertica.com/manage/");
+        assert_eq!(management_url(&local()), format!("{}/manage/", local().auctions));
         assert_eq!(login_page(&local()), "http://127.0.0.1:1/login");
         assert_eq!(Endpoints::current(), Some(Endpoints::production()), "tests run without development origins");
     }
 
     #[test]
     fn artist_api_allowlist() {
-        for ok in [("GET", "/api/artist/tenants"), ("GET", "/api/artist/auctions?tenantId=artist-a&page=1"),
+        for ok in [("GET", "/api/artist/tenants"), ("GET", "/api/artist/test-capability"), ("GET", "/api/artist/auctions?tenantId=artist-a&page=1"),
             ("GET", "/api/artist/auctions/lot_1"), ("GET", "/api/artist/auctions/lot-1/bids"),
             ("GET", "/api/artist/auctions/lot-1/bids?cursor=105"), ("POST", "/api/artist/publications"),
             ("GET", "/api/artist/auctions/lot-1/participants"), ("GET", "/api/artist/auctions/lot_1/terms"),
@@ -720,26 +805,31 @@ mod tests {
             ("POST", "/api/artist/email-policy/blocks/0123456789abcdef01234567/removal"),
             ("POST", "/api/artist/auctions/lot-1/payment"), ("POST", "/api/artist/auctions/lot-1/removal"),
             ("GET", "/api/artist/profile?tenantId=artist-a"), ("POST", "/api/artist/profile"),
+            ("POST", "/api/artist/auctions/lot-1/edit"), ("POST", "/api/artist/auctions/lot-1/close-without-award"),
             ("POST", "/api/artist/auctions/lot-1/bids/0a52304b-27e4-4744-9c16-46976bae9284/cancellation")] {
             assert!(allowed_request(ok.0, ok.1), "{ok:?}");
         }
-        for bad in [("POST", "/api/artist/tenants"), ("GET", "/api/artist/auctions"), ("GET", "/api/artist/auctions?page=1&tenantId=a"),
+        for bad in [("POST", "/api/artist/tenants"), ("POST", "/api/artist/test-capability"), ("GET", "/api/artist/test-capability?x=1"), ("GET", "/api/artist/auctions"), ("GET", "/api/artist/auctions?page=1&tenantId=a"),
             ("GET", "/api/artist/auctions?tenantId=a&page=0"), ("GET", "/api/artist/auctions?tenantId=a&page=1&x=1"),
             ("GET", "/api/artist/auctions/../tenants"), ("GET", "/api/artist/auctions/a/bids?cursor=0"),
             ("GET", "/api/artist/auctions/a/bids?cursor=1&x=2"), ("GET", "/api/catalog/auctions"), ("GET", "https://evil.test/api/artist/tenants"),
             ("DELETE", "/api/artist/auctions/a"), ("POST", "/api/artist/auctions/a/bids/b/cancellation?x=1"),
             ("GET", "//evil.test/api/artist/tenants"), ("GET", "/api/artist/auctions/a%2Fb"),
             ("GET", "/api/artist/auctions/a/participants?x=1"), ("POST", "/api/artist/auctions/a/participants"),
+            ("GET", "/api/artist/auctions/a/edit"), ("POST", "/api/artist/auctions/a/edit?x=1"),
+            ("POST", "/api/artist/auctions/a%2Fb/close-without-award"),
             ("GET", "/api/artist/auctions/a/terms?x=1"), ("GET", "/api/artist/email-policy"),
             ("GET", "/api/artist/email-policy?tenantId=a&x=1"), ("GET", "/api/artist/email-policy?tenantId=a/b"),
             ("DELETE", "/api/artist/email-policy/blocks/0123456789abcdef01234567"), ("POST", "/api/artist/email-policy/blocks?x=1"),
             ("POST", "/api/artist/email-policy/blocks/0123456789ABCDEF01234567/removal"),
             ("POST", "/api/artist/email-policy/blocks/short/removal"), ("GET", "/api/artist/email-policy/blocks"),
-            ("GET", "/api/artist/auctions/a/payment"), ("POST", "/api/artist/auctions/a/payment?x=1"), ("POST", "/api/artist/auctions/a%2Fb/payment"),
-            ("POST", "/api/artist/auctions/payment"), ("GET", "/api/artist/auctions/a/removal"), ("POST", "/api/artist/auctions/a/removal?x=1"),
+            ("GET", "/api/artist/auctions/a/payment"), ("POST", "/api/artist/auctions/a/payment?x=1"),
+            ("POST", "/api/artist/auctions/a%2Fb/payment"), ("POST", "/api/artist/auctions/payment"),
+            ("GET", "/api/artist/auctions/a/removal"), ("POST", "/api/artist/auctions/a/removal?x=1"),
             ("POST", "/api/artist/auctions/a%2Fb/removal"), ("POST", "/api/artist/auctions/removal"),
-            ("GET", "/api/artist/profile"), ("GET", "/api/artist/profile?tenantId=a&x=1"), ("POST", "/api/artist/profile?x=1"), ("DELETE", "/api/artist/profile"),
-            ("GET", "/api/artist/profile?tenantId=a/b")] {
+            ("GET", "/api/artist/profile"), ("GET", "/api/artist/profile?tenantId=a&x=1"),
+            ("GET", "/api/artist/profile?tenantId=a/b"), ("POST", "/api/artist/profile?x=1"),
+            ("DELETE", "/api/artist/profile")] {
             assert!(!allowed_request(bad.0, bad.1), "{bad:?}");
         }
     }
@@ -851,9 +941,9 @@ mod tests {
         let endpoints = Endpoints { studio: format!("http://127.0.0.1:{port}"), auctions: "http://127.0.0.1:2".into() };
         let token = tauri::async_runtime::block_on(async {
             let client = http_client(&endpoints).unwrap();
-            exchange_code(&client, &endpoints, &"c".repeat(40), &redirect_uri(49152), &"v".repeat(43)).await
+            exchange_code(&client, &endpoints, &"c".repeat(40), &redirect_uri(49152), &"v".repeat(43),"test-proof").await
         }).unwrap();
-        assert_eq!(token.value, "aaa.bbb.ccc");
+        assert_eq!(token.0.value, "aaa.bbb.ccc");
         let request = server.join().unwrap();
         assert!(request.starts_with("POST /api/identity/token HTTP/1.1"));
         assert!(!request.to_ascii_lowercase().contains("\r\norigin:"), "native exchange never sends Origin");
@@ -861,6 +951,21 @@ mod tests {
         assert_eq!(body["client_id"], "repertica-desktop-auctions");
         assert_eq!(body["code_verifier"], "v".repeat(43));
         assert_eq!(body["redirect_uri"], "http://127.0.0.1:49152/repertica/oauth/callback");
+    }
+
+    #[test]
+    fn device_refresh_sends_a_fresh_proof_only_to_the_fixed_identity_endpoint() {
+        let (port,server)=serve_once("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 87\r\nConnection: close\r\n\r\n{\"access_token\":\"aaa.bbb.ccc\",\"token_type\":\"Bearer\",\"expires_in\":900,\"scope\":\"profile\"}");
+        let endpoints=Endpoints{studio:format!("http://127.0.0.1:{port}"),auctions:"http://127.0.0.1:2".into()};
+        let credential=crate::auction_device_session::Credential{key:crate::auction_device_session::DeviceKey::generate().unwrap(),refresh_token:"ref.resh.jwt".into()};
+        let token=tauri::async_runtime::block_on(device_grant(&http_client(&endpoints).unwrap(),&endpoints,&credential,false)).unwrap().unwrap();
+        assert_eq!(token.value,"aaa.bbb.ccc");
+        let request=server.join().unwrap();let lower=request.to_ascii_lowercase();
+        assert!(request.starts_with("POST /api/identity/token HTTP/1.1"));
+        assert!(lower.contains("\r\ndpop: "));assert!(!lower.contains("\r\norigin:"));
+        let body:serde_json::Value=serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body["grant_type"],"refresh_token");assert_eq!(body["client_id"],CLIENT_ID);
+        assert_eq!(body["refresh_token"],"ref.resh.jwt");
     }
 
     #[test]
@@ -990,10 +1095,9 @@ mod tests {
             assert!(bids.body["items"][0]["bidderEmail"].as_str().unwrap().ends_with("@example.test"));
             let key = format!("cancel-e2e-{}", URL_SAFE_NO_PAD.encode(Sha256::digest(target.as_bytes()))[..20].to_string());
             let path = format!("/api/artist/auctions/{auction}/bids/{target}/cancellation");
-            let cancellation = serde_json::json!({"reason":"participant_request_confirmed","note":"Prova end-to-end dal Desktop"}).to_string();
-            let first = call("POST", path.clone(), Some(cancellation.clone()), Some(key.clone())).await;
+            let first = call("POST", path.clone(), Some(r#"{"reason":"Prova end-to-end dal Desktop"}"#.into()), Some(key.clone())).await;
             assert!(first.status == 201 || first.status == 200, "status {}", first.status);
-            let replay = call("POST", path, Some(cancellation), Some(key)).await;
+            let replay = call("POST", path, Some(r#"{"reason":"Prova end-to-end dal Desktop"}"#.into()), Some(key)).await;
             assert_eq!(replay.status, 200, "idempotent replay");
             let after = call("GET", format!("/api/artist/auctions/{auction}/bids"), None, None).await;
             let cancelled = after.body["items"].as_array().unwrap().iter().find(|b| b["bidId"] == target.as_str()).unwrap();

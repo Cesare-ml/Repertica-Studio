@@ -9,6 +9,7 @@ Repertica Studio controlla da solo se esiste una versione più recente tra le **
 - Se il backup automatico è attivo, prima dell'installazione se ne esegue uno. Se fallisce (per esempio l'unità esterna non è collegata) l'installazione si ferma e si può scegliere **Installa senza backup**.
 - Il download mostra l'avanzamento; a fine installazione l'app si riavvia (su Windows lo fa l'installatore).
 - L'indirizzo del feed è fissato nel programma, il pacchetto deve essere in HTTPS dalle release di questo repository e deve avere una firma valida: altrimenti viene scartato. Le versioni di prova (`1.0.0-beta.1`) non vengono proposte.
+- Dalla 0.1.12 il feed include anche un'attestazione firmata della versione massima dello schema dell'archivio, legata a versione, indirizzi e firme dei pacchetti di tutte le piattaforme. Se manca o non è verificabile per una release nuova, l'app non propone l'installazione; le versioni storiche conosciute usano il limite accertato nei rispettivi sorgenti.
 - Una build **senza chiave pubblica** (per esempio `tauri dev` o una build locale) non controlla né installa nulla e lo dichiara in Impostazioni.
 
 I dati dell'archivio non vengono toccati dall'installazione. Se la nuova versione cambia lo schema dell'archivio, la migrazione avviene alla prima apertura ed è solo in avanti: per questo conviene tenere attivo il backup automatico.
@@ -38,13 +39,14 @@ I dati dell'archivio non vengono toccati dall'installazione. Se la nuova version
    git push origin v0.2.0
    ```
 
-3. Il workflow **Release** controlla che tag e versioni coincidano e che chiavi e variabili esistano, poi compila per Windows e macOS (Apple Silicon e Intel, uno alla volta), firma i pacchetti di aggiornamento e pubblica la release con gli installatori e `latest.json`, che contiene tutte le piattaforme.
-4. Le installazioni esistenti trovano la nuova versione al controllo successivo.
+3. Il workflow **Release** controlla che tag e versioni coincidano e che chiavi e variabili esistano, poi compila per Windows e macOS (Apple Silicon e Intel, uno alla volta), firma i pacchetti e prepara una **release in bozza**. Dopo tutte le piattaforme firma l'attestazione dello schema e aggiorna `latest.json`.
+4. Verifica gli installatori, le firme, la migrazione su una copia dell'archivio e il feed completo. Pubblica la bozza solo dopo una revisione esplicita: soltanto la release pubblicata può essere proposta agli utenti.
+5. Le installazioni già configurate con la stessa chiave pubblica trovano la nuova versione al controllo successivo. Una build locale senza chiave di aggiornamento richiede un primo passaggio manuale a un pacchetto firmato e compatibile: pubblicare il feed non può configurare retroattivamente l'eseguibile già installato.
 
 Note: la release deve essere pubblicata (non bozza né pre-release) perché l'indirizzo `releases/latest/download/latest.json` la veda. Gli installatori non sono firmati con certificati di code signing: Windows SmartScreen può mostrare un avviso al primo avvio («Altre informazioni → Esegui comunque»), e le app macOS sono firmate solo ad-hoc e non notarizzate, quindi Gatekeeper può chiedere di aprirle con clic destro → Apri (o da Impostazioni di sistema → Privacy e sicurezza). I pacchetti di aggiornamento sono invece firmati con la chiave del progetto e verificati dall'app. Per evitare gli avvisi servono un certificato di code signing per Windows e Apple Developer ID con notarizzazione per macOS.
 
-**Aggiungere macOS a una release già pubblicata:** in GitHub, Actions → Release → *Run workflow*, scrivi il tag (per esempio `v0.1.1`) e spunta *only_macos*. Il workflow ricompila quella versione e aggiunge i pacchetti macOS e le voci `darwin-*` a `latest.json`.
+**Completare una release ancora in bozza:** in GitHub, Actions → Release → *Run workflow*, scrivi il tag e, se necessario, spunta *only_macos*. Il workflow rifiuta di modificare una release già pubblicata e riattesta il feed solo dopo aver verificato che contenga tutte le piattaforme.
 
 ## Cosa non è stato verificato
 
-La logica dell'aggiornamento è coperta da test (indirizzi consentiti, versioni di prova, messaggi), ma l'intero ciclo scarica → installa → riavvia richiede una release firmata reale: va provato una volta pubblicando una versione di prova e installando quella precedente.
+La logica dell'aggiornamento e l'attestazione dello schema sono coperte da test. Il ciclo completo scarica → verifica → installa → riavvia va inoltre collaudato con pacchetti firmati e un archivio di prova prima della pubblicazione.

@@ -11,6 +11,7 @@ use tauri::{Emitter, Manager};
 use uuid::Uuid;
 
 const STUDIO: &str = "https://studio.repertica.com/api";
+const MAX_COVER_BYTES: usize = 12 * 1024 * 1024;
 const LIST_BYTES: usize = 32 * 1024 * 1024;
 const TABLE: &str = "CREATE TABLE IF NOT EXISTS studio_online_downloads (
     owner_id INTEGER NOT NULL, online_id INTEGER NOT NULL,
@@ -51,6 +52,11 @@ struct Work {
     signed: bool,
     framed: bool,
     varnish: bool,
+    // Missing means an older endpoint did not send the field; explicit null clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title_en: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description_en: Option<Option<String>>,
 }
 fn number(v: &Value) -> Option<i64> {
     v.as_i64()
@@ -100,6 +106,8 @@ impl Work {
             signed: value["firma_presente"] == true,
             framed: value["cornice_presente"] == true,
             varnish: value["vernice_finale"] == true,
+            title_en: value.get("titolo_en").map(|v| field(v, 240)),
+            description_en: value.get("descrizione_en").map(|v| field(v, 40_000)),
         })
     }
     fn digest(&self) -> Result<String, String> {
@@ -107,6 +115,12 @@ impl Work {
             "{:x}",
             Sha256::digest(serde_json::to_vec(self).map_err(|_| "invalid_work")?)
         ))
+    }
+    fn legacy_digest(&self) -> Result<String, String> {
+        let mut value = serde_json::to_value(self).map_err(|_| "invalid_work")?;
+        let object = value.as_object_mut().ok_or("invalid_work")?;
+        object.remove("title_en"); object.remove("description_en");
+        Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(&value).map_err(|_| "invalid_work")?)))
     }
 }
 
@@ -117,18 +131,21 @@ enum Action {
     Conflict,
 }
 fn action(conn: &Connection, owner: i64, work: &Work, digest: &str) -> Result<Action, String> {
-    let linked=conn.query_row("SELECT a.id,m.source_digest,m.local_stamp,a.updated_at,m.local_image,a.image_path
+    let linked=conn.query_row("SELECT a.id,m.source_digest,m.local_stamp,a.updated_at,m.local_image,a.image_path,a.title_en,a.description_en
         FROM studio_online_downloads m JOIN artworks a ON a.id=m.artwork_id WHERE m.owner_id=?1 AND m.online_id=?2",
         params![owner,work.id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,
-          r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?))).optional().map_err(|_|"archive_read_failed")?;
+          r.get::<_,String>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Option<String>>(6)?,r.get::<_,Option<String>>(7)?))).optional().map_err(|_|"archive_read_failed")?;
     let plan = match linked {
-        Some((_, old_digest, _, _, _, _)) if old_digest == digest => return Ok(Action::Same),
-        Some((_, _, imported_stamp, stamp, imported_image, image))
+        Some((_, old_digest, _, _, _, _, _, _)) if old_digest == digest => return Ok(Action::Same),
+        Some((_, old_digest, _, _, _, _, title, description)) if old_digest == work.legacy_digest()?
+            && work.title_en.as_ref().is_none_or(|value| value == &title)
+            && work.description_en.as_ref().is_none_or(|value| value == &description) => return Ok(Action::Same),
+        Some((_, _, imported_stamp, stamp, imported_image, image, _, _))
             if imported_stamp != stamp || imported_image != image =>
         {
             return Ok(Action::Conflict)
         }
-        Some((id, _, _, _, _, image)) => Action::Update(id, image),
+        Some((id, _, _, _, _, image, _, _)) => Action::Update(id, image),
         None => Action::New,
     };
     if let Some(code) = &work.code {
@@ -153,7 +170,7 @@ fn apply(
     cover: Option<&[u8]>,
 ) -> Result<Action, String> {
     let extension = if let Some(bytes) = cover {
-        if bytes.is_empty() || bytes.len() > commands::MAX_IMAGE_BYTES {
+        if bytes.is_empty() || bytes.len() > MAX_COVER_BYTES {
             return Err("invalid_cover".into());
         }
         let (extension, _) = commands::image_type(bytes).ok_or("invalid_cover")?;
@@ -191,8 +208,9 @@ fn apply(
                 params![id,code,work.title,stamp]).map_err(|_|"archive_write_failed")?;
         }
         tx.execute("UPDATE artworks SET code=COALESCE(?16,code), status=CASE WHEN EXISTS(SELECT 1 FROM sales WHERE artwork_id=?1) THEN status ELSE ?15 END, title=?2,year=?3,technique=?4,support=?5,description=?6,width_cm=?7,height_cm=?8,
-            depth_cm=?9,image_path=?10,image_media_id=NULL,signed=?11,framed=?12,final_varnish=?13,updated_at=?14 WHERE id=?1",
-            params![id,work.title,work.year,work.technique,work.support,work.description,work.width,work.height,work.depth,relative,work.signed,work.framed,work.varnish,stamp,work.status,work.code]).map_err(|_|"archive_write_failed")?;
+            depth_cm=?9,image_path=?10,image_media_id=NULL,signed=?11,framed=?12,final_varnish=?13,updated_at=?14,
+            title_en=CASE WHEN ?17 THEN ?18 ELSE title_en END,description_en=CASE WHEN ?19 THEN ?20 ELSE description_en END WHERE id=?1",
+            params![id,work.title,work.year,work.technique,work.support,work.description,work.width,work.height,work.depth,relative,work.signed,work.framed,work.varnish,stamp,work.status,work.code,work.title_en.is_some(),work.title_en.as_ref().and_then(|v| v.as_deref()),work.description_en.is_some(),work.description_en.as_ref().and_then(|v| v.as_deref())]).map_err(|_|"archive_write_failed")?;
         tx.execute("INSERT INTO studio_online_downloads(owner_id,online_id,artwork_id,source_digest,local_stamp,local_image)
             VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(owner_id,online_id) DO UPDATE SET
             source_digest=excluded.source_digest,local_stamp=excluded.local_stamp,local_image=excluded.local_image",
@@ -213,7 +231,7 @@ fn apply(
 }
 
 fn prepare_cover(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-    if bytes.len() <= commands::MAX_IMAGE_BYTES {
+    if bytes.len() <= MAX_COVER_BYTES {
         return Ok(bytes);
     }
     imaging::export(&bytes, false, 86, Some(2400), Some(2400))

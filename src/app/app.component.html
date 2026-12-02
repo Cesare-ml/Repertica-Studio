@@ -19,6 +19,7 @@
     <div class="alerts" role="status" aria-live="polite">
       <div class="alert error" *ngIf="errorMessage">{{ errorMessage }} <button type="button" (click)="errorMessage = ''" [attr.aria-label]="tr('Chiudi errore')">×</button></div>
       <div class="alert success" *ngIf="notice">{{ notice }} <button type="button" (click)="notice = ''" [attr.aria-label]="tr('Chiudi avviso')">×</button></div>
+      <div class="alert update" *ngIf="(update?.status === 'incompatible_archive' || update?.status === 'unverified_archive' || update?.status === 'not_configured') && !updateBannerHidden">{{ updateText() }} <button type="button" (click)="updateBannerHidden = true" [attr.aria-label]="tr('Chiudi avviso')">×</button></div>
       <div class="alert update" *ngIf="update?.status === 'available' && !updateBannerHidden || updateInstalling">
         <span>{{ tr('Nuova versione disponibile:') }} <strong>{{ update?.version }}</strong>
           <progress *ngIf="updateInstalling" max="100" [value]="updateProgress ?? 0" [attr.aria-label]="tr('Avanzamento del download')"></progress>
@@ -32,7 +33,8 @@
 
     <section *ngIf="section === 'overview'" class="page">
       <div class="intro">
-        <div></div>
+        <div><h2>{{ displayArtistName ? tr('Bentornato') + ', ' + displayArtistName : tr('Il tuo archivio') }}</h2>
+          <p>{{ tr('Una vista del tuo archivio e delle attività da seguire.') }}</p></div>
         <button type="button" class="primary" (click)="navigate('artworks'); newArtwork()" [disabled]="!initialized">{{ tr('+ Nuova opera') }}</button>
       </div>
       <aside class="panel artist-prompt" *ngIf="initialized && !artistName" aria-labelledby="artist-prompt-title">
@@ -52,7 +54,7 @@
         </div>
         <div class="artist-row"><button type="button" class="primary" (click)="saveArtistProfile(profileDraft.name, profileDraft.alias, profileDraft.coefficient)" [disabled]="busy || !profileDraft.name.trim()">{{ tr('Salva e continua') }}</button></div>
       </aside>
-      <aside class="panel guide" *ngIf="showGuide" aria-labelledby="guide-title">
+      <aside class="panel guide" *ngIf="showGuide && !artworks.length" aria-labelledby="guide-title">
         <div class="guide-head">
           <div><h3 id="guide-title">{{ tr('Per iniziare') }}</h3>
             <p>{{ tr('Cinque passi per impostare l’archivio.') }}</p></div>
@@ -73,10 +75,20 @@
           <small>{{ tr('Puoi riaprire questa guida in qualsiasi momento da Impostazioni.') }}</small></div>
       </aside>
       <div class="metrics">
-        <div class="metric"><span>{{ tr('Opere in archivio') }}</span><strong>{{ overview.artworks }}</strong></div>
-        <div class="metric"><span>{{ tr('Collezionisti') }}</span><strong>{{ overview.collectors }}</strong></div>
-        <div class="metric"><span>{{ tr('Vendite') }}</span><strong>{{ overview.sales }}</strong><small>{{ money }} registrati</small></div>
-        <div class="metric"><span>{{ tr('Certificati') }}</span><strong>{{ overview.certificates }}</strong></div>
+        <button type="button" class="metric metric-link" (click)="navigate('artworks')"><span>{{ tr('Opere in archivio') }}</span><strong>{{ overview.artworks }}</strong><small>{{ availableArtworks }} {{ tr('disponibili') }}</small></button>
+        <button type="button" class="metric metric-link" (click)="navigate('collectors')"><span>{{ tr('Collezionisti') }}</span><strong>{{ overview.collectors }}</strong><small>{{ tr('Apri la rubrica') }} →</small></button>
+        <button type="button" class="metric metric-link" (click)="navigate('sales')"><span>{{ tr('Vendite') }}</span><strong>{{ overview.sales }}</strong><small>{{ money }} {{ tr('registrati') }}</small></button>
+        <button type="button" class="metric metric-link" (click)="navigate('certificates')"><span>{{ tr('Certificati') }}</span><strong>{{ overview.certificates }}</strong><small>{{ tr('Apri i certificati') }} →</small></button>
+      </div>
+      <div class="overview-actions">
+        <div class="panel overview-action"><div><h3>{{ tr('Aste online') }}</h3>
+          <p *ngIf="auctionOnline.cache as cache">{{ activeOnlineAuctions }} {{ tr('in corso o in arrivo') }} · {{ tr('Ultimo aggiornamento') }}: {{ date(cache.checkedAt) }}</p>
+          <p *ngIf="!auctionOnline.cache">{{ tr('Controlla aste e offerte dal tuo profilo.') }}</p>
+          <small *ngIf="auctionOnline.cache && !auctionOnline.status.signedIn">{{ tr('Dati non aggiornati: accedi per verificare lo stato attuale.') }}</small></div>
+          <button type="button" class="text-btn" (click)="navigate('auctions')">{{ tr('Vai alle aste') }} →</button></div>
+        <div class="panel overview-action"><div><h3>{{ tr('Incassi da registrare') }}</h3>
+          <p>{{ euros(outstandingSalesCents) }} · {{ tr('saldo delle vendite registrate') }}</p></div>
+          <button type="button" class="text-btn" (click)="navigate('sales')">{{ tr('Vai alle vendite') }} →</button></div>
       </div>
       <div class="panel">
         <div class="panel-heading"><div><h3>{{ tr('Opere recenti') }}</h3></div>
@@ -98,10 +110,12 @@
           <button class="primary action-glyph action-glyph--artworks" type="button" (click)="newArtwork()" [disabled]="!initialized">{{ tr('+ Aggiungi opera') }}</button>
         </div></div>
       <div class="filter-row archive-filters">
-        <input type="search" [placeholder]="tr('Titolo, codice, tecnica, collezionista…')" [(ngModel)]="search" [attr.aria-label]="tr('Cerca opere')">
+        <input type="search" [placeholder]="tr('Titolo, codice, tecnica, collezionista…')" [(ngModel)]="search" (ngModelChange)="prioritizeArtworkThumbnails()" [attr.aria-label]="tr('Cerca opere')">
         <label class="filter-control"><span>{{ tr('Stato') }}</span><select [(ngModel)]="artworkStatusFilter" [attr.aria-label]="tr('Filtra opere per stato')">
           <option value="all">{{ tr('Tutti') }}</option><option value="available">{{ tr('Disponibili') }}</option>
           <option value="reserved">{{ tr('Riservate') }}</option><option value="sold">{{ tr('Vendute') }}</option>
+          <option value="donated">{{ tr('Donate') }}</option><option value="private_collection">{{ tr('Collezione privata') }}</option>
+          <option value="in_progress">{{ tr('In lavorazione') }}</option>
           <option value="archived">{{ tr('In archivio') }}</option>
         </select></label>
         <label class="filter-control"><span>{{ tr('Collezionista') }}</span><select [(ngModel)]="artworkCollectorFilter" [attr.aria-label]="tr('Filtra opere acquisite dal collezionista')">
@@ -124,12 +138,12 @@
             <td>{{ a.year || '—' }}<small class="stacked">{{ a.technique || 'Tecnica non indicata' }}</small></td>
             <td>{{ dimensions(a) }}</td>
             <td>{{ priceLabel(a) }}<small class="stacked" *ngIf="priceNote(a)">{{ priceNote(a) }}</small><small class="stacked" *ngIf="hourValueNote(a)">{{ hourValueNote(a) }}</small></td>
-            <td><span class="status" [ngClass]="a.status">{{ tr(statusLabels[a.status]) }}</span></td>
+            <td><span class="status" [ngClass]="a.status">{{ artworkStatusLabel(a) }}</span></td>
             <td><button *ngIf="salesByArtwork[a.id] as sale" type="button" class="link-button"
               (click)="openCollectorFromArtwork(a.id)" [attr.aria-label]="'Apri il collezionista ' + sale.collector_name">{{ sale.collector_name }}</button>
               <span *ngIf="!salesByArtwork[a.id]">—</span></td>
             <td class="actions"><button class="small action-glyph action-glyph--edit" type="button" (click)="editArtwork(a)">{{ tr('Modifica') }}</button>
-              <button class="small action-glyph action-glyph--photo" type="button" [disabled]="busy" (click)="chooseCoverPhoto(a)">{{ tr('Foto') }}</button>
+              <button class="small action-glyph action-glyph--photo" type="button" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="chooseCoverPhoto(a, $event[0])" [title]="tr('Trascina qui le immagini')" [disabled]="busy" (click)="chooseCoverPhoto(a)">{{ tr('Foto') }}</button>
               <button class="small" type="button" *ngIf="a.status === 'available'" (click)="startAuction(a)">{{ tr('Avvia asta') }}</button>
               <button class="small action-glyph action-glyph--gallery" type="button" (click)="openGallery(a)">{{ tr('Galleria') }}</button>
               <button class="small danger-text action-glyph action-glyph--delete" type="button" (click)="deleteArtwork(a)">{{ tr('Elimina') }}</button></td>
@@ -166,19 +180,22 @@
               <td>{{ c.email || '—' }}<small class="stacked">{{ c.phone || '' }}</small></td>
               <td>{{ c.address || '—' }}</td>
               <td><button class="small" type="button" (click)="toggleCollectorAcquisitions(c.id)"
-                [disabled]="!(salesByCollector[c.id]?.length)" [attr.aria-expanded]="expandedCollectorId === c.id"
+                [disabled]="!(salesByCollector[c.id]?.length || transfersByCollector[c.id]?.length)" [attr.aria-expanded]="expandedCollectorId === c.id"
                 [attr.aria-controls]="'collector-works-' + c.id">
-                {{ salesByCollector[c.id]?.length || 0 }} · {{ tr(expandedCollectorId === c.id ? 'Nascondi' : 'Dettagli') }}
+                {{ (salesByCollector[c.id]?.length || 0) + (transfersByCollector[c.id]?.length || 0) }} · {{ tr(expandedCollectorId === c.id ? 'Nascondi' : 'Dettagli') }}
               </button></td>
               <td class="actions"><button class="small action-glyph action-glyph--edit" type="button" (click)="editCollector(c)">{{ tr('Modifica') }}</button>
                 <button class="small danger-text action-glyph action-glyph--delete" type="button" (click)="deleteCollector(c)">{{ tr('Elimina') }}</button></td></tr>
             <tr *ngIf="expandedCollectorId === c.id" class="collector-details" [id]="'collector-works-' + c.id">
               <td colspan="6">
-                <div class="collector-history-header"><strong>Opere acquistate da {{ c.name }}</strong>
+                <div class="collector-history-header"><strong>{{ tr('Opere acquisite da') }} {{ c.name }}</strong>
                   <button type="button" class="small" (click)="showCollectorArtworks(c.id)">{{ tr('Vedi nell\'archivio opere') }}</button></div>
                 <ul class="collector-history">
                   <li *ngFor="let sale of salesByCollector[c.id]">
                     <strong>{{ sale.artwork_title }}</strong><span>{{ date(sale.sold_at) }}</span>
+                  </li>
+                  <li *ngFor="let transfer of transfersByCollector[c.id]">
+                    <strong>{{ transfer.artwork_title }}</strong><span>{{ tr(transfer.kind === 'donation' ? 'Donazione' : 'Scambio') }} · {{ date(transfer.occurred_at.slice(0,10)) }}</span>
                   </li>
                 </ul>
               </td>
@@ -189,20 +206,22 @@
     </section>
 
     <section *ngIf="section === 'sales'" class="page">
-      <div class="section-tools"><div><h2>{{ tr('Registro vendite') }}</h2></div>
+      <div class="section-tools"><div><h2>{{ tr('Vendite e trasferimenti') }}</h2></div>
         <div class="finance-top-actions">
           <button class="primary action-glyph action-glyph--sales" type="button" (click)="newSale()" [disabled]="!initialized || !sellableArtworks.length || !collectors.length">{{ tr('+ Registra vendita') }}</button>
         </div></div>
       <p class="hint" *ngIf="!sellableArtworks.length || !collectors.length">{{ tr('Per registrare una vendita occorrono almeno un\'opera disponibile e un collezionista.') }}</p>
-      <div class="panel table-scroll"><table><thead><tr><th>{{ tr('Opera') }}</th><th>{{ tr('Collezionista') }}</th><th>{{ tr('Data') }}</th><th>{{ tr('Importo') }}</th><th>{{ tr('Incassato') }}</th><th>{{ tr('Da incassare') }}</th><th>{{ tr('Operazioni') }}</th></tr></thead>
-        <tbody><tr *ngFor="let s of sales"><td><strong>{{ s.artwork_title }}</strong></td><td>{{ s.collector_name }}</td><td>{{ date(s.sold_at) }}</td>
+      <div class="panel table-scroll"><table><thead><tr><th>{{ tr('Opera') }}</th><th>{{ tr('Tipo') }}</th><th>{{ tr('Collezionista') }}</th><th>{{ tr('Data') }}</th><th>{{ tr('Importo') }}</th><th>{{ tr('Incassato') }}</th><th>{{ tr('Da incassare') }}</th><th>{{ tr('Operazioni') }}</th></tr></thead>
+        <tbody><ng-container *ngFor="let movement of businessMovements"><tr *ngIf="movement.sale as s"><td><strong>{{ s.artwork_title }}</strong></td><td>{{ tr('Vendita') }}</td><td>{{ s.collector_name || '—' }}</td><td>{{ date(s.sold_at) }}</td>
           <td class="money">{{ euros(s.amount_cents) }}
             <small class="stacked" *ngIf="nextInstallment(s.id) as next" [class.overdue]="next.status === 'OVERDUE'">{{ tr('Prossima rata') }}: {{ date(next.due_date) }} · {{ euros(next.amount_cents - next.paid_cents) }}</small></td>
           <td class="money">{{ euros(balanceForSale(s).received_cents) }}</td>
           <td class="money">{{ euros(balanceForSale(s).outstanding_cents) }}</td>
           <td class="actions"><button class="small action-glyph action-glyph--sales" type="button" (click)="openSaleReceipts(s)">{{ tr('Gestisci incassi') }}</button>
-            <button class="small danger-text action-glyph action-glyph--delete" type="button" (click)="deleteSale(s)">{{ tr('Annulla vendita') }}</button></td></tr></tbody></table>
-        <div class="empty-state" *ngIf="!sales.length"><strong>{{ tr('Nessuna vendita ancora registrata.') }}</strong><p>{{ tr('Per registrare una vendita servono un’opera disponibile e un collezionista. Gli incassi si aggiungono dopo, anche in più rate.') }}</p></div></div>
+            <button class="small action-glyph action-glyph--edit" type="button" (click)="editImportedSale(s)">{{ tr('Modifica') }}</button>
+            <button *ngIf="!s.imported_source_id" class="small danger-text action-glyph action-glyph--delete" type="button" (click)="deleteSale(s)">{{ tr('Annulla vendita') }}</button></td></tr>
+          <tr *ngIf="movement.transfer as t"><td><strong>{{ t.artwork_title }}</strong></td><td>{{ tr(t.kind === 'donation' ? 'Donazione' : 'Scambio') }}</td><td>{{ t.collector_name || '—' }}</td><td>{{ date(t.occurred_at.slice(0,10)) }}</td><td>—</td><td>—</td><td>—</td><td><button class="small action-glyph action-glyph--edit" type="button" (click)="editTransfer(t)">{{ tr('Modifica') }}</button></td></tr></ng-container></tbody></table>
+        <div class="empty-state" *ngIf="!businessMovements.length"><strong>{{ tr('Nessuna vendita ancora registrata.') }}</strong><p>{{ tr('Per registrare una vendita servono un’opera disponibile e un collezionista. Gli incassi si aggiungono dopo, anche in più rate.') }}</p></div></div>
     </section>
 
     <section *ngIf="section === 'certificates'" class="page">
@@ -214,11 +233,19 @@
 <div class="bulk-bar" *ngIf="pickedCertificates.length"><strong>{{ pickedCertificates.length }} {{ tr('selezionati') }}</strong>
         <button type="button" class="small danger-text action-glyph action-glyph--delete" [disabled]="busy" (click)="deleteSelectedCertificates()">{{ tr('Elimina selezionati') }}</button>
         <button type="button" class="small" (click)="selectedCertificateIds.clear()">{{ tr('Deseleziona') }}</button></div>
-      <div class="panel table-scroll"><table><thead><tr><th class="pick"><input type="checkbox" [checked]="allPicked(certificates, selectedCertificateIds)" (change)="toggleAll(certificates, selectedCertificateIds)" [attr.aria-label]="tr('Seleziona tutti')"></th><th>{{ tr('Numero') }}</th><th>{{ tr('Opera') }}</th><th>{{ tr('Artista') }}</th><th>{{ tr('Emesso il') }}</th><th>{{ tr('Documento') }}</th></tr></thead>
-        <tbody><tr *ngFor="let c of certificates"><td class="pick"><input type="checkbox" [checked]="selectedCertificateIds.has(c.id)" (change)="toggleId(selectedCertificateIds, c.id)" [attr.aria-label]="tr('Seleziona') + ': ' + c.serial"></td><td><strong>{{ c.serial }}</strong></td><td>{{ c.artwork_title }}</td><td>{{ c.artist_name }}</td>
-          <td>{{ date(c.issued_at) }}</td><td class="actions"><button class="small" type="button" (click)="previewCertificate(c)">{{ tr('Anteprima') }}</button>
-            <button class="small action-glyph action-glyph--print" type="button" (click)="printCertificate(c)">{{ tr('Stampa / PDF') }}</button>
-            <button class="small danger-text action-glyph action-glyph--delete" type="button" (click)="deleteCertificate(c)" [disabled]="busy">{{ tr('Elimina') }}</button></td></tr></tbody></table>
+      <div class="panel table-scroll"><table><thead><tr><th class="pick"><input type="checkbox" [disabled]="!selectableCertificates.length" [checked]="allPicked(selectableCertificates, selectedCertificateIds)" (change)="toggleAll(selectableCertificates, selectedCertificateIds)" [attr.aria-label]="tr('Seleziona tutti')"></th><th>{{ tr('Numero') }}</th><th>{{ tr('Opera') }}</th><th>{{ tr('Artista') }}</th><th>{{ tr('Emesso il') }}</th><th>{{ tr('Documento') }}</th></tr></thead>
+        <tbody><tr *ngFor="let c of certificates"><td class="pick"><input *ngIf="!c.imported_source_id" type="checkbox" [checked]="selectedCertificateIds.has(c.id)" (change)="toggleId(selectedCertificateIds, c.id)" [attr.aria-label]="tr('Seleziona') + ': ' + c.serial"></td><td><strong>{{ c.serial }}</strong><small class="stacked" *ngIf="c.imported_status">{{ c.imported_status }}</small></td><td>{{ c.artwork_title }}</td><td>{{ c.artist_name }}</td>
+          <td>{{ date(c.issued_at) }}</td><td class="actions"><button *ngIf="c.imported_source_id && c.original_pdf_available" class="small" type="button" (click)="openOriginalCertificate(c,false)">{{ tr('Apri PDF originale') }}</button>
+            <button *ngIf="c.imported_source_id" class="small" type="button" (click)="selectedImportedCertificate=c">{{ tr('Dettagli') }}</button>
+            <button *ngIf="c.imported_source_id" class="small action-glyph action-glyph--edit" type="button" (click)="editImportedCertificate(c)">{{ tr('Modifica scheda') }}</button>
+            <button *ngIf="c.imported_source_id && c.public_verification" class="small" type="button" (click)="openOriginalCertificate(c,true)">{{ tr('Verifica sul sito artista') }}</button>
+            <button *ngIf="!c.imported_source_id" class="small" type="button" (click)="previewCertificate(c)">{{ tr('Anteprima') }}</button>
+            <button *ngIf="!c.imported_source_id" class="small action-glyph action-glyph--print" type="button" (click)="printCertificate(c)">{{ tr('Stampa / PDF') }}</button>
+            <button class="small" type="button" *ngIf="!c.imported_source_id && auctionOnline.canPublishSiteCertificates && !auctionOnline.siteCertificate(c.id)" (click)="publishExistingCertificate(c)">{{ tr('Collega al sito') }}</button>
+            <button class="small" type="button" *ngIf="auctionOnline.siteCertificate(c.id)?.state === 'published'" (click)="openSiteCertificate(c)">{{ tr('Verifica sul sito artista') }}</button>
+            <span *ngIf="auctionOnline.siteCertificate(c.id)?.state === 'pending'">{{ tr('Pubblicazione in attesa') }}</span>
+            <button class="small" type="button" *ngIf="auctionOnline.siteCertificate(c.id)?.state === 'pending' && auctionOnline.canPublishSiteCertificates" (click)="retrySiteCertificates()">{{ tr('Riprova pubblicazione') }}</button>
+            <button *ngIf="!c.imported_source_id" class="small danger-text action-glyph action-glyph--delete" type="button" (click)="deleteCertificate(c)" [disabled]="busy">{{ tr('Elimina') }}</button></td></tr></tbody></table>
         <div class="empty-state" *ngIf="!certificates.length"><strong>{{ tr('Non hai ancora emesso certificati.') }}</strong><p>{{ tr('Il certificato congela i dati dell’opera al momento dell’emissione e poi non si può più modificare: controlla la scheda prima di emetterlo.') }}</p></div></div>
     </section>
 
@@ -538,6 +565,7 @@
             </div>
             <div class="export-group"><h4>{{ tr('Certificati') }}</h4>
               <button class="secondary small action-glyph action-glyph--export" type="button" (click)="exportLedger('certificates')" [disabled]="busy || !initialized">{{ tr('Esporta certificati CSV') }}</button>
+              <button class="secondary small action-glyph action-glyph--export" type="button" (click)="exportLedger('transfers')" [disabled]="busy || !initialized">{{ tr('Esporta donazioni e scambi CSV') }}</button>
             </div>
             <div class="export-group"><h4>{{ tr('Spese') }}</h4>
               <button class="secondary small action-glyph action-glyph--export" type="button" (click)="exportLedger('expenses')" [disabled]="busy || !initialized">{{ tr('Esporta spese CSV') }}</button>
@@ -617,10 +645,11 @@
 
 <div class="overlay" *ngIf="artworkDialog" role="dialog" aria-modal="true" aria-labelledby="artwork-title">
   <div class="dialog wide"><div class="dialog-top"><h2 id="artwork-title">{{ artworkDraft.id ? tr('Modifica opera') : tr('Nuova opera') }}</h2><button type="button" class="close" (click)="cancelArtworkDialog()" [attr.aria-label]="tr('Chiudi')">×</button></div>
+    <div class="alert error" role="alert" *ngIf="errorMessage">{{ errorMessage }}</div>
     <fieldset class="dialog-section photo-top" *ngIf="!artworkDraft.id">
       <legend>{{ tr('Fotografie e file RAW') }}</legend>
       <div class="photo-layout">
-        <div class="cover-panel">
+        <div class="cover-panel" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="pickCover($event[0])"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
           <div class="cover-frame" [class.empty]="!newCover">
             <img *ngIf="newCover?.thumb" [src]="newCover!.thumb" [alt]="tr('Copertina')">
             <div class="cover-empty" *ngIf="!newCover">
@@ -637,11 +666,11 @@
             <button type="button" class="secondary small" (click)="openLibraryPicker('new-cover')" [disabled]="busy">{{ tr('Dalla libreria') }}</button>
             <button type="button" class="small danger-text" (click)="newCover = null">{{ tr('Rimuovi') }}</button></div>
         </div>
-        <div class="side-panel">
-          <div class="side-head"><strong>{{ tr('Fotografie aggiuntive') }} <span class="muted">({{ newGallery.length }}/20)</span></strong>
+        <div class="side-panel" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" [dropMultiple]="true" (imageDrop)="pickGalleryPhotos($event)"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
+          <div class="side-head"><strong>{{ tr('Fotografie aggiuntive') }} <span class="muted">({{ newGallery.length }})</span></strong>
             <span class="photo-buttons">
-              <button type="button" class="secondary small action-glyph action-glyph--photo" (click)="pickGalleryPhotos()" [disabled]="busy || newGallery.length >= 20">{{ tr('Aggiungi fotografie…') }}</button>
-              <button type="button" class="secondary small" (click)="openLibraryPicker('new-gallery')" [disabled]="busy || newGallery.length >= 20">{{ tr('Dalla libreria') }}</button></span></div>
+              <button type="button" class="secondary small action-glyph action-glyph--photo" (click)="pickGalleryPhotos()" [disabled]="busy">{{ tr('Aggiungi fotografie…') }}</button>
+              <button type="button" class="secondary small" (click)="openLibraryPicker('new-gallery')" [disabled]="busy">{{ tr('Dalla libreria') }}</button></span></div>
           <div class="gallery-tiles" *ngIf="newGallery.length; else noGalleryYet">
             <div class="tile-wrap" *ngFor="let photo of newGallery; let i = index">
               <div class="tile">
@@ -655,7 +684,7 @@
             </div>
           </div>
           <ng-template #noGalleryYet><p class="side-empty">{{ tr('Nessuna fotografia aggiuntiva.') }}</p></ng-template>
-          <div class="raw-card"><div><strong>{{ tr('File RAW') }}</strong>
+          <div class="raw-card" rpImageDrop [dropDisabled]="busy" [dropExtensions]="rawExtensions" (imageDropError)="errorMessage = tr($event)" (imageDrop)="pickRaw($event[0])"><span class="drop-hint">Drag &amp; drop</span><div><strong>{{ tr('File RAW') }}</strong>
               <span class="raw-name" *ngIf="newRawPath; else noRaw">{{ fileName(newRawPath) }}</span>
               <ng-template #noRaw><span class="file-name muted">{{ tr('Nessun file RAW allegato') }}</span></ng-template></div>
             <span class="photo-buttons"><button type="button" class="secondary small" (click)="pickRaw()" [disabled]="busy">{{ newRawPath ? tr('Cambia file RAW…') : tr('Scegli file RAW…') }}</button>
@@ -666,7 +695,7 @@
     <fieldset class="dialog-section photo-top" *ngIf="artworkDraft.id">
       <legend>{{ tr('Fotografie e file RAW') }}</legend>
       <div class="photo-layout">
-        <div class="cover-panel">
+        <div class="cover-panel" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="editingArtwork && chooseCoverPhoto(editingArtwork, $event[0])"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
           <div class="cover-frame" [class.empty]="!thumbnails[artworkDraft.id]">
             <img *ngIf="thumbnails[artworkDraft.id]" [src]="thumbnails[artworkDraft.id]" [alt]="tr('Copertina')">
             <div class="cover-empty" *ngIf="!thumbnails[artworkDraft.id]"><strong>{{ tr('Copertina') }}</strong>
@@ -680,7 +709,7 @@
         <div class="side-panel">
           <div class="side-head"><strong>{{ tr('Fotografie aggiuntive') }}</strong>
             <button type="button" class="secondary small action-glyph action-glyph--gallery" (click)="artworkDialog = false; openGallery(editingArtwork!)" [disabled]="!editingArtwork">{{ tr('Galleria') }}</button></div>
-          <div class="raw-card"><div><strong>{{ tr('File RAW') }}</strong>
+          <div class="raw-card" rpImageDrop [dropDisabled]="busy" [dropExtensions]="rawExtensions" (imageDropError)="errorMessage = tr($event)" (imageDrop)="attachRaw(artworkDraft.id, $event[0])"><span class="drop-hint">Drag &amp; drop</span><div><strong>{{ tr('File RAW') }}</strong>
               <ng-container *ngIf="rawByArtwork[artworkDraft.id] as raw; else noRawFile">
                 <span class="raw-name">{{ raw.original_name }}</span> <span class="file-name muted">({{ bytes(raw.size_bytes) }})</span></ng-container>
               <ng-template #noRawFile><span class="file-name muted">{{ tr('Nessun file RAW allegato') }}</span></ng-template></div>
@@ -788,6 +817,22 @@
       <h3>{{ tr('Descrizione') }}</h3>
       <div class="form-grid"><label class="full"><span class="sr-only">{{ tr('Descrizione / note sull\'opera') }}</span><textarea rows="4" [(ngModel)]="artworkDraft.description" [placeholder]="tr('Descrizione / note sull\'opera')"></textarea></label></div>
     </section>
+    <section class="form-card">
+      <h3>{{ tr('Traduzioni') }}</h3>
+      <p class="form-note">{{ tr('Aggiungi titolo e descrizione nelle lingue che desideri. Usa un codice lingua, ad esempio en, fr o pt-BR.') }}</p>
+      <datalist id="artwork-languages"><option value="en">English</option><option value="it">Italiano</option><option value="es">Español</option><option value="fr">Français</option><option value="de">Deutsch</option><option value="pt">Português</option><option value="ja">日本語</option><option value="zh">中文</option><option value="ar">العربية</option></datalist>
+      <fieldset class="dialog-section" *ngFor="let translation of artworkTranslationRows; let i = index">
+        <legend>{{ tr('Traduzione') }} {{ i + 1 }}</legend>
+        <div class="form-grid">
+          <label><span>{{ tr('Codice lingua') }}</span><input [(ngModel)]="translation.language" list="artwork-languages" maxlength="63" placeholder="en, fr, pt-BR" autocomplete="off"></label>
+          <label><span>{{ tr('Titolo') }}</span><input [(ngModel)]="translation.title"></label>
+          <label class="full"><span>{{ tr('Descrizione') }}</span><textarea [(ngModel)]="translation.description" rows="4"></textarea></label>
+          <div class="full"><button type="button" class="small danger-text" (click)="removeArtworkTranslation(i)">{{ tr('Rimuovi traduzione') }}</button></div>
+        </div>
+      </fieldset>
+      <p class="alert error" role="alert" *ngIf="artworkTranslationError">{{ artworkTranslationError }}</p>
+      <button type="button" class="secondary small" (click)="addArtworkTranslation()" [disabled]="busy || artworkTranslationRows.length >= 101">{{ tr('Aggiungi traduzione') }}</button>
+    </section>
     <fieldset class="dialog-section" *ngIf="!artworkDraft.id">
       <legend><label class="inline-check"><input type="checkbox" [(ngModel)]="withSale" (ngModelChange)="onWithSaleChange()"> {{ tr('Registra una vendita') }}</label></legend>
       <div class="form-grid" *ngIf="withSale">
@@ -804,7 +849,7 @@
         <label class="full"><span>{{ tr('Note') }}</span><textarea [(ngModel)]="newSaleDraft.notes" rows="2"></textarea></label>
       </div>
     </fieldset>
-    <div class="dialog-bottom"><button class="secondary" type="button" (click)="cancelArtworkDialog()">{{ tr('Annulla') }}</button><button class="primary action-glyph action-glyph--confirm" type="button" [disabled]="busy || !artworkDraft.title.trim()" (click)="saveArtwork()">{{ tr('Salva opera') }}</button></div>
+    <div class="dialog-bottom"><button class="secondary" type="button" (click)="cancelArtworkDialog()">{{ tr('Annulla') }}</button><button class="primary action-glyph action-glyph--confirm" type="button" [disabled]="busy || !artworkDraft.title.trim() || !!artworkTranslationError" (click)="saveArtwork()">{{ tr('Salva opera') }}</button></div>
   </div>
 </div>
 
@@ -829,12 +874,12 @@
     <div class="alert error" role="alert" *ngIf="errorMessage">{{ errorMessage }}</div>
     <div class="alert success" role="status" *ngIf="notice">{{ notice }}</div>
     <p class="form-note">{{ tr('Puoi scegliere una fotografia aggiuntiva come nuova copertina.') }}</p>
-    <div class="gallery-upload">
+    <div class="gallery-upload" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="addGalleryPhoto($event[0])"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
       <label class="settings-input"><span>{{ tr('Tipo di fotografia') }}</span>
         <select [(ngModel)]="galleryKind"><option *ngFor="let k of photoKinds" [value]="k.code">{{ tr(k.label) }}</option></select></label>
       <label class="settings-input"><span>{{ tr('Didascalia facoltativa') }}</span><input maxlength="300" [(ngModel)]="galleryCaption"></label>
-      <button class="secondary action-glyph action-glyph--photo" type="button" [disabled]="busy || galleryImages.length >= 20" (click)="addGalleryPhoto()">{{ tr('Aggiungi fotografia') }}</button>
-      <button class="secondary" type="button" [disabled]="busy || galleryImages.length >= 20" (click)="openLibraryPicker('existing-gallery', galleryArtwork.id)">{{ tr('Dalla libreria') }}</button>
+      <button class="secondary action-glyph action-glyph--photo" type="button" [disabled]="busy" (click)="addGalleryPhoto()">{{ tr('Aggiungi fotografia') }}</button>
+      <button class="secondary" type="button" [disabled]="busy" (click)="openLibraryPicker('existing-gallery', galleryArtwork.id)">{{ tr('Dalla libreria') }}</button>
     </div>
     <div class="gallery-grid" *ngIf="galleryImages.length; else emptyGallery">
       <div class="gallery-photo" *ngFor="let img of galleryImages; let i = index">
@@ -871,16 +916,17 @@
 
 <div class="overlay" *ngIf="collectorDialog" role="dialog" aria-modal="true" aria-labelledby="collector-title">
   <div class="dialog wide"><div class="dialog-top"><h2 id="collector-title">{{ collectorDraft.id ? tr('Modifica collezionista') : tr('Nuovo collezionista') }}</h2><button type="button" class="close" (click)="collectorDialog=false" [attr.aria-label]="tr('Chiudi')">×</button></div>
+    <div class="alert error" role="alert" *ngIf="errorMessage">{{ errorMessage }}</div>
     <fieldset class="dialog-section">
       <legend>{{ tr('Fotografie') }}</legend>
       <ng-container *ngIf="collectorDraft.id; else pendingPhotos">
-        <div class="photo-pick">
+        <div class="photo-pick" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="setCollectorProfile($event[0])"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
           <div class="profile-block"><span class="avatar large"><img *ngIf="profilePreview" [src]="profilePreview" alt=""><span *ngIf="!profilePreview">{{ collectorDraft.first_name.slice(0, 1).toUpperCase() || '?' }}</span></span>
             <div><strong>{{ tr('Foto profilo') }}</strong><span class="file-name muted" *ngIf="!profilePreview">{{ tr('Nessuna foto profilo') }}</span></div></div>
           <div class="photo-actions"><button type="button" class="secondary small action-glyph action-glyph--photo" (click)="setCollectorProfile()" [disabled]="busy">{{ profilePreview ? tr('Cambia foto profilo…') : tr('Scegli foto profilo…') }}</button>
             <button type="button" class="small danger-text" *ngIf="profileImage" (click)="deleteCollectorImage(profileImage)" [disabled]="busy">{{ tr('Rimuovi') }}</button></div>
         </div>
-        <div class="photo-pick">
+        <div class="photo-pick" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" [dropMultiple]="true" (imageDrop)="addCollectorPhotos($event)"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
           <div><strong>{{ tr('Fotografie aggiuntive') }}</strong> <span class="muted">({{ otherCollectorImages.length }}/20)</span>
             <div class="thumb-grid" *ngIf="otherCollectorImages.length">
               <div class="thumb" *ngFor="let img of otherCollectorImages"><img *ngIf="collectorPreviews[img.id]" [src]="collectorPreviews[img.id]" alt="">
@@ -890,18 +936,22 @@
         </div>
       </ng-container>
       <ng-template #pendingPhotos>
-        <div class="photo-pick">
-          <div><strong>{{ tr('Foto profilo') }}</strong>
-            <span class="file-name" *ngIf="newCollectorProfile; else noProfile">{{ fileName(newCollectorProfile) }}</span>
-            <ng-template #noProfile><span class="file-name muted">{{ tr('Nessuna foto profilo') }}</span></ng-template></div>
+        <div class="photo-pick" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="pickCollectorProfile($event[0])"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
+          <div class="profile-block"><span class="avatar large"><img *ngIf="newCollectorProfilePreview" [src]="newCollectorProfilePreview" [alt]="tr('Foto profilo')"><span *ngIf="!newCollectorProfilePreview">{{ collectorDraft.first_name.slice(0, 1).toUpperCase() || '?' }}</span></span>
+            <div><strong>{{ tr('Foto profilo') }}</strong>
+              <span class="file-name" *ngIf="newCollectorProfile; else noProfile">{{ fileName(newCollectorProfile) }}</span>
+              <ng-template #noProfile><span class="file-name muted">{{ tr('Nessuna foto profilo') }}</span></ng-template></div></div>
           <div class="photo-actions"><button type="button" class="secondary small action-glyph action-glyph--photo" (click)="pickCollectorProfile()" [disabled]="busy">{{ newCollectorProfile ? tr('Cambia foto profilo…') : tr('Scegli foto profilo…') }}</button>
-            <button type="button" class="small danger-text" *ngIf="newCollectorProfile" (click)="newCollectorProfile = null">{{ tr('Rimuovi') }}</button></div>
+            <button type="button" class="small danger-text" *ngIf="newCollectorProfile" (click)="removeNewCollectorProfile()" [disabled]="busy">{{ tr('Rimuovi') }}</button></div>
         </div>
-        <div class="photo-pick">
+        <div class="photo-pick" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" [dropMultiple]="true" (imageDrop)="pickCollectorPhotos($event)"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
           <div><strong>{{ tr('Fotografie aggiuntive') }}</strong> <span class="muted">({{ newCollectorPhotos.length }}/20)</span>
-            <ul class="file-list" *ngIf="newCollectorPhotos.length">
-              <li *ngFor="let path of newCollectorPhotos; let i = index">{{ fileName(path) }} <button type="button" class="small danger-text" (click)="removeNewCollectorPhoto(i)" [attr.aria-label]="tr('Rimuovi')">×</button></li>
-            </ul></div>
+            <div class="thumb-grid" *ngIf="newCollectorPhotos.length">
+              <div class="thumb" *ngFor="let path of newCollectorPhotos; let i = index">
+                <img [src]="newCollectorPhotoPreviews[path]" [alt]="fileName(path)" [title]="fileName(path)">
+                <button type="button" class="small danger-text" (click)="removeNewCollectorPhoto(i)" [disabled]="busy" [attr.aria-label]="tr('Rimuovi') + ': ' + fileName(path)">×</button>
+              </div>
+            </div></div>
           <div class="photo-actions"><button type="button" class="secondary small" (click)="pickCollectorPhotos()" [disabled]="busy || newCollectorPhotos.length >= 20">{{ tr('Aggiungi fotografie…') }}</button></div>
         </div>
       </ng-template>
@@ -944,15 +994,79 @@
       <label><span>{{ tr('Spese spedizione (€)') }}</span><input type="number" min="0" step="0.01" [(ngModel)]="saleDraft.shipping_eur"></label>
       <label><span>{{ tr('Data vendita *') }}</span><input type="date" [(ngModel)]="saleDraft.sold_at"></label>
       <div class="full"><rp-payment-plan [draft]="salePayment" [amountCents]="saleAmountCents" [language]="language"></rp-payment-plan></div>
+      <label><span>{{ tr('Metodo di pagamento') }}</span><input [(ngModel)]="saleDraft.payment_method" maxlength="240"></label>
+      <label><span>{{ tr('Canale di vendita') }}</span><input [(ngModel)]="saleDraft.channel" maxlength="240"></label>
+      <label class="full"><span>{{ tr('Campagna') }}</span><input [(ngModel)]="saleDraft.campaign" maxlength="240"></label>
       <label class="full"><span>{{ tr('Note') }}</span><textarea [(ngModel)]="saleDraft.notes" rows="3"></textarea></label>
     </div><p class="form-note">{{ tr('La registrazione segnerà l\'opera come venduta. Non genera una fattura fiscale.') }}</p>
     <div class="dialog-bottom"><button class="secondary" type="button" (click)="saleDialog=false">{{ tr('Annulla') }}</button><button class="primary action-glyph action-glyph--confirm" type="button" [disabled]="busy || !saleDraft.artwork_id || !saleDraft.collector_id || !saleDraft.amount_eur" (click)="saveSale()">{{ tr('Registra vendita') }}</button></div>
   </div>
 </div>
 
+<div class="overlay" *ngIf="movementDraft as d" role="dialog" aria-modal="true" aria-labelledby="movement-title">
+  <div class="dialog"><div class="dialog-top"><h2 id="movement-title">{{ tr('Modifica movimento') }} — {{ d.title }}</h2><button type="button" class="close" (click)="movementDraft=null" [attr.aria-label]="tr('Chiudi')">×</button></div>
+    <div class="form-grid">
+      <label><span>{{ tr('Data') }}</span><input type="date" [(ngModel)]="d.date"></label>
+      <label><span>{{ tr('Ora (facoltativa)') }}</span><input type="time" step="1" [(ngModel)]="d.time"></label>
+      <label class="full"><span>{{ tr('Collezionista') }}</span><select [(ngModel)]="d.collector_id"><option value="">—</option><option *ngFor="let c of collectors" [value]="c.id">{{ c.name }}</option></select></label>
+      <ng-container *ngIf="d.kind === 'sale'"><label><span>{{ tr('Importo (€)') }}</span><input type="number" min="0.01" step="0.01" [(ngModel)]="d.amount_eur"></label>
+        <label><span>{{ tr('Metodo di pagamento') }}</span><input [(ngModel)]="d.payment_method" maxlength="240"></label>
+        <label><span>{{ tr('Importo tasse (€)') }}</span><input type="number" min="0" step="0.01" [(ngModel)]="d.tax_eur"></label>
+        <label><span>{{ tr('Spese spedizione (€)') }}</span><input type="number" min="0" step="0.01" [(ngModel)]="d.shipping_eur"></label></ng-container>
+      <label><span>{{ tr('Canale di vendita') }}</span><input [(ngModel)]="d.channel" maxlength="240"></label>
+      <label><span>{{ tr('Campagna') }}</span><input [(ngModel)]="d.campaign" maxlength="240"></label>
+      <label class="full"><span>{{ tr('Note') }}</span><textarea [(ngModel)]="d.notes" rows="3"></textarea></label>
+    </div><div class="dialog-bottom"><button class="secondary" type="button" (click)="movementDraft=null">{{ tr('Annulla') }}</button><button class="primary" type="button" [disabled]="busy" (click)="saveMovement()">{{ tr('Salva modifiche') }}</button></div>
+  </div>
+</div>
+
+<div class="overlay" *ngIf="selectedImportedCertificate as c" role="dialog" aria-modal="true" aria-labelledby="original-certificate-title">
+  <div class="dialog"><div class="dialog-top"><h2 id="original-certificate-title">{{ c.serial }} · {{ c.artwork_title }}</h2><button type="button" class="close" (click)="selectedImportedCertificate=null" [attr.aria-label]="tr('Chiudi')">×</button></div>
+    <div class="form-grid">
+      <div><strong>{{ tr('Stato') }}</strong><p>{{ c.imported_status || '—' }}</p></div>
+      <div><strong>{{ tr('Titolo opera') }}</strong><p>{{ certificateOriginalField(c,'title') }}</p></div>
+      <div><strong>{{ tr('Anno') }}</strong><p>{{ certificateOriginalField(c,'year') }}</p></div>
+      <div><strong>{{ tr('Tipologia') }}</strong><p>{{ certificateOriginalField(c,'artworkType') }}</p></div>
+      <div><strong>{{ tr('Codice di verifica') }}</strong><p>{{ certificateOriginalField(c,'verificationCode') }}</p></div>
+      <div><strong>{{ tr('Tecnica') }}</strong><p>{{ certificateOriginalField(c,'technique') }}</p></div>
+      <div><strong>{{ tr('Materiali') }}</strong><p>{{ certificateOriginalField(c,'materials') }}</p></div>
+      <div><strong>{{ tr('Supporto') }}</strong><p>{{ certificateOriginalField(c,'support') }}</p></div>
+      <div><strong>{{ tr('Dimensioni') }}</strong><p>{{ certificateOriginalField(c,'dimensions') }}</p></div>
+      <div><strong>{{ tr('Posizione della firma') }}</strong><p>{{ certificateOriginalField(c,'signaturePosition') }}</p></div>
+      <div><strong>{{ tr('Impronta digitale del documento originale') }}</strong><p style="overflow-wrap:anywhere">{{ certificateOriginalField(c,'contentHash') }}</p></div>
+      <div class="full"><strong>{{ tr('Dichiarazione') }}</strong><p>{{ certificateOriginalField(c,'declarationIt') }}</p></div>
+    </div><div class="dialog-bottom"><button class="secondary" type="button" (click)="selectedImportedCertificate=null">{{ tr('Chiudi') }}</button><button *ngIf="c.original_pdf_available" class="primary" type="button" (click)="openOriginalCertificate(c,false)">{{ tr('Apri PDF originale') }}</button></div>
+  </div>
+</div>
+
+<div class="overlay" *ngIf="certificateCorrection as d" role="dialog" aria-modal="true" aria-labelledby="certificate-correction-title">
+  <div class="dialog"><div class="dialog-top"><h2 id="certificate-correction-title">{{ tr('Modifica scheda certificato') }}</h2><button class="close" type="button" (click)="certificateCorrection=null" [attr.aria-label]="tr('Chiudi')">×</button></div>
+    <p class="hint">{{ tr('Le modifiche aggiornano la scheda locale. Il PDF originale e la pagina di verifica già pubblicata restano invariati.') }}</p>
+    <div class="form-grid">
+      <label>{{ tr('Numero') }}<input [(ngModel)]="d.serial" maxlength="200"></label>
+      <label>{{ tr('Data di emissione') }}<input type="date" [(ngModel)]="d.issued_at"></label>
+      <label>{{ tr('Artista') }}<input [(ngModel)]="d.artist_name" maxlength="240"></label>
+      <label>{{ tr('Collezionista') }}<input [(ngModel)]="d.collector_name" maxlength="240"></label>
+      <label>{{ tr('Luogo di emissione') }}<input [(ngModel)]="d.issued_place" maxlength="240"></label>
+      <label>{{ tr('Lingua') }}<select [(ngModel)]="d.language"><option value="it">Italiano</option><option value="en">English</option><option value="bilingual">Italiano / English</option></select></label>
+      <label>{{ tr('Titolo opera') }}<input [(ngModel)]="d.fields['title']"></label>
+      <label>{{ tr('Anno') }}<input [(ngModel)]="d.fields['year']"></label>
+      <label>{{ tr('Tipologia') }}<input [(ngModel)]="d.fields['artworkType']"></label>
+      <label>{{ tr('Tecnica') }}<input [(ngModel)]="d.fields['technique']"></label>
+      <label>{{ tr('Materiali') }}<input [(ngModel)]="d.fields['materials']"></label>
+      <label>{{ tr('Supporto') }}<input [(ngModel)]="d.fields['support']"></label>
+      <label>{{ tr('Dimensioni') }}<input [(ngModel)]="d.fields['dimensions']"></label>
+      <label>{{ tr('Posizione della firma') }}<input [(ngModel)]="d.fields['signaturePosition']"></label>
+      <label class="full">{{ tr('Dichiarazione in italiano') }}<textarea rows="3" [(ngModel)]="d.fields['declarationIt']"></textarea></label>
+      <label class="full">{{ tr('Dichiarazione in inglese') }}<textarea rows="3" [(ngModel)]="d.fields['declarationEn']"></textarea></label>
+      <label class="full">{{ tr('Note') }}<textarea rows="3" [(ngModel)]="d.notes"></textarea></label>
+    </div><p class="error" *ngIf="errorMessage" role="alert">{{ errorMessage }}</p><div class="dialog-bottom"><button class="secondary" type="button" (click)="certificateCorrection=null">{{ tr('Annulla') }}</button><button class="primary" type="button" [disabled]="busy" (click)="saveImportedCertificate()">{{ tr('Salva modifiche') }}</button></div>
+  </div>
+</div>
+
 <div class="overlay" *ngIf="selectedReceiptSale as sale" role="dialog" aria-modal="true" aria-labelledby="receipts-title">
   <div class="dialog"><div class="dialog-top"><h2 id="receipts-title">{{ tr('Incassi registrati') }} — {{ sale.artwork_title }}</h2>
-    <button type="button" class="close" (click)="selectedReceiptSale=null" [attr.aria-label]="tr('Chiudi')">×</button></div>
+    <button type="button" class="close" (click)="selectedReceiptSale=null" [attr.aria-label]="tr('Chiudi')">×</button></div><div class="alert error" role="alert" *ngIf="errorMessage">{{ errorMessage }}</div>
     <p class="form-note">{{ tr('Gli incassi sono registrati manualmente e non verificati dalla banca.') }}</p>
     <p>{{ tr('Incassato') }}: <strong>{{ euros(balanceForSale(sale).received_cents) }}</strong> ·
       {{ tr('Da incassare') }}: <strong>{{ euros(balanceForSale(sale).outstanding_cents) }}</strong></p>
@@ -984,12 +1098,14 @@
       <table><thead><tr><th>{{ tr('Data') }}</th><th>{{ tr('Importo') }}</th><th>{{ tr('Metodo') }}</th><th>{{ tr('Riferimento') }}</th><th>{{ tr('Documento') }}</th><th>{{ tr('Operazioni') }}</th></tr></thead>
       <tbody><tr *ngFor="let receipt of saleReceipts(sale.id)">
         <td>{{ date(receipt.received_at) }}</td><td class="money">{{ euros(receipt.amount_cents) }}</td>
-        <td>{{ tr(receipt.method === 'bank_transfer' ? 'Bonifico' : receipt.method === 'cash' ? 'Contanti' : receipt.method === 'card' ? 'Carta' : 'Altro') }}</td>
+        <td>{{ receipt.original_method || tr(receipt.method === 'bank_transfer' ? 'Bonifico' : receipt.method === 'cash' ? 'Contanti' : receipt.method === 'card' ? 'Carta' : 'Altro') }}</td>
         <td>{{ receipt.reference || '—' }}</td>
         <td class="receipt-document">
           <span *ngIf="receiptAttachmentsLoading">{{ tr('Caricamento allegati…') }}</span>
           <ng-container *ngIf="!receiptAttachmentsLoading">
             <ng-container *ngIf="receiptAttachments[receipt.id] as file; else receiptNoFile">
+              <img *ngIf="receiptImagePreviews[receipt.id]?.sha256 === file.sha256" class="receipt-thumbnail"
+                [src]="receiptImagePreviews[receipt.id].src" [alt]="file.original_name">
               <span class="receipt-filename" [title]="file.original_name">{{ file.original_name }}</span>
               <div class="receipt-document-actions">
                 <button *ngIf="file.mime_type !== 'application/pdf'" class="small secondary" type="button"
@@ -1001,8 +1117,8 @@
               </div>
             </ng-container>
             <ng-template #receiptNoFile>
-              <button class="small secondary" type="button" [disabled]="busy"
-                (click)="attachReceiptFile(receipt)">{{ tr('Allega documento') }}</button>
+              <div rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" [dropExtensions]="['pdf', 'jpg', 'jpeg', 'png', 'webp']" (imageDrop)="attachReceiptFile(receipt, $event[0])"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span><button class="small secondary" type="button" [disabled]="busy"
+                (click)="attachReceiptFile(receipt)">{{ tr('Allega documento') }}</button></div>
             </ng-template>
           </ng-container>
         </td>
@@ -1052,7 +1168,12 @@
         <option value="it">{{ tr('Italiano') }}</option><option value="en">{{ tr('Inglese') }}</option><option value="bilingual">{{ tr('Italiano e inglese') }}</option></select></label>
       <label><span>{{ tr('Luogo di emissione') }}</span><input [(ngModel)]="certificateDraft.place" maxlength="240" [placeholder]="tr('Per esempio: Verona')"></label>
       <label class="full"><span>{{ tr('Intestatario (facoltativo)') }}</span><input [(ngModel)]="certificateDraft.collector_name" maxlength="240"></label>
+      <label><span>{{ tr('Materiali') }}</span><input [(ngModel)]="certificateDraft.materials" maxlength="2000"></label>
+      <label><span>{{ tr('Tipologia opera') }}</span><input [(ngModel)]="certificateDraft.artwork_type" maxlength="255"></label>
+      <label class="full"><span>{{ tr('Posizione della firma') }}</span><input [(ngModel)]="certificateDraft.signature_position" maxlength="255"></label>
       <label class="full"><span>{{ tr('Note / informazioni sull\'edizione') }}</span><textarea [(ngModel)]="certificateDraft.notes" rows="3"></textarea></label>
+      <label class="full" *ngIf="auctionOnline.canPublishSiteCertificates"><span><input type="checkbox" [(ngModel)]="publishCertificateOnSite"> {{ tr('Collega la verifica al mio sito artista') }}</span>
+        <small>{{ tr('Il certificato conserva il QR e viene pubblicato quando il servizio conferma la richiesta.') }}</small></label>
     </div><p class="form-note">{{ tr('Dopo l\'emissione il certificato rimane invariabile. Il documento deve essere verificato e firmato da chi lo emette.') }}</p>
     <div class="dialog-bottom"><button class="secondary" type="button" (click)="certificateDialog=false">{{ tr('Annulla') }}</button><button class="primary action-glyph action-glyph--confirm" type="button" [disabled]="busy || !certificateDraft.artwork_id || !artistName" (click)="saveCertificate()">{{ tr('Emetti certificato') }}</button></div>
   </div>
@@ -1081,14 +1202,15 @@
 </div>
 
 <div class="print-only" *ngIf="selectedCertificate && selectedSnapshot">
-  <rp-certificate-sheet [certificate]="selectedCertificate" [snapshot]="selectedSnapshot" [image]="certificateImage" [layout]="certificateLayout" [forPrint]="true"></rp-certificate-sheet>
+  <rp-certificate-sheet [certificate]="selectedCertificate" [snapshot]="selectedSnapshot" [image]="certificateImage" [layout]="certificateLayout" [forPrint]="true" [verification]="auctionOnline.siteCertificate(selectedCertificate.id)"></rp-certificate-sheet>
 </div>
 
 <div class="overlay" *ngIf="certificatePreview && selectedCertificate && selectedSnapshot" role="dialog" aria-modal="true" aria-labelledby="certificate-preview-title">
   <div class="dialog certificate-preview">
     <div class="dialog-top"><h2 id="certificate-preview-title">{{ tr('Certificato') }} {{ selectedCertificate.serial }}</h2>
       <button type="button" class="close" (click)="closeCertificatePreview()" [attr.aria-label]="tr('Chiudi')">×</button></div>
-    <rp-certificate-designer [certificate]="selectedCertificate" [snapshot]="selectedSnapshot" [image]="certificateImage" [layout]="certificateLayout" [language]="language" (layoutChange)="setCertificateLayout($event)"></rp-certificate-designer>
+    <rp-certificate-designer [certificate]="selectedCertificate" [snapshot]="selectedSnapshot" [image]="certificateImage" [layout]="certificateLayout" [verification]="auctionOnline.siteCertificate(selectedCertificate.id)" [language]="language" (layoutChange)="setCertificateLayout($event)"></rp-certificate-designer>
+    <p class="hint" *ngIf="auctionOnline.siteCertificate(selectedCertificate.id)?.state === 'pending'">{{ tr('La verifica online è in attesa: il QR funzionerà dopo la conferma della pubblicazione.') }}</p>
     <div class="dialog-bottom"><button class="secondary" type="button" (click)="closeCertificatePreview()">{{ tr('Chiudi') }}</button>
       <button class="primary action-glyph action-glyph--print" type="button" (click)="printCertificate(selectedCertificate)">{{ tr('Stampa / PDF') }}</button></div>
   </div>

@@ -78,13 +78,16 @@ button.text-btn{background:none;border:0;font-size:12px;color:#315e4c;font-weigh
 .metric span{font-size:12px;color:#687a6f;font-weight:600}
 .metric strong{font:400 33px Georgia,serif;margin-top:16px;line-height:1.2;color:#263f36}
 .metric small{font-size:11px;color:#99a19b;margin-top:auto}
+.metric-link{text-align:left;cursor:pointer;width:100%;font:inherit}.metric-link:hover{border-color:#86a391;box-shadow:0 3px 12px #28534315}.metric-link:focus-visible{outline:3px solid #78a68b;outline-offset:2px}
+.overview-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(270px,1fr));gap:15px;margin:0 0 25px}.overview-action{padding:20px 23px;display:flex;align-items:center;justify-content:space-between;gap:15px}.overview-action p{margin:6px 0;color:#687a6f;font-size:12px}.overview-action small{color:#8a6651;font-size:11px}
 .panel{background:#fff;border:1px solid #e6e6df;border-radius:15px;overflow:hidden;box-shadow:0 1px 4px #1b2f2910}
 .panel-heading{display:flex;justify-content:space-between;align-items:center;padding:26px 29px 15px;gap:20px}
 .panel-heading p{margin:0;font-size:12px;color:#8a948e}
 .recent-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;padding:0 29px 26px}
 .recent-item{border:1px solid #eeeae4;border-radius:11px;overflow:hidden;min-width:0}
-.recent-image{height:125px;display:grid;place-items:center;background:#ebeae4;font:italic 40px Georgia,serif;color:#c6cbc5}
-.recent-image img,.work-image img{width:100%;height:100%;object-fit:cover}
+.recent-image{height:125px;position:relative;overflow:hidden;display:grid;place-items:center;background:#ebeae4;font:italic 40px Georgia,serif;color:#c6cbc5}
+.recent-image img{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover}
+.work-image img{width:100%;height:100%;object-fit:cover}
 .recent-item>div:last-child{padding:13px}
 .recent-item strong{font-size:12px;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .recent-item small{display:block;margin-top:7px;font-size:10px;color:#8f9890}
@@ -337,6 +340,7 @@ td.money{color:#234f3c;font-weight:700;font-variant-numeric:tabular-nums}
    rather than expanding the dialog beyond the viewport. */
 .receipt-document{min-width:190px;max-width:290px;font-size:12px;vertical-align:top}
 .receipt-filename{display:block;font-weight:600;overflow-wrap:anywhere;margin-bottom:7px}
+.receipt-thumbnail{display:block;max-width:100%;width:120px;height:80px;object-fit:contain;object-position:left center;margin-bottom:7px;border-radius:6px;background:#f4f6f2}
 .receipt-document-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .receipt-preview-image{display:block;max-width:100%;max-height:65vh;object-fit:contain;margin:auto;border-radius:9px;background:#f4f6f2}
 .guide{padding:22px 26px;margin-bottom:22px;border-color:#cfdcd2;background:#fbfdfb}

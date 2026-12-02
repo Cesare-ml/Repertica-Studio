@@ -17,6 +17,7 @@ test('summary: no payment terms is fine (older auctions and servers); with them 
   const none = parseAuction(summary());
   assert.equal(none.payment, null);
   assert.equal(none.paymentRecorded, false);
+  assert.equal(parseAuction(summary({ paymentRecorded: true })).payment, null, 'older summaries may omit payment details');
   const waiting = parseAuction(summary({ payment: payment() }));
   assert.deepEqual(plain(waiting.payment), payment());
   const overdue = parseAuction(summary({ payment: payment({ status: 'overdue' }) }));
@@ -27,7 +28,6 @@ test('summary: no payment terms is fine (older auctions and servers); with them 
   const noWinner = parseAuction(summary({ state: 'live', winnerBidId: null, winningAmount: null, payment: payment({ status: 'none', dueAt: null }) }));
   assert.equal(noWinner.payment.status, 'none');
   for (const bad of [
-    summary({ paymentRecorded: true }),                                                    // recorded without a payment state
     summary({ paymentRecorded: true, payment: payment() }),                                // recorded while awaiting
     summary({ payment: payment({ status: 'paid', paidAt: '2027-03-06T09:00:00.000Z' }) }), // paid but not recorded
     summary({ paymentRecorded: 'yes' }),
@@ -67,43 +67,50 @@ function recordingPort(answer) {
   return { calls, port: async request => { calls.push(request); return answer(request); } };
 }
 
-test('transport: a fixed path, the body with only the outcome, a key; nothing else is sent', async () => {
+test('transport: payment is bound to the reviewed winner and round and uses an idempotency key', async () => {
   const body = { outcome: 'paid', actedAt: '2027-03-07T12:00:00.000Z', idempotentReplay: false, auction: summary() };
   const { calls, port } = recordingPort(() => ({ status: 201, body }));
   const transport = createArtistV1Transport(port, () => 'artist-a');
-  const answer = await transport.postPayment('lot-1', 'paid', 'pay-0123456789abcdef');
-  assert.deepEqual(calls.map(c => [c.method, c.path, c.body]), [['POST', '/api/artist/auctions/lot-1/payment', JSON.stringify({ outcome: 'paid' })]]);
+  const answer = await transport.postPayment('lot-1', 'paid', 2, 'bid-2', 'pay-0123456789abcdef');
+  assert.deepEqual(calls.map(c => [c.method, c.path, c.body]), [['POST', '/api/artist/auctions/lot-1/payment', JSON.stringify({ outcome: 'paid', expectedRound: 2, expectedWinnerBidId: 'bid-2' })]]);
   assert.equal(calls[0].headers['Idempotency-Key'], 'pay-0123456789abcdef');
   assert.equal(answer.status, 201);
   assert.deepEqual(plain(answer.body), plain(body));
   const refused = await createArtistV1Transport(recordingPort(() => ({ status: 409, body: { error: 'payment_not_due' } })).port, () => 'artist-a')
-    .postPayment('lot-1', 'unpaid', 'pay-0123456789abcdef');
+    .postPayment('lot-1', 'unpaid', 2, 'bid-2', 'pay-0123456789abcdef');
   assert.deepEqual([refused.status, refused.error, refused.body], [409, 'payment_not_due', undefined]);
-  await assert.rejects(transport.postPayment('../x', 'paid', 'pay-0123456789abcdef'), /invalid_auction/);
-  await assert.rejects(transport.postPayment('lot-1', 'refund', 'pay-0123456789abcdef'), /invalid_payment/);
-  await assert.rejects(transport.postPayment('lot-1', 'paid', 'short'), /invalid_idempotency_key/);
+  await assert.rejects(transport.postPayment('../x', 'paid', 2, 'bid-2', 'pay-0123456789abcdef'), /invalid_auction/);
+  await assert.rejects(transport.postPayment('lot-1', 'refund', 2, 'bid-2', 'pay-0123456789abcdef'), /invalid_payment/);
+  await assert.rejects(transport.postPayment('lot-1', 'paid', 2, 'bid-2', 'short'), /invalid_idempotency_key/);
+  await assert.rejects(transport.postPayment('lot-1', 'paid', 0, 'bid-2', 'pay-0123456789abcdef'), /invalid_payment/);
+  await assert.rejects(transport.postPayment('lot-1', 'paid', 2, '../bid', 'pay-0123456789abcdef'), /invalid_payment/);
 });
 
 test('manager: what the server did is returned with the auction as it is now; refusals and sign-in are reported, a bad answer never counts as done', async () => {
   const sent = [];
-  const transport = { async postPayment(auctionId, outcome, key) {
-    sent.push([auctionId, outcome, key]);
+  const transport = { async postPayment(auctionId, outcome, round, winner, key) {
+    sent.push([auctionId, outcome, round, winner, key]);
     if (auctionId === 'lot-signin') return { status: 401, error: 'sign_in_required' };
     if (auctionId === 'lot-early') return { status: 409, error: 'payment_not_due' };
+    if (auctionId === 'lot-uncertain') return { status: 503, error: 'service_unavailable' };
     if (auctionId === 'lot-bad') return { status: 201, body: { outcome: 'who-knows' } };
     return { status: 201, body: { outcome: outcome === 'paid' ? 'paid' : 'passed_to_next_bidder', actedAt: '2027-03-07T12:00:00.000Z', idempotentReplay: false, auction: summary() } };
   } };
   const manager = createAuctionManager(transport, () => true);
-  const paid = await manager.recordPayment('lot-1', 'paid');
+  const current = (extra = {}) => parseAuction(summary({ payment: payment(), ...extra }));
+  const paid = await manager.recordPayment(current(), 'paid');
   assert.deepEqual([paid.ok, paid.result, paid.code, paid.needsSignIn, paid.auction.auctionId], [true, 'paid', null, false, 'lot-1']);
-  assert.match(sent[0][2], /^pay-[0-9a-f]{36}$/);
-  assert.equal((await manager.recordPayment('lot-1', 'unpaid')).result, 'passed_to_next_bidder');
-  assert.notEqual(sent[0][2], sent[1][2], 'every record has its own key');
-  const early = await manager.recordPayment('lot-early', 'unpaid');
+  assert.deepEqual(sent[0].slice(0, 4), ['lot-1', 'paid', 1, 'bid-2']);
+  assert.match(sent[0][4], /^pay-[0-9a-f]{36}$/);
+  assert.equal((await manager.recordPayment(current(), 'unpaid')).result, 'passed_to_next_bidder');
+  assert.notEqual(sent[0][4], sent[1][4], 'every record has its own key');
+  const early = await manager.recordPayment(current({ auctionId: 'lot-early' }), 'unpaid');
   assert.deepEqual([early.ok, early.code, early.result, early.auction], [false, 'payment_not_due', null, null]);
-  assert.equal((await manager.recordPayment('lot-signin', 'paid')).needsSignIn, true);
-  await assert.rejects(manager.recordPayment('lot-bad', 'paid'), /invalid_response/);
-  await assert.rejects(manager.recordPayment('../x', 'paid'), /invalid_payment/);
-  await assert.rejects(manager.recordPayment('lot-1', 'refund'), /invalid_payment/);
-  await assert.rejects(createAuctionManager(transport, () => false).recordPayment('lot-1', 'paid'), /offline/);
+  assert.equal((await manager.recordPayment(current({ auctionId: 'lot-signin' }), 'paid')).needsSignIn, true);
+  await assert.rejects(manager.recordPayment(current({ auctionId: 'lot-uncertain' }), 'paid'), /payment_unconfirmed/);
+  await assert.rejects(manager.recordPayment(current({ auctionId: 'lot-bad' }), 'paid'), /invalid_response/);
+  await assert.rejects(manager.recordPayment({ ...current(), auctionId: '../x' }, 'paid'), /invalid_payment/);
+  await assert.rejects(manager.recordPayment({ ...current(), winnerBidId: null }, 'paid'), /invalid_payment/);
+  await assert.rejects(manager.recordPayment(current(), 'refund'), /invalid_payment/);
+  await assert.rejects(createAuctionManager(transport, () => false).recordPayment(current(), 'paid'), /offline/);
 });

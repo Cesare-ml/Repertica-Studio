@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
 import { confirmed } from './confirm-dialog';
+import { translatedArtwork } from './artwork-translations';
 import type { AppLanguage } from './i18n';
 import { translate } from './i18n';
 import type { Artwork, Brochure, BrochureItem, GalleryImage } from './models';
@@ -43,6 +44,16 @@ export class BrochuresComponent implements OnInit {
     return this.artworks.filter(artwork => !chosen.has(artwork.id));
   }
   artwork(id: string): Artwork | undefined { return this.artworks.find(artwork => artwork.id === id); }
+  artworkTitle(item: BrochureItem): string {
+    const art = this.artwork(item.artwork_id);
+    if (!art) return '';
+    return translatedArtwork(art, this.draft?.language ?? 'it').title;
+  }
+  artworkDescription(item: BrochureItem): string {
+    const art = this.artwork(item.artwork_id);
+    if (!art) return '';
+    return translatedArtwork(art, this.draft?.language ?? 'it').description;
+  }
   get pageCount(): number {
     return (this.draft?.items.length ?? 0) + 2 + (this.draft?.introduction.trim() ? 1 : 0);
   }
