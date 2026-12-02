@@ -1,5 +1,11 @@
 # Note di rilascio
 
+## 0.1.11 · 2 dicembre 2026
+
+L’icona di Studio ora mostra la R avorio al centro del medaglione verde, circondata dal motivo oro di VirgoStars.
+
+The Studio icon now shows the ivory R in the centre of a green medallion, framed by the gold VirgoStars motif.
+
 ## 0.1.10 · 1 dicembre 2026
 
 La nuova icona di Repertica riunisce la R, le volute e la stella di VirgoStars. La trovi nel menu delle applicazioni e nella barra laterale di Studio.
