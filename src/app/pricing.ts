@@ -67,9 +67,9 @@ export function timePriceCents(hours: number | null | undefined, hourlyRateCents
 
 /** What each hour is worth at a price set by hand. */
 export function valuePerHourCents(priceCents: number | null | undefined, hours: number | null | undefined): number | null {
-  if (typeof priceCents !== 'number' || !Number.isFinite(priceCents) || priceCents < 0 || !validHours(hours)) return null;
+  if (!validFixed(priceCents) || !validHours(hours)) return null;
   const cents = Math.round(priceCents / hours);
-  return Number.isFinite(cents) ? cents : null;
+  return Number.isSafeInteger(cents) ? cents : null;
 }
 
 /** The value of one hour that applies to an artwork: its own, otherwise the studio's (null: none set). */

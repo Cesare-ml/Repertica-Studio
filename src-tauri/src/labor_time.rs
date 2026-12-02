@@ -97,9 +97,11 @@ pub fn time_price_cents(hours: f64, hourly_rate_cents: i64) -> Option<i64> {
 
 /// What each hour is worth at a price set by hand.
 pub fn value_per_hour_cents(price_cents: i64, hours: f64) -> Option<i64> {
-    if price_cents < 0 || !valid_hours(hours) { return None; }
-    let cents = price_cents as f64 / hours;
-    cents.is_finite().then(|| cents.round() as i64)
+    if !(0..=100_000_000_000).contains(&price_cents) || !valid_hours(hours) { return None; }
+    let cents = (price_cents as f64 / hours).round();
+    // Keep the exact same representable integer range as the TypeScript client.
+    // In particular, do not saturate an out-of-range float to i64::MAX.
+    (cents.is_finite() && cents <= 9_007_199_254_740_991.0).then(|| cents as i64)
 }
 
 /// Price of an artwork. A price set by hand wins, then the artwork's own coefficient, then the method
@@ -178,6 +180,10 @@ mod tests {
         assert_eq!(value_per_hour_cents(10_000, 3.0), Some(3_333));
         assert_eq!(value_per_hour_cents(0, 3.0), Some(0));
         assert_eq!(value_per_hour_cents(10_000, 0.0), None);
+        assert_eq!(value_per_hour_cents(1, 1e-20), None);
+        assert_eq!(value_per_hour_cents(1, 1e-16), None);
+        assert_eq!(value_per_hour_cents(100_000_000_001, 1.0), None);
+        assert_eq!(value_per_hour_cents(100_000_000_000, 1.0), Some(100_000_000_000));
     }
 
     #[test]
@@ -211,6 +217,44 @@ mod tests {
                 [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))).unwrap();
             assert_eq!(settings, (2.5, "Maria Rossi".into(), 0, "coefficient".into(), true));
         }
+    }
+
+    #[test]
+    fn working_time_survives_verified_backup_restore_and_reopen() {
+        use std::{fs, path::Path};
+        let tmp = tempfile::tempdir().unwrap();
+        let active = tmp.path().join("active");
+        let db = crate::db::open(active.clone()).unwrap();
+        {
+            let c = db.conn.lock().unwrap();
+            c.execute_batch("INSERT INTO artworks(id,code,title,work_hours,hourly_rate_override_cents,price_method,created_at,updated_at)
+                    VALUES('a','A-1','Synthetic',12.5,3000,'time','t','t');
+                UPDATE studio_settings SET hourly_rate_cents=2500,price_method='time',labor_time_enabled=0;").unwrap();
+        }
+        let destination = tmp.path().join("external");
+        fs::create_dir(&destination).unwrap();
+        let backup = crate::backup::create_backup_core(&db, &destination).unwrap();
+        let folder = Path::new(&backup.directory);
+        crate::backup::inspect_backup_core(folder).unwrap();
+        {
+            let c = db.conn.lock().unwrap();
+            c.execute_batch("UPDATE artworks SET work_hours=1,hourly_rate_override_cents=NULL,price_method=NULL;
+                UPDATE studio_settings SET hourly_rate_cents=0,price_method='coefficient',labor_time_enabled=1;").unwrap();
+        }
+        let restored = crate::backup::restore_backup_core(&db, folder).unwrap();
+        assert!(Path::new(&restored.previous_archive).is_dir());
+        drop(db);
+        let reopened = crate::db::open(active).unwrap();
+        let c = reopened.conn.lock().unwrap();
+        let art: (f64, i64, String) = c.query_row("SELECT work_hours,hourly_rate_override_cents,price_method FROM artworks WHERE id='a'",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(art, (12.5, 3000, "time".into()));
+        let settings: (i64, String, bool) = c.query_row("SELECT hourly_rate_cents,price_method,labor_time_enabled FROM studio_settings WHERE singleton=1",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        assert_eq!(settings, (2500, "time".into(), false));
+        let previous = Connection::open_with_flags(Path::new(&restored.previous_archive).join("repertica.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let old_hours: f64 = previous.query_row("SELECT work_hours FROM artworks WHERE id='a'", [], |r| r.get(0)).unwrap();
+        assert_eq!(old_hours, 1.0, "the previous archive must remain recoverable");
     }
 
     #[test]

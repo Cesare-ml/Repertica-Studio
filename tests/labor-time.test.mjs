@@ -41,6 +41,11 @@ test('a price set by hand tells what each hour is worth', () => {
   assert.equal(valuePerHourCents(90_000, 12), 7_500);
   assert.equal(valuePerHourCents(10_000, 3), 3_333);
   assert.equal(valuePerHourCents(0, 3), 0);
+  assert.equal(valuePerHourCents(1, 1e-20), null);
+  assert.equal(valuePerHourCents(1, 1e-16), null);
+  assert.equal(valuePerHourCents(100_000_000_001, 1), null);
+  assert.equal(valuePerHourCents(100_000_000_000, 1), 100_000_000_000);
+  assert.equal(valuePerHourCents(1.5, 1), null);
   for (const [cents, hours] of [[null, 3], [10_000, null], [10_000, 0], [-1, 2]]) assert.equal(valuePerHourCents(cents, hours), null);
   assert.equal(timePriceCents(10, -5), null);
   assert.equal(timePriceCents(100_000, 100_000_000), null, 'absurd totals are refused');
