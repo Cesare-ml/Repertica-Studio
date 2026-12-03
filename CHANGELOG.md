@@ -1,5 +1,9 @@
 # Note di rilascio
 
+## 0.1.22 · 3 dicembre 2026
+
+- Studio usa il marchio Repertica con la R centrale nella barra laterale e nell’icona dell’applicazione.
+
 ## 0.1.21 · 3 dicembre 2026
 
 - Dopo la creazione, Studio mostra la conferma e permette di copiare il link a ciascuna destinazione pubblicata.
