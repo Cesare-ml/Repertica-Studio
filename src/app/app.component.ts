@@ -7,6 +7,8 @@ import { locale as osLocale } from '@tauri-apps/plugin-os';
 import { AppLanguage, chooseLanguage, translate } from './i18n';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
+import { readImportFile, importErrorParts, type ArtworkMetadataPreview } from './artwork-metadata-import';
+import { BatchImportSession, type BatchProgress } from './archive-batch-progress';
 import { csvRegisterOptions, type CsvRegisterKind } from './csv-registers';
 import { PaymentPlanComponent } from './payment-plan.component';
 import { StudioDownloadComponent } from './studio-download.component';
@@ -233,6 +235,9 @@ export class AppComponent implements OnInit {
   galleryCaption = '';
   galleryKind: PhotoKind = 'OTHER';
   readonly photoKinds = PHOTO_KINDS;
+  importPhotoKindLabel(kind: string): string {
+    return this.tr(this.photoKinds.find(item => item.code === kind)?.label ?? kind);
+  }
   editingGalleryCaptionId: string | null = null;
   editingGalleryCaption = '';
   artworkDialog = false;
@@ -422,6 +427,7 @@ export class AppComponent implements OnInit {
     this.navigate('mail');
   }
   navigate(section: Section): void {
+    if (section !== 'settings') this.clearMetadataImport();
     this.section = section;
     this.mediaOpenId = null;
     this.search = '';
@@ -667,6 +673,247 @@ export class AppComponent implements OnInit {
       this.lastBackup = await api.createBackup(this.backupDestination);
     }, 'Backup completato e verificato. Conserva la cartella risultante in un luogo sicuro.');
   }
+  private readonly batchSession = new BatchImportSession<ArtworkMetadataPreview>({
+    preflight: api.preflightArchiveBatches,
+    review: api.reviewArchiveBatch,
+    commit: api.commitArchiveBatch
+  });
+  batchState: BatchProgress | null = null;
+  batchPreview: ArtworkMetadataPreview | null = null;
+  batchError = '';
+
+  private syncBatch(): void {
+    this.batchState = this.batchSession.state;
+    this.batchPreview = this.batchSession.preview;
+  }
+  private async batchAction(action: () => Promise<void>): Promise<void> {
+    if (this.busy || !this.initialized) return;
+    this.busy = true;
+    this.batchError = '';
+    try { await action(); }
+    catch { this.batchError = this.tr('Verifica del pacchetto non riuscita. Controlla la cartella e l’archivio.'); }
+    finally {
+      this.syncBatch();
+      this.busy = false;
+      this.change.detectChanges();
+    }
+  }
+  async chooseBatchFolder(): Promise<void> {
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown || this.batchSession.busy || this.batchSession.state) return;
+    const previous = this.metadataImport, previousSource = this.metadataSource;
+    const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'export' &&
+      !this.batchState && !this.metadataImportUnknown && this.metadataImport === previous && this.metadataSource === previousSource;
+    await this.batchAction(async () => {
+      this.change.detectChanges();
+      // Read through a function: start() may change the state after the initial guard.
+      const readSessionState = () => this.batchSession.state;
+      const directory = await open({directory:true, multiple:false, title:this.tr('Scegli cartella di migrazione')});
+      if (typeof directory !== 'string' || !directory || !current() || this.batchSession.busy || readSessionState()) return;
+      await this.batchSession.start(directory);
+      // Preflight is read-only. Discard only this untouched new session if its view became stale.
+      if (!current()) {
+        const started = readSessionState();
+        if (started?.phase === 'review' && started.next === 0 && started.imported === 0) {
+          this.batchSession.stop();
+          this.batchSession.reset();
+        }
+        return;
+      }
+      this.clearMetadataImport();
+    });
+  }
+  async reviewNextBatch(): Promise<void> {
+    const state = this.batchState;
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.metadataImportUnknown || !state || state.phase !== 'review' || this.batchPreview) return;
+    const manifest = state.manifest, index = state.next, imported = state.imported, total = state.packages.length;
+    const entry = state.packages[index];
+    if (!entry) return;
+    const digest = entry.sha256, count = entry.artworks;
+    const matchesView = () => this.initialized && this.section === 'settings' && this.settingsTab === 'export' &&
+      !this.metadataImportUnknown && this.batchState === state && !this.batchPreview && state.phase === 'review' &&
+      state.manifest === manifest && state.next === index && state.imported === imported &&
+      state.packages.length === total && state.packages[index]?.sha256 === digest && state.packages[index]?.artworks === count;
+    const matchesSession = (phase: 'review' | 'confirm') => {
+      const active = this.batchSession.state;
+      return !this.batchSession.busy && active?.phase === phase && active.manifest === manifest &&
+        active.next === index && active.imported === imported && active.packages.length === total &&
+        active.packages[index]?.sha256 === digest && active.packages[index]?.artworks === count;
+    };
+    if (!matchesView() || !matchesSession('review') || this.batchSession.preview) return;
+    await this.batchAction(async () => {
+      this.change.detectChanges();
+      if (!matchesView() || !matchesSession('review') || this.batchSession.preview) return;
+      await this.batchSession.reviewNext();
+      // A late read is not consent. Keep already imported packages, but require a new review.
+      if (!matchesView() && matchesSession('confirm')) this.batchSession.discardReviewed();
+    });
+  }
+  async confirmReviewedBatch(): Promise<void> {
+    const state = this.batchState, preview = this.batchPreview;
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.metadataImportUnknown || !state || state.phase !== 'confirm' || !preview) return;
+    const manifest = state.manifest, index = state.next, imported = state.imported, total = state.packages.length;
+    const digest = preview.digest, count = preview.artworks.length;
+    // The displayed consent must refer to the current native-session candidate.
+    const matchesReview = () => {
+      const active = this.batchSession.state, candidate = this.batchSession.preview;
+      return this.initialized && this.section === 'settings' && this.settingsTab === 'export' && !this.metadataImportUnknown &&
+        !this.batchSession.busy && this.batchState === state && this.batchPreview === preview &&
+        state.phase === 'confirm' && state.manifest === manifest && state.next === index && state.imported === imported &&
+        state.packages.length === total && state.packages[index]?.sha256 === digest && state.packages[index]?.artworks === count &&
+        preview.digest === digest && preview.artworks.length === count &&
+        active?.phase === 'confirm' && active.manifest === manifest && active.next === index && active.imported === imported &&
+        active.packages.length === total && active.packages[index]?.sha256 === digest && active.packages[index]?.artworks === count &&
+        candidate?.digest === digest && candidate.artworks.length === count;
+    };
+    if (!matchesReview()) return;
+    // Own the archive lock across native consent, commit and readback.
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Importare solo il pacchetto in anteprima? I pacchetti già importati non saranno annullati.'))) || !matchesReview()) return;
+      this.batchError = '';
+      await this.batchSession.commitReviewed();
+      // Refresh even after a lost IPC response: the database may have changed.
+      this.syncBatch();
+      await this.refresh();
+    } catch {
+      this.batchError = this.tr('Verifica del pacchetto non riuscita. Controlla la cartella e l’archivio.');
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
+  }
+  stopBatchImport(): void {
+    if (this.busy || !['review','confirm'].includes(this.batchState?.phase ?? '')) return;
+    this.batchSession.stop();
+    this.batchError = '';
+    this.syncBatch();
+  }
+  async resetBatchImport(): Promise<void> {
+    const state = this.batchState;
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.metadataImportUnknown || !state) return;
+    const phase = state.phase, manifest = state.manifest, index = state.next, imported = state.imported, total = state.packages.length;
+    if (!['complete','stopped','unknown'].includes(phase)) return;
+    const matchesSession = () => {
+      const active = this.batchSession.state;
+      return this.initialized && this.section === 'settings' && this.settingsTab === 'export' && !this.metadataImportUnknown &&
+        !this.batchSession.busy && this.batchState === state && state.phase === phase && state.manifest === manifest &&
+        state.next === index && state.imported === imported && state.packages.length === total &&
+        active?.phase === phase && active.manifest === manifest && active.next === index &&
+        active.imported === imported && active.packages.length === total;
+    };
+    if (!matchesSession()) return;
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (phase === 'unknown' && !(await confirmed(this.tr('Ho controllato manualmente l’archivio e non ripeterò alla cieca il pacchetto incerto.')))) return;
+      if (!matchesSession()) return;
+      this.batchSession.reset(phase === 'unknown');
+      this.batchError = '';
+      this.syncBatch();
+    } catch {
+      this.batchError = this.tr('Verifica del pacchetto non riuscita. Controlla la cartella e l’archivio.');
+    } finally {
+      this.busy = false;
+      this.change.detectChanges();
+    }
+  }
+
+  metadataImport: ArtworkMetadataPreview | null = null;
+  private metadataSource: string | null = null;
+  metadataImportError = '';
+  metadataImported: number | null = null;
+  metadataImportUnknown = false;
+
+  clearMetadataImport(): void {
+    this.metadataImport = null;
+    this.metadataSource = null;
+    this.metadataImportError = '';
+    this.metadataImported = null;
+  }
+  private showMetadataImportError(error: unknown): void {
+    const {key, row} = importErrorParts(error);
+    const labels: Record<string,string> = {
+      size: 'Il file supera 16 MiB.',
+      format: 'Formato JSON di importazione non valido.',
+      count: 'Il file deve contenere da 1 a 1000 opere.',
+      invalid_row: 'Dati opera non validi. Riga:',
+      duplicate: 'Codice opera già presente. Riga:',
+      changed: 'Il contenuto è cambiato. Ripeti l’anteprima.',
+      relations: 'Relazioni o dati commerciali non validi o non supportati.',
+      collector_conflict: 'Collezionista già presente o ambiguo: nessuna fusione automatica.',
+      database: 'Importazione non riuscita. Verifica l’archivio e ripeti l’anteprima.'
+    };
+    this.metadataImportError = this.tr(labels[key]) + (row ? ' ' + row : '');
+  }
+  async chooseMetadataImport(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown) return;
+    const previous = this.metadataImport, previousSource = this.metadataSource;
+    const current = () => this.initialized && this.section === 'settings' && this.settingsTab === 'export' &&
+      !this.batchState && !this.metadataImportUnknown && this.metadataImport === previous && this.metadataSource === previousSource;
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      const source = await readImportFile(file);
+      if (!current()) return;
+      const preview = await api.previewArtworkMetadata(source);
+      if (!current()) return;
+      this.clearMetadataImport();
+      this.metadataSource = source;
+      this.metadataImport = preview;
+    } catch (error) {
+      // Do not leave an older file ready to confirm after an explicit replacement failed.
+      if (current()) {
+        this.clearMetadataImport();
+        this.showMetadataImportError(error);
+      }
+    } finally { this.busy = false; this.change.detectChanges(); }
+  }
+  async confirmMetadataImport(): Promise<void> {
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown || !this.metadataImport || this.metadataSource === null) return;
+    const source = this.metadataSource, preview = this.metadataImport;
+    const digest = preview.digest, expectedCount = preview.artworks.length;
+    // Keep consent, the single native commit and its readback exclusive.
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Importare tutti i record in anteprima? Nessun record esistente sarà sostituito.')))) return;
+      if (!this.initialized || this.section !== 'settings' || this.settingsTab !== 'export' || this.batchState || this.metadataImportUnknown || this.metadataSource !== source || this.metadataImport !== preview || preview.digest !== digest || preview.artworks.length !== expectedCount) return;
+      this.clearMetadataImport();
+      // A rejected IPC or inconsistent acknowledgement can hide a committed write.
+      try {
+        const count = await api.importArtworkMetadata(source, digest);
+        if (count === expectedCount && Number.isSafeInteger(count) && count > 0) {
+          this.metadataImported = count;
+        } else {
+          this.metadataImportUnknown = true;
+        }
+      } catch {
+        this.metadataImportUnknown = true;
+      }
+      // Refresh even on an uncertain reply, without losing an acknowledged success.
+      try { await this.refresh(); }
+      catch (error) { this.errorMessage = this.error(error); }
+    } finally { this.busy = false; this.change.detectChanges(); }
+  }
+
+  async acknowledgeMetadataImport(): Promise<void> {
+    if (this.busy || !this.initialized || !this.metadataImportUnknown) return;
+    const section = this.section;
+    // Keep this acknowledgement exclusive until the native dialog settles.
+    // Two pending dialogs could otherwise acknowledge two different uncertain imports.
+    this.busy = true;
+    try {
+      this.change.detectChanges();
+      if (!(await confirmed(this.tr('Ho controllato manualmente l’archivio e non ripeterò alla cieca il pacchetto incerto.')))) return;
+      if (!this.initialized || !this.metadataImportUnknown || this.section !== section) return;
+      this.metadataImportUnknown = false;
+    } finally { this.busy = false; this.change.detectChanges(); }
+  }
+
   async exportLedger(kind: CsvRegisterKind): Promise<void> {
     if (this.busy || !this.initialized) return;
     const option = csvRegisterOptions[kind];
@@ -705,13 +952,17 @@ export class AppComponent implements OnInit {
     }
   }
   async restoreSelectedBackup(): Promise<void> {
-    if (this.busy || !this.restoreCandidate) return;
-    const candidate = this.restoreCandidate;
-    if (!(await confirmed('RIPRISTINO ARCHIVIO\n\nL’archivio locale attuale verrà sostituito con quello del backup. Una copia completa dell’archivio precedente verrà conservata accanto alla cartella dati.\n\nContinuare?'))) return;
-    // The native dialog is asynchronous: the inspected backup or operation may have changed.
-    if (this.busy || this.restoreCandidate !== candidate) return;
-    this.busy = true; this.errorMessage = ''; this.notice = '';
+    if (this.busy || !this.initialized || this.section !== 'settings' || this.batchState || !this.restoreCandidate || this.metadataImportUnknown) return;
+    const candidate = this.restoreCandidate, preview = this.metadataImport, source = this.metadataSource;
+    const tab = this.settingsTab;
+    this.busy = true;
     try {
+      this.change.detectChanges();
+      if (!(await confirmed('RIPRISTINO ARCHIVIO\n\nL’archivio locale attuale verrà sostituito con quello del backup. Una copia completa dell’archivio precedente verrà conservata accanto alla cartella dati.\n\nContinuare?'))) return;
+      // Hold the lock across consent and restore; reject a changed view or import state.
+      if (!this.initialized || this.section !== 'settings' || this.settingsTab !== tab || this.batchState || this.metadataImportUnknown || this.restoreCandidate !== candidate || this.metadataImport !== preview || this.metadataSource !== source) return;
+      if (preview != null || source != null) this.clearMetadataImport();
+      this.errorMessage = ''; this.notice = '';
       this.lastRestore = await api.restoreBackup(candidate.directory);
       this.thumbnails = {};
       this.closeGallery();
