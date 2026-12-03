@@ -3,7 +3,8 @@ on:
   push:
     branches: ['codex/verify-studio-0.1.18']
 permissions:
-  contents: read
+  # GitHub hides draft releases without push access. The verifier performs GET only.
+  contents: write
 jobs:
   verify:
     runs-on: ubuntu-latest
