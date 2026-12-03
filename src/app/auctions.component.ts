@@ -1,17 +1,18 @@
 import { AuctionGallerySelectorComponent, type GalleryChoice } from './auction-gallery-selector.component';
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, Input, OnChanges, OnInit, Output, SimpleChanges, ViewChild } from '@angular/core';
+import { Component, ElementRef, EventEmitter, Input, OnChanges, OnInit, Output, SimpleChanges, ViewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { AUCTION_CONTRACT_VERSION } from './auction-contract';
 import { AuctionOnlineComponent } from './auction-online.component';
 import { AuctionOnlineService } from './auction-online.service';
+import type { AuctionSummary } from './auction-contract';
+import { auctionPublicLinks, type AuctionPublicLink } from './auction-public-links';
 import type { WinnerMailDraft } from './auction-winner-mail';
 import { confirmed } from './confirm-dialog';
 import type { PendingPublication } from './auction-publications';
 import { NOT_SENT, centsToEuro, euroToCents, loadDrafts, loadSavedBankDetails, loadWinnerDefaults, localInputToUtc, removeDraft,
   saveDraft, saveWinnerDefaults, utcToLocalInput, type KeyValueStore, type LocalAuctionDraft } from './auction-drafts';
 import { auctionDestination, destinationLabel, destinationSite, validateTestChannel, newAuctionDraft, PAYMENT_DAYS_DEFAULT,
-  publicArtworkFrom, reviewRows, type AuctionDestination, type AuctionDraft, type ReviewRow } from './auction-preview';
+  publicArtworkFrom, publicAuctionTitleEn, reviewRows, type AuctionDestination, type AuctionDraft, type ReviewRow } from './auction-preview';
 import { WINNER_PLACEHOLDERS, defaultWinnerEmail, type WinnerMode } from './auction-winner-email';
 import type { AppLanguage } from './i18n';
 import { translate } from './i18n';
@@ -21,6 +22,7 @@ import { auctionGalleryFingerprint, auctionGallerySelection } from './auction-ga
 import { publicationRefusal } from './auction-publication-refusals';
 
 const ERRORS: Record<string, string> = {
+  invalid_english_title: 'Il titolo inglese dell’opera deve contenere al massimo 160 caratteri di testo.',
   artwork_not_available: 'Solo un’opera disponibile può avere un’asta',
   artwork_not_selected: 'Scegli l’opera dell’asta',
   invalid_title: 'Il titolo deve avere almeno 3 caratteri',
@@ -66,23 +68,47 @@ const ERRORS: Record<string, string> = {
   imports: [CommonModule, FormsModule, AuctionOnlineComponent, AuctionGallerySelectorComponent],
   template: `
 <div class="auctions">
-  <div class="auctions-head">
-    <h2>{{ tr('Aste') }}</h2>
-    <p>{{ tr('Prepara l’asta di una singola opera. L’archivio resta sul computer.') }}</p>
+  <div class="auctions-toolbar">
+    <nav class="auctions-nav" [attr.aria-label]="tr('Aste')">
+      <button type="button" [attr.aria-pressed]="view === 'registry'" aria-controls="auctions-registry" (click)="view = 'registry'">{{ tr('Registro aste') }}</button>
+      <button type="button" [attr.aria-pressed]="view === 'drafts'" aria-controls="auctions-local" (click)="view = 'drafts'">{{ tr('Bozze locali') }} <span *ngIf="drafts.length" class="auctions-count">{{ drafts.length }}</span></button>
+    </nav>
+    <button type="button" class="primary" *ngIf="!editing" (click)="startNew()" [disabled]="!available.length">{{ tr('+ Nuova bozza') }}</button>
   </div>
 
-  <div class="auctions-banner" role="status" *ngIf="!online.status.available">
-    <strong>{{ tr('Non collegato ad Auctions') }}</strong>
-    <span>{{ tr('Il servizio online non ha ancora un’interfaccia verificata per pubblicare e gestire le aste: nessun dato viene inviato e nessuna asta risulta pubblicata. Puoi preparare bozze locali.') }}</span>
-  </div>
-
-  <section class="auctions-card" aria-labelledby="auctions-published" *ngIf="!online.status.available">
-    <h3 id="auctions-published">{{ tr('Aste pubblicate') }}</h3>
-    <p class="auctions-muted">{{ tr('Offerte, importi e risultati vengono letti dal server dopo il collegamento. Qui non vengono mai simulati.') }}</p>
+  <section class="auctions-card auctions-receipt" aria-labelledby="publication-receipt" *ngIf="confirmedPublication as auction">
+    <div class="auctions-row">
+      <div>
+        <h3 id="publication-receipt" #receiptHeading tabindex="-1">
+          {{ tr(auction.test ? 'Asta di prova creata con successo' : 'Asta creata con successo') }}
+        </h3>
+        <p class="auctions-receipt-title">{{ auction.title }}</p>
+      </div>
+      <button type="button" (click)="dismissPublicationReceipt()">{{ tr('Chiudi') }}</button>
+    </div>
+    <ng-container *ngIf="auction.test; else publicReceipt">
+      <p class="auctions-muted">{{ tr('Nel browser accedi con lo stesso account, apri questa asta e scegli Apri la tua asta di prova. Il collegamento diretto richiede una sessione privata.') }}</p>
+      <button type="button" class="receipt-browser" (click)="openTestManagement()">{{ tr('Apri la gestione delle aste nel browser') }}</button>
+    </ng-container>
+    <ng-template #publicReceipt>
+      <div class="auctions-receipt-links">
+        <div class="auctions-receipt-link" *ngFor="let link of publicationLinks(auction); trackBy: publicationLinkChannel">
+          <label>
+            <span>{{ link.channel === 'personal' ? auction.personalSite?.host : 'Repertica Auctions' }}</span>
+            <input #linkField type="text" readonly [value]="link.url" (focus)="linkField.select()">
+          </label>
+          <button type="button" class="primary" (click)="copyPublicationLink(linkField)"
+            [attr.aria-label]="tr(link.channel === 'personal' ? 'Copia link del sito personale' : 'Copia link di Repertica Auctions')">
+            {{ tr('Copia link') }}
+          </button>
+        </div>
+      </div>
+      <p class="auctions-muted" *ngIf="!publicationLinks(auction).length">{{ tr('Link di condivisione non disponibile.') }}</p>
+    </ng-template>
+    <p class="auctions-muted" role="status" *ngIf="receiptMessage">{{ receiptMessage }}</p>
   </section>
-  <section class="auctions-card"><rp-auction-online [language]="language" [artworks]="artworks" (composeToWinner)="composeToWinner.emit($event)"></rp-auction-online></section>
 
-  <section class="auctions-card" aria-labelledby="auctions-pending" *ngIf="online.publications.length">
+  <div class="auctions-card auctions-pending" aria-labelledby="auctions-pending" role="region" *ngIf="online.publications.length">
     <h3 id="auctions-pending">{{ tr('Pubblicazioni da confermare') }}</h3>
     <p class="auctions-muted">{{ tr('Il server non ha ancora confermato queste richieste. Riprova: verrà inviata la stessa richiesta, senza duplicare l’asta.') }}</p>
     <ul class="auctions-list">
@@ -96,20 +122,27 @@ const ERRORS: Record<string, string> = {
         </div>
       </li>
     </ul>
-  </section>
+  </div>
 
+  <div id="auctions-registry" [hidden]="view !== 'registry'">
+    <rp-auction-online [language]="language" [artworks]="artworks" (composeToWinner)="composeToWinner.emit($event)"></rp-auction-online>
+  </div>
+
+  <div id="auctions-local" [hidden]="view !== 'drafts'">
   <section class="auctions-card" aria-labelledby="auctions-drafts" *ngIf="!editing">
     <div class="auctions-row">
       <h3 id="auctions-drafts">{{ tr('Bozze locali') }}</h3>
-      <button type="button" class="primary" (click)="startNew()" [disabled]="!available.length">{{ tr('+ Nuova bozza') }}</button>
     </div>
-    <p class="auctions-muted" *ngIf="!available.length">{{ tr('Nessuna opera disponibile: solo le opere disponibili possono avere un’asta.') }}</p>
-    <p class="auctions-muted" role="status" *ngIf="publishMessage">{{ publishMessage }}</p>
-    <p class="auctions-muted" *ngIf="available.length && !drafts.length">{{ tr('Le bozze appariranno qui. Restano sul computer.') }}</p>
+    <p class="auctions-alert" role="alert" *ngIf="error">{{ error }}</p>
+    <p class="auctions-feedback" role="status" *ngIf="publishMessage">{{ publishMessage }}</p>
+    <div class="auctions-empty" *ngIf="!drafts.length">
+      <span class="auctions-empty-icon" aria-hidden="true"></span>
+      <p *ngIf="available.length">{{ tr('Le bozze appariranno qui. Restano sul computer.') }}</p>
+      <p *ngIf="!available.length">{{ tr('Nessuna opera disponibile: solo le opere disponibili possono avere un’asta.') }}</p>
+    </div>
     <ul class="auctions-list" *ngIf="drafts.length">
       <li *ngFor="let d of drafts">
         <div><strong>{{ d.title }}</strong>
-          <span class="auctions-badge">{{ tr('Bozza locale') }}</span>
           <small>{{ artworkTitle(d.artworkId) }} · {{ tr('aggiornata') }} {{ when(d.updatedAt, 'short') }}</small></div>
         <div>
           <button type="button" (click)="edit(d)">{{ tr('Modifica') }}</button>
@@ -120,9 +153,11 @@ const ERRORS: Record<string, string> = {
   </section>
 
   <section class="auctions-card" *ngIf="editing" aria-labelledby="auctions-editor">
-    <h3 id="auctions-editor">{{ tr('Bozza di asta') }} <span class="auctions-badge">{{ tr('Bozza locale') }}</span></h3>
+    <h3 id="auctions-editor" #draftHeading tabindex="-1">{{ tr('Bozza di asta') }}</h3>
     <div class="auctions-alert" role="alert" *ngIf="error">{{ error }}</div>
-    <div class="auctions-form">
+    <div class="auctions-form auctions-editor">
+      <fieldset class="auctions-payment">
+      <legend>{{ tr('Opera e presentazione') }}</legend>
       <label>{{ tr('Opera') }}
         <select [ngModel]="editing.artworkId" (ngModelChange)="pickArtwork($event)" [disabled]="existingDraft(editing.artworkId)">
           <option *ngFor="let a of available" [value]="a.id">{{ a.title }} ({{ a.code }})</option>
@@ -133,6 +168,9 @@ const ERRORS: Record<string, string> = {
       <label>{{ tr('Descrizione pubblica') }}
         <textarea rows="4" maxlength="1500" [(ngModel)]="editing.description" (ngModelChange)="reviewed = false"></textarea>
         <small>{{ tr('Scrivila apposta: la descrizione privata dell’archivio non viene usata.') }}</small></label>
+      </fieldset>
+      <fieldset class="auctions-payment">
+      <legend>{{ tr('Calendario e importi') }}</legend>
       <div class="auctions-two">
         <label>{{ tr('Inizio') }}
           <input type="datetime-local" [ngModel]="startsLocal" (ngModelChange)="startsLocal = $event; reviewed = false"></label>
@@ -151,6 +189,7 @@ const ERRORS: Record<string, string> = {
           <input type="text" inputmode="decimal" [(ngModel)]="reserveText" (ngModelChange)="reviewed = false"></label>
       </div>
       <p class="auctions-muted">{{ tr('Un’offerta negli ultimi 2 minuti prolunga la chiusura di 2 minuti. Sotto il prezzo di riserva l’asta non viene aggiudicata.') }}</p>
+      </fieldset>
       <fieldset class="auctions-payment">
         <legend>{{ tr('Dove pubblicare') }}</legend>
         <label class="auctions-choice" *ngIf="online.canPublishPersonalSite && editing.test !== true"><input type="radio" name="auction-destination" value="personal"
@@ -212,10 +251,10 @@ const ERRORS: Record<string, string> = {
       </fieldset>
     </div>
     <rp-auction-gallery-selector [artwork]="galleryArtwork" [language]="language" [disabled]="publishing || reviewing" (choices)="galleryChoices = $event; reviewed = false"></rp-auction-gallery-selector>
-    <div class="auctions-row">
+    <div class="auctions-row auctions-editor-actions">
       <button type="button" (click)="cancelEdit()">{{ tr('Annulla') }}</button>
       <button type="button" (click)="save()">{{ tr('Salva bozza') }}</button>
-      <button type="button" (click)="review()" [disabled]="reviewing">{{ tr('Rivedi i dati da inviare') }}</button>
+      <button type="button" class="primary" (click)="review()" [disabled]="reviewing">{{ tr('Rivedi i dati da inviare') }}</button>
     </div>
 
     <div *ngIf="reviewed" class="auctions-review" role="region" [attr.aria-label]="tr('Dati da inviare')">
@@ -230,48 +269,9 @@ const ERRORS: Record<string, string> = {
       <p class="auctions-muted" role="status" *ngIf="publishMessage">{{ publishMessage }}</p>
     </div>
   </section>
-
-  <p class="auctions-muted auctions-foot">{{ tr('Interfaccia Auctions') }}: {{ contractVersion }} · {{ tr(connectionLabel) }}</p>
+  </div>
 </div>`,
-  styles: [`
-.auctions{max-width:880px;display:grid;gap:16px}
-.auctions-head h2{margin:0 0 4px}.auctions-head p{margin:0;color:#657b6e}
-.auctions-banner{display:grid;gap:4px;padding:12px 14px;border:1px solid #d9c9a3;background:#fbf6e8;color:#5c4a1d;border-radius:8px;font-size:13px}
-.auctions-card{border:1px solid #dfe5e1;border-radius:10px;padding:16px;background:#fff;display:grid;gap:10px}
-.auctions-card h3,.auctions-card h4{margin:0}
-.auctions-row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
-.auctions-muted{margin:0;color:#657b6e;font-size:12px}
-.auctions-list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
-.auctions-list li{display:flex;justify-content:space-between;gap:10px;align-items:center;padding:10px;border:1px solid #edf0ee;border-radius:8px}
-.auctions-list small{display:block;color:#657b6e}
-.auctions-badge{margin-left:6px;padding:2px 7px;border-radius:999px;background:#eef2ef;color:#4b5d52;font-size:11px;font-weight:600}
-.auctions-form{display:grid;gap:12px}
-.auctions-form label{display:grid;gap:4px;font-size:13px}
-.auctions-form small{color:#657b6e}
-.auctions-two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-.auctions-alert{padding:10px 12px;border-radius:8px;background:#fbeaea;color:#8a2b2b;font-size:13px}
-.auctions-payment{border:1px solid #edf0ee;border-radius:8px;padding:10px 12px;display:grid;gap:10px;margin:0}
-.auctions-payment legend{font-size:13px;font-weight:600;padding:0 4px}
-.auctions-form .auctions-choice{display:flex;gap:8px;align-items:flex-start}
-.auctions-form .auctions-choice input{width:auto;margin-top:3px}
-.auctions-choice span{display:grid;gap:2px}
-.auctions-payment code{font-size:11px;background:#eef2ef;border-radius:4px;padding:1px 4px}
-.auctions-review td.auctions-text{white-space:pre-wrap}
-.auctions-review{border-top:1px solid #edf0ee;padding-top:12px;display:grid;gap:8px}
-.auctions-review table{border-collapse:collapse;font-size:13px}
-.auctions-review th{text-align:left;padding:4px 12px 4px 0;color:#4b5d52;font-weight:600;white-space:nowrap;vertical-align:top}
-.auctions-review td{padding:4px 0;word-break:break-word}
-.auctions-review ul{margin:0;padding-left:18px;font-size:13px;color:#4b5d52}
-.auctions-foot{font-size:11px}
-.auctions button{font:inherit;font-size:12px;padding:7px 12px;border:1px solid #d9ddd5;border-radius:8px;background:#fff;color:#33433b;cursor:pointer}
-.auctions button.primary{background:#263f3c;color:#fff;border-color:#263f3c}
-.auctions button.danger{color:#8a2b2b;border-color:#e8cfcf}
-.auctions button:disabled{opacity:.55;cursor:not-allowed}
-.auctions-list li > div:last-child{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
-.auctions-list button{white-space:nowrap}
-.auctions-form input,.auctions-form select,.auctions-form textarea{font:inherit;font-size:13px;padding:8px 10px;border:1px solid #d9ddd5;border-radius:8px;background:#fff;width:100%;box-sizing:border-box}
-@media (max-width:640px){.auctions-two{grid-template-columns:1fr}}
-`],
+  styleUrl: './auctions.component.css',
 })
 export class AuctionsComponent implements OnInit, OnChanges {
   @Input() artworks: Artwork[] = [];
@@ -282,22 +282,28 @@ export class AuctionsComponent implements OnInit, OnChanges {
   /** The artist wants to write to the winner of an auction: the app opens the mail window with this draft. */
   @Output() readonly composeToWinner = new EventEmitter<WinnerMailDraft>();
 
-  readonly contractVersion = AUCTION_CONTRACT_VERSION;
   /** The signed-in panel: reloaded from the server once a publication is confirmed, so the new auction shows. */
   @ViewChild(AuctionOnlineComponent) private onlinePanel?: AuctionOnlineComponent;
+  @ViewChild('draftHeading') set draftHeading(heading: ElementRef<HTMLElement> | undefined) {
+    if (heading) requestAnimationFrame(() => heading.nativeElement.focus());
+  }
+  @ViewChild('receiptHeading') set receiptHeading(heading: ElementRef<HTMLElement> | undefined) {
+    if (heading) requestAnimationFrame(() => {
+      if (heading.nativeElement.isConnected) heading.nativeElement.focus();
+    });
+  }
   publishing = false;
   reviewing = false;
   publishMessage = '';
+  receiptMessage = '';
+  view: 'registry' | 'drafts' = 'registry';
+  private publicationReceipt: AuctionSummary | null = null;
 
   constructor(readonly online: AuctionOnlineService) {}
 
   get publishHint(): string {
     if (!this.online.status.available) return 'La pubblicazione si attiva solo con il collegamento verificato ad Auctions. Una pubblicazione richiederà sempre la tua conferma.';
     return this.online.status.signedIn ? 'Il profilo artista selezionato non è abilitato a pubblicare.' : 'Accedi con Repertica per pubblicare.';
-  }
-  get connectionLabel(): string {
-    if (!this.online.status.available) return 'non collegata';
-    return this.online.status.development ? 'servizi locali di prova' : 'collegata';
   }
   readonly notSent = NOT_SENT;
   readonly placeholders = WINNER_PLACEHOLDERS;
@@ -320,9 +326,46 @@ export class AuctionsComponent implements OnInit, OnChanges {
   get galleryArtwork():Artwork|null { return this.artworks.find(a=>a.id===this.editing?.artworkId) ?? null; }
   private reviewedGalleryFingerprint = '';
   private reviewedCover = '';
+  private reviewedTitleEn: string | null = null;
   error = '';
 
   tr(label: string): string { return translate(label, this.language); }
+
+  get confirmedPublication(): AuctionSummary | null {
+    return this.online.status.signedIn && this.publicationReceipt?.tenantId === this.online.tenantId
+      ? this.publicationReceipt : null;
+  }
+
+  publicationLinks(auction: AuctionSummary): AuctionPublicLink[] {
+    return auctionPublicLinks(auction, this.language === 'it' ? 'it' : 'en', this.online.status.development);
+  }
+
+  publicationLinkChannel(_index: number, link: AuctionPublicLink): string { return link.channel; }
+
+  dismissPublicationReceipt(): void {
+    this.publicationReceipt = null;
+    this.receiptMessage = '';
+  }
+
+  async copyPublicationLink(field: HTMLInputElement): Promise<void> {
+    const receipt = this.confirmedPublication;
+    if (!receipt || !field.value) return;
+    try {
+      await navigator.clipboard.writeText(field.value);
+      if (this.confirmedPublication === receipt) this.receiptMessage = this.tr('Copiato negli appunti.');
+    } catch {
+      if (this.confirmedPublication !== receipt) return;
+      field.focus();
+      field.select();
+      this.receiptMessage = this.tr('Non è stato possibile copiare: seleziona il testo e copialo a mano.');
+    }
+  }
+
+  async openTestManagement(): Promise<void> {
+    try { await this.online.openManagement(); }
+    catch { this.receiptMessage = this.tr('Impossibile aprire il browser di sistema.'); }
+  }
+
   private get store(): KeyValueStore | null {
     try { return typeof localStorage === 'undefined' ? null : localStorage; } catch { return null; }
   }
@@ -364,7 +407,10 @@ export class AuctionsComponent implements OnInit, OnChanges {
     const existing = this.drafts.find(d => d.artworkId === id);
     if (existing) this.edit(existing);
     else if (artwork.status === 'available') this.begin(newAuctionDraft(artwork));
-    else this.error = this.tr(ERRORS['artwork_not_available']);
+    else {
+      this.view = 'drafts';
+      this.error = this.tr(ERRORS['artwork_not_available']);
+    }
   }
 
   artworkTitle(id: string): string { return this.artworks.find(a => a.id === id)?.title ?? '—'; }
@@ -378,6 +424,8 @@ export class AuctionsComponent implements OnInit, OnChanges {
   }
   edit(d: LocalAuctionDraft): void { this.publishMessage = ''; this.begin({ ...d }); }
   private begin(draft: AuctionDraft): void {
+    this.dismissPublicationReceipt();
+    this.view = 'drafts';
     this.galleryChoices = []; this.editing = { ...draft };
     this.startsLocal = utcToLocalInput(draft.startsAt);
     this.endsLocal = utcToLocalInput(draft.endsAt);
@@ -454,7 +502,8 @@ export class AuctionsComponent implements OnInit, OnChanges {
       const available=auctionGallerySelection(artwork,photos), gallery=this.galleryChoices.map(choice=>({...choice}));
       if (gallery.some(choice=>!available.includes(choice.id))) throw new Error('review_changed');
       if (JSON.stringify(this.collect())!==snapshot || this.artworks.find(a=>a.id===artwork.id)?.image_path!==cover) throw new Error('review_changed');
-      this.rows = reviewRows(draft, Date.now(), publicArtworkFrom(artwork));
+      this.reviewedTitleEn = publicAuctionTitleEn(artwork.title_en);
+      this.rows = reviewRows(draft, Date.now(), publicArtworkFrom(artwork), this.reviewedTitleEn);
       this.reviewedTenant = this.online.tenantId;
       this.reviewedSite = this.online.selectedTenant?.personalSite?.slug ?? null;
       this.reviewedDestination = auctionDestination(draft, !!this.reviewedSite);
@@ -482,7 +531,9 @@ export class AuctionsComponent implements OnInit, OnChanges {
   refusal(reason: string): string { return publicationRefusal(reason, this.language); }
 
   /** Once the server shows the auction, the local draft is closed: publishing it again would only be refused. */
-  private async published(artworkId: string): Promise<void> {
+  private async published(artworkId: string, auction: AuctionSummary | null): Promise<void> {
+    this.publicationReceipt = auction;
+    this.receiptMessage = '';
     const store = this.store;
     if (store) { try { this.drafts = removeDraft(store, artworkId); } catch { /* the draft simply stays */ } }
     if (this.editing?.artworkId === artworkId) { this.editing = null; this.reviewed = false; }
@@ -514,15 +565,15 @@ export class AuctionsComponent implements OnInit, OnChanges {
       const artwork=this.artworks.find(a=>a.id===draft.artworkId);
       if (!artwork) throw new Error('review_changed');
       const photos=await api.listArtworkGallery(artwork.id);
-      if (artwork.image_path!==this.reviewedCover
+      if (artwork.image_path!==this.reviewedCover || publicAuctionTitleEn(artwork.title_en) !== this.reviewedTitleEn
           || this.reviewedGallery.some(choice=>!auctionGallerySelection(artwork,photos).includes(choice.id))
           || JSON.stringify(this.galleryChoices)!==JSON.stringify(this.reviewedGallery)
           || auctionGalleryFingerprint(this.reviewedGallery.map(choice=>choice.id),photos)!==this.reviewedGalleryFingerprint
           || !unchanged()) throw new Error('review_changed');
-      const { operation, needsSignIn } = await this.online.publish(draft, draft.title.trim(),
-        artwork, { destination: this.reviewedDestination!, siteSlug: this.reviewedSite }, this.reviewedGallery);
-      if (operation.state === 'confirmed') await this.published(draft.artworkId);
-      this.publishMessage = needsSignIn ? this.tr('Sessione scaduta: accedi di nuovo.') : this.outcomeMessage(operation.state, operation.reason);
+      const { operation, auction, needsSignIn } = await this.online.publish(draft, draft.title.trim(),
+        artwork, { destination: this.reviewedDestination!, siteSlug: this.reviewedSite }, this.reviewedGallery, this.reviewedTitleEn);
+      if (operation.state === 'confirmed') await this.published(draft.artworkId, auction);
+      this.publishMessage = needsSignIn ? this.tr('Sessione scaduta: accedi di nuovo.') : auction ? '' : this.outcomeMessage(operation.state, operation.reason);
     } catch (e) {
       // Native errors arrive as strings (no image, network), service errors as Error codes.
       const code = typeof e === 'string' ? e : e instanceof Error ? e.message : '';
@@ -534,9 +585,9 @@ export class AuctionsComponent implements OnInit, OnChanges {
   async retryPublication(entry: PendingPublication): Promise<void> {
     this.publishing = true;
     try {
-      const { operation } = await this.online.retryPublication(entry);
-      if (operation.state === 'confirmed') await this.published(entry.artworkId);
-      this.publishMessage = this.outcomeMessage(operation.state, operation.reason);
+      const { operation, auction } = await this.online.retryPublication(entry);
+      if (operation.state === 'confirmed') await this.published(entry.artworkId, auction);
+      this.publishMessage = auction ? '' : this.outcomeMessage(operation.state, operation.reason);
     } catch { this.publishMessage = this.tr('Riprova non riuscita: controlla il profilo artista selezionato e la connessione.'); }
     finally { this.publishing = false; }
   }
@@ -555,7 +606,7 @@ export class AuctionsComponent implements OnInit, OnChanges {
   }
 
   fieldLabel(field: string): string {
-    const labels: Record<string, string> = { title: 'Titolo pubblico', description: 'Descrizione pubblica',
+    const labels: Record<string, string> = { title: 'Titolo pubblico', titleEn: 'Titolo pubblico in inglese', description: 'Descrizione pubblica',
       startsAt: 'Inizio (UTC)', endsAt: 'Fine (UTC)', startingAmount: 'Prezzo di partenza (centesimi)',
       minimumIncrementAmount: 'Rilancio minimo (centesimi)', currency: 'Valuta', reserveAmount: 'Prezzo di riserva (centesimi)',
       artistEmail: 'La tua email', winnerMode: 'Contatto con il vincitore', winnerSubject: 'Oggetto dell’email di vittoria',

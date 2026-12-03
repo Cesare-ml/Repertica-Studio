@@ -13,7 +13,7 @@ import { parseTenants, type ArtistTenant, type AuctionSummary } from './auction-
 import { clearAuctionCache, readAuctionCache, saveAuctionCache, type AuctionCache } from './auction-cache';
 import { parseBidSnapshot, type BidSnapshot } from './auction-bid-snapshot';
 import { createArtistV1Transport } from './auction-http-transport';
-import { createAuctionManager, type AuctionManager, type OperationOutcome } from './auction-manager';
+import { createAuctionManager, type AuctionManager, type PublicationOutcome } from './auction-manager';
 import { createNativeConnection, parseTestCapability, type ConnectionStatus, type NativeConnection } from './auction-native';
 import { MAX_AUCTION_GALLERY, publicationChannel, preparePreview, publicArtworkFrom, type AuctionDestination, type AuctionDraft } from './auction-preview';
 import { dropPublication, loadPublications, newIdempotencyKey, recordPublication, type KeyValueStore,
@@ -273,7 +273,8 @@ export class AuctionOnlineService {
    * until the server list shows the auction, so a later retry (even after a restart) reuses key and body.
    */
   async publish(draft: AuctionDraft, title: string, artwork: Parameters<typeof publicArtworkFrom>[0],
-    target: { destination: AuctionDestination; siteSlug: string | null }, galleryIds: readonly GalleryChoice[] = []): Promise<OperationOutcome> {
+    target: { destination: AuctionDestination; siteSlug: string | null }, galleryIds: readonly GalleryChoice[] = [],
+    titleEn: string | null = null): Promise<PublicationOutcome> {
     const tenantId = this.tenantId;
     if (!this.canPublish || !tenantId) throw new Error('tenant_not_selected');
     if (draft.test === true && !(await this.refreshTestCapability())) throw new Error('test_auction_not_authorized');
@@ -285,16 +286,25 @@ export class AuctionOnlineService {
     if (!this.canPublish || this.tenantId !== tenantId) throw new Error('tenant_changed');
     // Gestionale Opere: a main image is required. It is uploaded first (re-encoded natively, staged 24 hours);
     // the publication then names it, and a retry of the same publication reuses the same request.
-    const upload = await this.native.uploadArtworkImage(draft.artworkId);
-    if (upload.status === 401) { await this.refreshStatus(); throw new Error('sign_in_required'); }
-    if (!upload.imageId) throw new Error(upload.error ?? 'image_upload_failed');
-    const gallery = await this.uploadGallery(draft.artworkId, galleryIds, tenantId, upload.imageId);
+    const main = await this.uploadCover(draft.artworkId, tenantId);
+    const gallery = await this.uploadGallery(draft.artworkId, galleryIds, tenantId, main);
     // Do not publish under a different profile or capability if it changed while the image was uploaded.
     if (!this.canPublish || this.tenantId !== tenantId || (this.selectedTenant?.personalSite?.slug ?? null) !== grantedSite)
       throw new Error('tenant_changed');
     const prepared = preparePreview(draft, tenantId, newIdempotencyKey(), Date.now(),
-      { mainImageId: upload.imageId, galleryImageIds: gallery, artwork: publicArtworkFrom(artwork) }, personalSite, identity);
+      { mainImageId: main, galleryImageIds: gallery, artwork: publicArtworkFrom(artwork), titleEn }, personalSite, identity);
     return this.send({ artworkId: draft.artworkId, tenantId, title, prepared, operation: null });
+  }
+
+  async uploadCover(artworkId: string, tenantId: string, expectedDigest?: string, context?:{nativeRevision:number;accountBinding:string}): Promise<string> {
+    const revision=this.sessionRevision;
+    if (!this.canPublish || this.tenantId !== tenantId) throw new Error('tenant_changed');
+    const upload = await this.native.uploadArtworkImage(artworkId, expectedDigest, context);
+    if (revision !== this.sessionRevision || !this.canPublish || this.tenantId !== tenantId) throw new Error('tenant_changed');
+    if (upload.status === 401) { await this.refreshStatus(); throw new Error('sign_in_required'); }
+    if (!upload.imageId) throw new Error(upload.error ?? 'image_upload_failed');
+    if (!this.canPublish || this.tenantId !== tenantId) throw new Error('tenant_changed');
+    return upload.imageId;
   }
 
   /** Stage exactly the local gallery chosen for review, excluding duplicate image bytes. */
@@ -329,7 +339,7 @@ export class AuctionOnlineService {
     return identity;
   }
 
-  async retryPublication(entry: PendingPublication): Promise<OperationOutcome> {
+  async retryPublication(entry: PendingPublication): Promise<PublicationOutcome> {
     if (entry.tenantId !== this.tenantId) throw new Error('tenant_changed');
     // A refusal is final for this request: the artist corrects the draft and publishes anew.
     if (entry.operation.state === 'rejected') throw new Error('not_retryable');
@@ -404,7 +414,7 @@ export class AuctionOnlineService {
     clearUnboundGalleryChange(store,entry); this.pendingChange=null;
   }
 
-  private async send(entry: Omit<PendingPublication, 'operation'> & { operation: PendingPublication['operation'] | null }): Promise<OperationOutcome> {
+  private async send(entry: Omit<PendingPublication, 'operation'> & { operation: PendingPublication['operation'] | null }): Promise<PublicationOutcome> {
     const store = this.store;
     if (!store) throw new Error('storage_unavailable');
     // Journal before sending: if the app stops now, the next attempt reuses the same identity.

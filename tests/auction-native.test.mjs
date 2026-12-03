@@ -71,6 +71,14 @@ test('gallery upload carries the initiating native session binding', async () =>
   assert.doesNotMatch(JSON.stringify(calls),/Bearer|access_token/);
 });
 
+test('archive cover replacement carries the initiating native session binding', async () => {
+  const calls=[];
+  const connection=createNativeConnection(async (command,args)=>{calls.push([command,args]);return {status:201,body:{imageId:'uploaded-photo'}};});
+  await connection.uploadArtworkImage('artwork-1','d'.repeat(64),{nativeRevision:42,accountBinding:'a'.repeat(64)});
+  assert.deepEqual(calls, [['auction_upload_artwork_image', {artworkId:'artwork-1',expectedDigest:'d'.repeat(64),expectedSessionRevision:42,expectedAccountBinding:'a'.repeat(64)}]]);
+  assert.doesNotMatch(JSON.stringify(calls),/Bearer|access_token/);
+});
+
 test('connection status is read strictly; unavailable means never signed in', () => {
   assert.deepEqual(parseStatus(status()), status());
   assert.equal(parseStatus(status({ available: false, signedIn: true })).signedIn, false);
@@ -178,7 +186,9 @@ test('the main image is uploaded by the native side; only a staged id comes back
   const connection = createNativeConnection(async (command, args) => { calls.push([command, args]); return answers.shift(); });
   assert.deepEqual(await connection.uploadArtworkImage('art-1'), { status: 201, imageId: 'c'.repeat(64), error: null });
   assert.deepEqual(calls[0], ['auction_upload_artwork_image', { artworkId: 'art-1' }], 'the webview never handles the image bytes or the token');
-  assert.deepEqual(await connection.uploadArtworkImage('art-1'), { status: 400, imageId: null, error: 'invalid_image' });
+  const expectedDigest = 'a'.repeat(64);
+  assert.deepEqual(await connection.uploadArtworkImage('art-1', expectedDigest), { status: 400, imageId: null, error: 'invalid_image' });
+  assert.deepEqual(calls[1], ['auction_upload_artwork_image', { artworkId: 'art-1', expectedDigest }]);
   assert.equal((await connection.uploadArtworkImage('art-1')).imageId, null, 'a malformed id is never used');
   const failing = createNativeConnection(async () => { throw 'artwork_image_missing'; });
   await assert.rejects(failing.uploadArtworkImage('art-2'), error => error === 'artwork_image_missing');

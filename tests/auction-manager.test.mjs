@@ -44,11 +44,24 @@ test('offline: nothing is attempted and no operation is created', async () => {
 
 test('publication is confirmed only after the server list shows it', async () => {
   const t = fake();
-  const { operation } = await manager(t).publish(prepared);
+  const { operation, auction: confirmed } = await manager(t).publish(prepared);
   assert.equal(operation.state, 'confirmed');
   assert.equal(operation.target, 'auc_1', 'the auction id, not the page address');
+  assert.equal(confirmed.slug, 'paesaggio-01', 'the slug comes from the authenticated confirmation read');
   const lost = fake({ async listAuctions() { throw new Error('network'); } });
-  assert.equal((await manager(lost).publish(prepared)).operation.state, 'pending_confirmation');
+  const pending = await manager(lost).publish(prepared);
+  assert.equal(pending.operation.state, 'pending_confirmation');
+  assert.equal(pending.auction, null);
+});
+
+test('publication receipts require the requested id and tenant even if another lot uses that id as a slug', async () => {
+  const input = { ...prepared, body: JSON.stringify({ auction: { id: 'auc_1', tenantId: 'tenant-a' } }) };
+  const transport = fake({ async listAuctions() {
+    return { items: [{ ...auction, auctionId: 'auc_2', slug: 'auc_1' }, { ...auction, tenantId: 'tenant-b' }] };
+  } });
+  const pending = await manager(transport).publish(input);
+  assert.equal(pending.operation.state, 'pending_confirmation');
+  assert.equal(pending.auction, null);
 });
 
 test('a lost response is recovered by the retry with the same key and body, without duplicates', async () => {
@@ -59,6 +72,7 @@ test('a lost response is recovered by the retry with the same key and body, with
   t.failPublish = false;
   const second = await manager(t).publish(prepared, first.operation);
   assert.equal(second.operation.state, 'confirmed');
+  assert.equal(second.auction.auctionId, 'auc_1');
   assert.equal(second.operation.attempts, 2);
   assert.deepEqual(t.calls.map(c => c[1]), [prepared.idempotencyKey, prepared.idempotencyKey]);
   const changed = { ...prepared, body: JSON.stringify({ auction: { id: 'auc_1' }, details: { title: 'Altro' } }) };
@@ -70,6 +84,7 @@ test('refusals and expired sessions are never reported as success', async () => 
   const out = await manager(t).publish(prepared);
   assert.equal(out.needsSignIn, true);
   assert.equal(out.operation.state, 'rejected');
+  assert.equal(out.auction, null);
   const server = fake({ async publish() { return { status: 503 }; } });
   assert.equal((await manager(server).publish(prepared)).operation.state, 'pending_confirmation');
   // Seen in the Desktop window: the server's own code is kept as the reason (not just the HTTP status).

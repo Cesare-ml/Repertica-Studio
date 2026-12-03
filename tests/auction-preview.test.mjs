@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newAuctionDraft, preparePreview , publicArtworkFrom } from '../src/app/auction-preview.ts';
+import { newAuctionDraft, preparePreview, publicArtworkFrom, reviewRows } from '../src/app/auction-preview.ts';
 
 const now = Date.parse('2027-03-01T00:00:00.000Z');
 const key = 'preview-0123456789';
@@ -20,6 +20,16 @@ test('personal publication includes the chosen shared channel and rejects an uns
   assert.equal(JSON.parse(shared.body).personalSite.alsoRepertica, true);
   assert.throws(() => preparePreview(draft(), 'tenant-test', key, now, undefined, { slug:'evil.example/', alsoRepertica:true }), /invalid_personal_site/);
   assert.equal(JSON.parse(prepare(draft()).body).personalSite, undefined);
+});
+
+test('English title appears in review and in publication without replacing the canonical title', () => {
+  const media = { mainImageId: 'a'.repeat(64), artwork: null, titleEn: ' Landscape ' };
+  const prepared = preparePreview(draft(), 'tenant-test', key, now, media, { slug: 'artist-site', alsoRepertica: true });
+  assert.deepEqual(JSON.parse(prepared.body).details, { title: 'Paesaggio', description: 'Olio su tela', titleEn: 'Landscape' });
+  assert.deepEqual(reviewRows(draft(), now, null, media.titleEn).find(row => row.field === 'titleEn'),
+    { field: 'titleEn', value: 'Landscape' });
+  assert.throws(() => reviewRows(draft(), now, null, 'L\nandscape'), /invalid_english_title/);
+  assert.equal(JSON.parse(preparePreview(draft(), 'tenant-test', key, now, { ...media, titleEn: null }).body).details.titleEn, undefined);
 });
 
 test('publication binds a local archive UUID and an optional verified-online reference',()=>{
