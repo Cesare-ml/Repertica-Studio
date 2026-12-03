@@ -283,20 +283,23 @@ pub fn statuses(command: &str, data_dir: &str) -> Vec<ClientStatus> {
 }
 
 #[tauri::command]
-pub fn mcp_clients_status(db: State<'_, Database>) -> Result<Vec<ClientStatus>, String> {
+pub async fn mcp_clients_status(session: State<'_, crate::auction_online::AuctionSession>, db: State<'_, Database>) -> Result<Vec<ClientStatus>, String> {
+    crate::ai_studio::require_ai_access(&session).await?;
     let (command, data_dir) = identity(&db)?;
     Ok(statuses(&command, &data_dir))
 }
 
 #[tauri::command]
-pub fn mcp_client_configure(db: State<'_, Database>, client_id: String) -> Result<ClientStatus, String> {
+pub async fn mcp_client_configure(session: State<'_, crate::auction_online::AuctionSession>, db: State<'_, Database>, client_id: String) -> Result<ClientStatus, String> {
+    crate::ai_studio::require_ai_access(&session).await?;
     let (command, data_dir) = identity(&db)?;
     let client = client(&client_id)?;
     configure_at(client, &path_of(client)?, &command, &data_dir)
 }
 
 #[tauri::command]
-pub fn mcp_client_remove(db: State<'_, Database>, client_id: String) -> Result<ClientStatus, String> {
+pub async fn mcp_client_remove(session: State<'_, crate::auction_online::AuctionSession>, db: State<'_, Database>, client_id: String) -> Result<ClientStatus, String> {
+    crate::ai_studio::require_ai_access(&session).await?;
     let (command, data_dir) = identity(&db)?;
     let client = client(&client_id)?;
     remove_at(client, &path_of(client)?, &command, &data_dir)
