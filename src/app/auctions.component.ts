@@ -153,17 +153,16 @@ const ERRORS: Record<string, string> = {
       <p class="auctions-muted">{{ tr('Un’offerta negli ultimi 2 minuti prolunga la chiusura di 2 minuti. Sotto il prezzo di riserva l’asta non viene aggiudicata.') }}</p>
       <fieldset class="auctions-payment">
         <legend>{{ tr('Dove pubblicare') }}</legend>
-        <label class="auctions-choice"><input type="radio" name="auction-destination" value="personal"
-          [ngModel]="destination" (ngModelChange)="setDestination($event)" [disabled]="!online.selectedTenant?.personalSite || editing.test === true">
+        <label class="auctions-choice" *ngIf="online.canPublishPersonalSite && editing.test !== true"><input type="radio" name="auction-destination" value="personal"
+          [ngModel]="destination" (ngModelChange)="setDestination($event)">
           <span>{{ tr('Solo sito personale') }}</span></label>
         <label class="auctions-choice"><input type="radio" name="auction-destination" value="auctions"
           [ngModel]="destination" (ngModelChange)="setDestination($event)">
           <span>{{ tr('Solo Repertica Auctions') }}</span></label>
-        <label class="auctions-choice"><input type="radio" name="auction-destination" value="both"
-          [ngModel]="destination" (ngModelChange)="setDestination($event)" [disabled]="!online.selectedTenant?.personalSite || editing.test === true">
+        <label class="auctions-choice" *ngIf="online.canPublishPersonalSite && editing.test !== true"><input type="radio" name="auction-destination" value="both"
+          [ngModel]="destination" (ngModelChange)="setDestination($event)">
           <span>{{ tr('Sito personale e Repertica Auctions') }}</span></label>
-        <p class="auctions-muted" *ngIf="!online.selectedTenant?.personalSite">{{ tr('Per pubblicare sul sito personale, seleziona un profilo con sito abilitato.') }}</p>
-        <p class="auctions-muted" *ngIf="editing.test === true">{{ tr('Le aste di prova possono usare solo Repertica Auctions.') }}</p>
+        <p class="auctions-muted" *ngIf="online.testCapability === true && editing.test === true">{{ tr('Le aste di prova possono usare solo Repertica Auctions.') }}</p>
       </fieldset>
       <fieldset class="auctions-payment">
         <legend>{{ tr('Pagamento del vincitore') }}</legend>
@@ -180,16 +179,13 @@ const ERRORS: Record<string, string> = {
             <small>{{ tr('L’asta risulta annullata e l’opera non è venduta.') }}</small></span></label>
         <p class="auctions-muted">{{ tr('Sulla piattaforma non passano pagamenti: scaduto il termine sei tu a dire se il vincitore ha pagato.') }}</p>
       </fieldset>
-      <fieldset class="auctions-payment">
+      <fieldset class="auctions-payment" *ngIf="online.status.signedIn && online.testCapability === true">
         <legend>{{ tr('Asta di prova') }}</legend>
         <label class="auctions-choice">
           <input type="checkbox" name="auction-test" [ngModel]="editing.test === true" [disabled]="online.status.signedIn && online.testCapability !== true && editing.test !== true" (ngModelChange)="setTest($event)">
           <span><strong>{{ tr('Questa è un’asta di prova') }}</strong>
             <small>{{ tr('Non compare in home, nell’elenco delle aste né nella tua pagina. Si apre dall’area artista nel browser dopo l’accesso, con una sessione privata, ed è segnata come prova. Offerte ed email funzionano davvero. Non conta nel limite mensile e puoi eliminarla quando vuoi.') }}</small></span></label>
       </fieldset>
-      <p class="auctions-muted" *ngIf="online.status.signedIn && online.testCapability === false">{{ tr('Il tuo account non è abilitato alle aste di prova.') }}</p>
-      <p class="auctions-muted" *ngIf="online.status.signedIn && online.testCapability === null">{{ tr('Impossibile verificare se il tuo account può creare aste di prova. Riprova.') }}
-        <button type="button" (click)="checkTestCapability()">{{ tr('Riprova') }}</button></p>
       <fieldset class="auctions-payment">
         <legend>{{ tr('Quando l’asta si chiude con un vincitore') }}</legend>
         <label>{{ tr('La tua email') }}
@@ -335,12 +331,12 @@ export class AuctionsComponent implements OnInit, OnChanges {
     return auctionDestination(this.editing ?? {}, !!this.online.selectedTenant?.personalSite);
   }
   setDestination(destination: AuctionDestination): void {
-    if (!this.editing) return;
+    if (!this.editing || (destination !== 'auctions' && (!this.online.canPublishPersonalSite || this.editing.test === true))) return;
     this.editing.destination = destination;
     this.reviewed = false;
   }
   setTest(test: boolean): void {
-    if (!this.editing) return;
+    if (!this.editing || (test && (!this.online.status.signedIn || this.online.testCapability !== true))) return;
     this.editing.test = test;
     // Test auctions cannot use the personal-site channel; make the change visible
     // before review rather than silently publishing to a different destination.
