@@ -6,6 +6,7 @@ import { isLocalGalleryImageId } from './auction-gallery';
  * Every figure comes from the server; nothing here computes leaders, minimums or results.
  */
 import { Injectable } from '@angular/core';
+import { Subject } from 'rxjs';
 import { invoke } from '@tauri-apps/api/core';
 import { parseTenants, type ArtistTenant, type AuctionSummary } from './auction-contract';
 import { clearAuctionCache, readAuctionCache, saveAuctionCache, type AuctionCache } from './auction-cache';
@@ -36,6 +37,13 @@ export class AuctionOnlineService {
   siteCertificates: SiteCertificate[] = [];
   siteCertificateError = '';
   private started = false;
+  private offlineMode = false;
+  sessionRevision = 0;
+  readonly sessionChanges = new Subject<void>();
+  private clearPermissions(): void {
+    this.tenants = []; this.tenantId = null; this.testCapability = null;
+  }
+  private invalidateSession(): void { this.sessionRevision++; this.clearPermissions(); this.sessionChanges.next(); }
   private checking = false;
   private syncingBids = false;
   private syncingCertificates = false;
@@ -60,15 +68,15 @@ export class AuctionOnlineService {
   }
 
   private async checkOnline(): Promise<void> {
-    if (this.checking) return;
+    if (this.checking || this.offlineMode || this.status.signingIn) return;
     this.checking = true;
     try {
       await this.refreshStatus();
       if (!this.status.signedIn) return;
-      if (!this.tenants.length) await this.loadTenants();
+      await this.loadTenants();
       if (this.tenantId) await this.loadAuctions();
       void this.syncSiteCertificates();
-    } catch { /* Offline or unavailable: retain the dated snapshot. */ }
+    } catch { /* Offline or unavailable: retain the dated snapshot, not permissions. */ }
     finally { this.checking = false; }
   }
 
@@ -78,34 +86,61 @@ export class AuctionOnlineService {
 
   get selectedTenant(): ArtistTenant | null { return this.tenants.find(t => t.id === this.tenantId) ?? null; }
   get canPublish(): boolean { return this.status.signedIn && this.selectedTenant?.canPublish === true; }
-  get canPublishSiteCertificates(): boolean { return this.canPublish && this.selectedTenant?.personalSite?.slug === 'mirko-lancerotto'; }
+  get canPublishPersonalSite(): boolean { return this.canPublish && !!this.selectedTenant?.personalSite; }
+  get canPublishSiteCertificates(): boolean { return this.canPublishPersonalSite && this.selectedTenant?.personalSite?.slug === 'mirko-lancerotto'; }
 
   async refreshStatus(): Promise<ConnectionStatus> {
-    this.status = await this.native.status();
-    if (!this.status.signedIn) { this.tenants = []; this.tenantId = null; this.testCapability = null; }
+    if (this.offlineMode || this.status.signingIn) return this.status;
+    const revision = this.sessionRevision;
+    const status = await this.native.status();
+    if (revision !== this.sessionRevision || this.offlineMode) return this.status;
+    const changed = status.signedIn !== this.status.signedIn;
+    this.status = status;
+    if (changed) this.invalidateSession();
+    else if (!status.signedIn) this.clearPermissions();
+    this.sessionChanges.next();
     return this.status;
   }
 
   async signIn(): Promise<void> {
-    this.status = { ...this.status, signingIn: true };
-    try { this.status = await this.native.signIn(); }
-    finally { if (this.status.signingIn) this.status = await this.native.status(); }
-    if (this.status.signedIn) await this.loadTenants();
-    if (this.status.signedIn) void this.syncSiteCertificates();
+    if (this.status.signingIn || this.status.signedIn) return;
+    this.offlineMode = false;
+    this.status = { ...this.status, signedIn: false, signingIn: true };
+    this.invalidateSession();
+    const revision = this.sessionRevision;
+    try {
+      const status = await this.native.signIn();
+      if (revision !== this.sessionRevision) return;
+      this.status = status;
+    } finally {
+      if (revision === this.sessionRevision) {
+        if (this.status.signingIn) this.status = { ...this.status, signingIn: false };
+        this.sessionChanges.next();
+      }
+    }
+    if (revision === this.sessionRevision && this.status.signedIn) await this.loadTenants();
+    if (revision === this.sessionRevision && this.status.signedIn) void this.syncSiteCertificates();
   }
 
   async signOut(): Promise<void> {
-    this.status = await this.native.signOut();
-    this.tenants = []; this.tenantId = null; this.testCapability = null;
+    this.offlineMode = true;
+    this.status = { ...this.status, signedIn: false, signingIn: false, expiresInSeconds: null };
+    this.invalidateSession();
+    const revision = this.sessionRevision;
+    const status = await this.native.signOut();
+    if (revision === this.sessionRevision) this.status = { ...status, signedIn: false, signingIn: false };
+    this.sessionChanges.next();
   }
 
   async openManagement(): Promise<void> { await this.native.openManagement(); }
 
   async refreshTestCapability(): Promise<boolean> {
+    if (!this.status.signedIn || this.offlineMode) throw new Error('sign_in_required');
+    const revision = this.sessionRevision;
     this.testCapability = null;
     const response = await this.native.port({ method:'GET', path:'/api/artist/test-capability', headers:{ Accept:'application/json' } });
     const allowed = parseTestCapability(response);
-    if (!this.status.signedIn) throw new Error('sign_in_required');
+    if (!this.status.signedIn || revision !== this.sessionRevision) throw new Error('sign_in_required');
     this.testCapability = allowed;
     return allowed;
   }
@@ -144,10 +179,18 @@ export class AuctionOnlineService {
   }
 
   async loadTenants(): Promise<ArtistTenant[]> {
-    const response = await this.native.port({ method: 'GET', path: '/api/artist/tenants', headers: { Accept: 'application/json' } });
-    if (response.status === 401) { await this.refreshStatus(); throw new Error('sign_in_required'); }
-    if (response.status !== 200) throw new Error('service_unavailable');
-    this.tenants = parseTenants(response.body);
+    if (!this.status.signedIn || this.offlineMode) throw new Error('sign_in_required');
+    const revision = this.sessionRevision;
+    try {
+      const response = await this.native.port({ method: 'GET', path: '/api/artist/tenants', headers: { Accept: 'application/json' } });
+      if (revision !== this.sessionRevision || !this.status.signedIn) throw new Error('sign_in_required');
+      if (response.status === 401) { await this.refreshStatus(); throw new Error('sign_in_required'); }
+      if (response.status !== 200) throw new Error('service_unavailable');
+      this.tenants = parseTenants(response.body);
+    } catch (error) {
+      if (revision === this.sessionRevision) this.clearPermissions();
+      throw error;
+    }
     if (this.cache && !this.tenants.some(t => t.id === this.cache!.tenantId)) {
       const store = this.store; if (store) clearAuctionCache(store);
       this.cache = null;
