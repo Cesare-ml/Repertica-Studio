@@ -13,10 +13,13 @@ export class SiteCatalogView {
   private epoch = 0;
   private pending: { revision: number; promise: Promise<void> } | null = null;
 
-  constructor(
-    private readonly request: () => Promise<SiteCatalogSnapshot>,
-    private readonly context: () => SiteCatalogContext
-  ) {}
+  private readonly request: () => Promise<SiteCatalogSnapshot>;
+  private readonly context: () => SiteCatalogContext;
+
+  constructor(request: () => Promise<SiteCatalogSnapshot>, context: () => SiteCatalogContext) {
+    this.request = request;
+    this.context = context;
+  }
 
   get ready(): boolean {
     const current = this.context();
