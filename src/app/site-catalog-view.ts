@@ -1,7 +1,25 @@
+interface LiveObservation { livePresent?: boolean | null; liveObservedAt?: string | null; }
 export type SiteCatalogState =
   | { state: 'unknown' }
-  | { state: 'notSelected'; revision: string | null }
-  | { state: 'selected'; hasMainImage: boolean; revision: string | null };
+  | ({ state: 'notSelected'; revision: string | null } & LiveObservation)
+  | ({ state: 'selected'; hasMainImage: boolean; revision: string | null } & LiveObservation);
+
+/** A dated public catalog observation, not confirmation of up-to-date metadata. */
+export function livePresence(state: SiteCatalogState, now = Date.now()): boolean | null {
+  if (state.state === 'unknown' || typeof state.livePresent !== 'boolean' || typeof state.liveObservedAt !== 'string') return null;
+  const observed = Date.parse(state.liveObservedAt);
+  return Number.isFinite(observed) && observed <= now + 5_000 && now - observed <= 120_000 ? state.livePresent : null;
+}
+
+export function siteCatalogLabel(state: SiteCatalogState, now = Date.now()): string {
+  const presence = livePresence(state, now);
+  if (state.state === 'unknown') return 'Stato sito sconosciuto';
+  if (presence === true) return state.state === 'selected' ? 'Pubblicata sul sito' : 'Online, non selezionata';
+  if (presence === false) return state.state === 'notSelected' ? 'Non pubblicata' :
+    state.hasMainImage ? 'Selezionata, non online' : 'Selezionata: foto mancante';
+  return state.state === 'notSelected' ? 'Non selezionata per il sito' :
+    state.hasMainImage ? 'Selezionata per il sito' : 'Selezionata: foto mancante';
+}
 
 export interface SiteCatalogContext { signedIn: boolean; revision: number; online: boolean; }
 export interface SiteCatalogSnapshot { states: Record<string, SiteCatalogState>; }
