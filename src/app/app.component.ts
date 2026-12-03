@@ -16,6 +16,7 @@ import { MediaEditorComponent } from './media-editor.component';
 import { BrochuresComponent } from './brochures.component';
 import { AuctionsComponent } from './auctions.component';
 import { AuctionOnlineService } from './auction-online.service';
+import { SiteCatalogView, type SiteCatalogSnapshot } from './site-catalog-view';
 import { BusinessMailComponent } from './business-mail.component';
 import type { WinnerMailDraft } from './auction-winner-mail';
 import { ArtworkViewerComponent } from './artwork-viewer.component';
@@ -178,6 +179,22 @@ export class AppComponent implements OnInit {
   transfersByCollector: Record<string, ArtworkTransfer[]> = {};
   salesByArtwork: Record<string, Sale> = {};
   artworks: Artwork[] = [];
+  readonly siteCatalog = new SiteCatalogView(() => invoke<SiteCatalogSnapshot>('site_catalog_snapshot'), () => ({
+    signedIn: this.auctionOnline.status.signedIn,
+    revision: this.auctionOnline.sessionRevision,
+    online: typeof navigator === 'undefined' || navigator.onLine
+  }));
+  private async refreshSiteCatalog(): Promise<void> {
+    const pending = this.siteCatalog.refresh();
+    this.change.detectChanges();
+    await pending;
+    this.change.detectChanges();
+  }
+  siteCatalogLabel(id: string): string {
+    const state = this.siteCatalog.status(id);
+    if (state.state === 'selected') return this.tr(state.hasMainImage ? 'Selezionata per il sito' : 'Selezionata: foto mancante');
+    return this.tr(state.state === 'notSelected' ? 'Non selezionata per il sito' : 'Stato sito sconosciuto');
+  }
   collectors: Collector[] = [];
   sales: Sale[] = [];
   transfers: ArtworkTransfer[] = [];
@@ -375,7 +392,10 @@ export class AppComponent implements OnInit {
       this.languageChoice = stored.ui_language ?? 'system';
       this.applyLanguage(chooseLanguage(stored.ui_language ?? system ?? navigator.language));
       this.initialized = true;
+      window.addEventListener('offline', () => { this.siteCatalog.invalidate(); this.change.detectChanges(); });
+      window.addEventListener('online', () => void this.refreshSiteCatalog());
       this.auctionOnline.sessionChanges.subscribe(() => {
+        void this.refreshSiteCatalog();
         if (!this.ai.ready) this.clearExperimentalUi();
         this.change.detectChanges();
         void this.ai.refresh().then(() => {
@@ -445,6 +465,7 @@ export class AppComponent implements OnInit {
     if (this.accountBusy) return;
     this.accountBusy = true; this.offlineChosen = true;
     this.welcome = false; this.accountChecking = false; this.accountError = '';
+    this.siteCatalog.invalidate();
     const signOut = this.auctionOnline.signOut();
     this.clearExperimentalUi();
     this.auctionOnline.initialize();
@@ -738,6 +759,7 @@ export class AppComponent implements OnInit {
         invoke<ArtworkTransfer[]>('list_artwork_transfers')
       ]);
       this.artworks=artworks; this.collectors=collectors; this.sales=sales; this.certificates=certificates;
+      if (this.auctionOnline.status.signedIn) { this.siteCatalog.invalidate(); void this.refreshSiteCatalog(); }
       this.overview=overview; this.dataPath=dataPath; this.expenses=expenses; this.finances=finances; this.transfers=transfers;
       this.receipts=receipts;
       this.installments = await api.listSaleInstallments();
