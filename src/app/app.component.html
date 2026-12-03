@@ -147,7 +147,7 @@
         <button type="button" class="small danger-text action-glyph action-glyph--delete" [disabled]="busy" (click)="deleteSelectedArtworks()">{{ tr('Elimina selezionati') }}</button>
         <button type="button" class="small" (click)="selectedArtworkIds.clear()">{{ tr('Deseleziona') }}</button></div>
       <div class="panel table-scroll">
-        <table><thead><tr><th class="pick"><input type="checkbox" [checked]="allPicked(visibleArtworks, selectedArtworkIds)" (change)="toggleAll(visibleArtworks, selectedArtworkIds)" [attr.aria-label]="tr('Seleziona tutti')"></th><th>{{ tr('Opera') }}</th><th>{{ tr('Anno / tecnica') }}</th><th>{{ tr('Misure') }}</th><th>{{ tr('Prezzo') }}</th><th>{{ tr('Stato') }}</th><th>{{ tr('Collezionista') }}</th><th>{{ tr('Operazioni') }}</th></tr></thead>
+        <table><thead><tr><th class="pick"><input type="checkbox" [checked]="allPicked(visibleArtworks, selectedArtworkIds)" (change)="toggleAll(visibleArtworks, selectedArtworkIds)" [attr.aria-label]="tr('Seleziona tutti')"></th><th>{{ tr('Opera') }}</th><th>{{ tr('Anno / tecnica') }}</th><th>{{ tr('Misure') }}</th><th>{{ tr('Prezzo') }}</th><th>{{ tr('Stato') }}</th><th *ngIf="siteCatalog.ready" [title]="tr('La selezione non conferma la pubblicazione online.')">{{ tr('Sito artista') }}</th><th>{{ tr('Collezionista') }}</th><th>{{ tr('Operazioni') }}</th></tr></thead>
           <tbody><tr *ngFor="let a of visibleArtworks">
             <td class="pick"><input type="checkbox" [checked]="selectedArtworkIds.has(a.id)" (change)="toggleId(selectedArtworkIds, a.id)" [attr.aria-label]="tr('Seleziona') + ': ' + a.title"></td>
             <td><div class="work-cell"><button type="button" class="work-open" (click)="openViewer(a)" [attr.aria-label]="tr('Apri a schermo intero') + ': ' + a.title" [title]="tr('Apri a schermo intero')"><span class="work-image"><img *ngIf="thumbnails[a.id]" [src]="thumbnails[a.id]" alt=""><span *ngIf="!thumbnails[a.id]">R</span></span></button>
@@ -156,6 +156,7 @@
             <td>{{ dimensions(a) }}</td>
             <td>{{ priceLabel(a) }}<small class="stacked" *ngIf="priceNote(a)">{{ priceNote(a) }}</small><small class="stacked" *ngIf="hourValueNote(a)">{{ hourValueNote(a) }}</small></td>
             <td><span class="status" [ngClass]="a.status">{{ artworkStatusLabel(a) }}</span></td>
+            <td *ngIf="siteCatalog.ready"><span class="status" [attr.title]="tr('La selezione non conferma la pubblicazione online.')">{{ siteCatalogLabel(a.id) }}</span></td>
             <td><button *ngIf="salesByArtwork[a.id] as sale" type="button" class="link-button"
               (click)="openCollectorFromArtwork(a.id)" [attr.aria-label]="'Apri il collezionista ' + sale.collector_name">{{ sale.collector_name }}</button>
               <span *ngIf="!salesByArtwork[a.id]">—</span></td>
