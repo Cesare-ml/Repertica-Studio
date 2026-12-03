@@ -122,6 +122,10 @@ test('a lost response is pending, not success; retry keeps key and body; only th
   const legacy = beginOperation('publish', 'paesaggio-01', key, '{"tenantId":"tenant-a","slug":"paesaggio-01"}');
   assert.equal(confirmPublication(legacy, [parseAuction(auction({ tenantId:'tenant-b' }))]).state, 'pending_confirmation');
   assert.equal(confirmPublication(legacy, [parseAuction(auction())]).state, 'confirmed');
+  const intermediate = beginOperation('publish', 'paesaggio-01', key,
+    '{"auction":{"id":"auc_1","tenantId":"tenant-a"},"details":{"slug":"paesaggio-01"}}');
+  assert.equal(confirmPublication(intermediate, [parseAuction(auction({ auctionId:'auc_2' }))]).state, 'pending_confirmation');
+  assert.equal(confirmPublication(intermediate, [parseAuction(auction({ slug:'paesaggio-02' }))]).state, 'confirmed');
   const malformed = beginOperation('publish', 'paesaggio-01', key, 'not json');
   assert.equal(confirmPublication(malformed, [parseAuction(auction())]).state, 'pending_confirmation');
   assert.equal(afterTransport(beginOperation('publish', 's', key, '{}'), { kind: 'response', status: 201 }).state, 'pending_confirmation');

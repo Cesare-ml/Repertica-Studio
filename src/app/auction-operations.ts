@@ -56,11 +56,13 @@ export function publicationConfirmation(op: Operation, serverAuctions: readonly 
   const postedId = request?.auction?.id;
   const requestedSlug = request?.slug ?? request?.details?.slug;
   const tenantId = request?.auction?.tenantId ?? request?.tenantId;
-  // Only legacy requests that explicitly contained a slug may confirm by slug.
+  const isLegacyTarget = requestedSlug === op.target;
+  // Intermediate journals saved the slug as the target and the id in the body.
+  // A slug alone is safe only when the legacy payload never assigned an id.
   const auction = serverAuctions.find(summary =>
     (!tenantId || summary.tenantId === tenantId) &&
-    (postedId ? postedId === op.target && summary.auctionId === postedId
-      : requestedSlug === op.target && summary.slug === requestedSlug));
+    (postedId ? (postedId === op.target || isLegacyTarget) && summary.auctionId === postedId
+      : isLegacyTarget && summary.slug === requestedSlug));
   return auction ? { operation: Object.freeze({ ...op, state: 'confirmed' as const }), auction } : pending;
 }
 

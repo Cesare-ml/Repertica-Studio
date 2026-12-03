@@ -1,6 +1,6 @@
 # Note di rilascio
 
-## 0.1.20 · 3 dicembre 2026
+## 0.1.21 · 3 dicembre 2026
 
 - Dopo la creazione, Studio mostra la conferma e permette di copiare il link a ciascuna destinazione pubblicata.
 
