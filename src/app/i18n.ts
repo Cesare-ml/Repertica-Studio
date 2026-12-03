@@ -5,6 +5,11 @@
  */
 export type AppLanguage = 'it' | 'en' | 'es' | 'fr' | 'de';
 const EN: Record<string,string> = {
+  'Questa opera è collegata a più schede Online. Verifica i collegamenti prima di pubblicare.': 'This artwork is linked to more than one Online record. Check the links before publishing.',
+  'Questa opera ha già un’asta programmata o in corso nello stesso periodo.': 'This artwork already has an upcoming or live auction during the same period.',
+  'Aggiorna Repertica Studio per pubblicare aste con il controllo delle opere.': 'Update Repertica Studio to publish auctions with artwork checks.',
+  'Impossibile verificare l’opera nell’archivio. Riprova.': 'Unable to verify the artwork in the archive. Try again.',
+  'L’opera non è più disponibile nell’archivio collegato.': 'The artwork is no longer available in the linked archive.',
   'Seleziona le fotografie aggiuntive da rendere pubbliche (massimo 20).': 'Select the additional photos to make public (maximum 20).',
   'Caricamento anteprime…': 'Loading previews…',
   'Impossibile caricare tutte le anteprime. Riprova.': 'Unable to load all previews. Try again.',
@@ -1384,6 +1389,7 @@ const EN: Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Early twentieth-century floral style: vines, flowers and the artwork under an arch.",
 };
 const ES:Record<string,string> = {
+  'Questa opera è collegata a più schede Online. Verifica i collegamenti prima di pubblicare.': 'Esta obra está vinculada a varias fichas Online. Revisa los vínculos antes de publicar.',
   'Indicazione per il sito (solo archivio)': 'Indicación para el sitio (solo archivo)',
   'Indicazione video per il sito (solo archivio)': 'Indicación del vídeo para el sitio (solo archivo)',
   'L’indicazione sul sito è locale e può non essere aggiornata. Modificarla non pubblica né modifica l’opera sul sito.': 'La indicación del sitio es local y puede estar desactualizada. Cambiarla no publica ni actualiza la obra en el sitio.',
@@ -2320,6 +2326,7 @@ const ES:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Estilo floral de principios del siglo XX: tallos, flores y la obra bajo un arco.",
 };
 const FR:Record<string,string> = {
+  'Questa opera è collegata a più schede Online. Verifica i collegamenti prima di pubblicare.': 'Cette œuvre est liée à plusieurs fiches Online. Vérifiez les liens avant de publier.',
   'Indicazione per il sito (solo archivio)': 'Indication pour le site (archive uniquement)',
   'Indicazione video per il sito (solo archivio)': 'Indication vidéo pour le site (archive uniquement)',
   'L’indicazione sul sito è locale e può non essere aggiornata. Modificarla non pubblica né modifica l’opera sul sito.': 'L’indication du site est locale et peut être obsolète. La modifier ne publie ni ne met à jour l’œuvre sur le site.',
@@ -3259,6 +3266,7 @@ const FR:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Style floral du début du XXe siècle : rinceaux, fleurs et œuvre sous une arche.",
 };
 const DE:Record<string,string> = {
+  'Questa opera è collegata a più schede Online. Verifica i collegamenti prima di pubblicare.': 'Dieses Werk ist mit mehreren Online-Einträgen verknüpft. Prüfe die Verknüpfungen vor der Veröffentlichung.',
   'Indicazione per il sito (solo archivio)': 'Website-Angabe (nur Archiv)',
   'Indicazione video per il sito (solo archivio)': 'Website-Videoangabe (nur Archiv)',
   'L’indicazione sul sito è locale e può non essere aggiornata. Modificarla non pubblica né modifica l’opera sul sito.': 'Die Website-Angabe ist lokal und möglicherweise veraltet. Eine Änderung veröffentlicht oder aktualisiert das Werk nicht auf der Website.',

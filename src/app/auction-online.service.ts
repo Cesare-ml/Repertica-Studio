@@ -206,6 +206,8 @@ export class AuctionOnlineService {
     const grantedSite = this.selectedTenant?.personalSite?.slug ?? null;
     // The target must be explicit, including the reviewed site capability for Auctions-only.
     const personalSite = publicationChannel(target, grantedSite);
+    const identity = await this.native.artworkIdentity(draft.artworkId);
+    if (!this.canPublish || this.tenantId !== tenantId) throw new Error('tenant_changed');
     // Gestionale Opere: a main image is required. It is uploaded first (re-encoded natively, staged 24 hours);
     // the publication then names it, and a retry of the same publication reuses the same request.
     const upload = await this.native.uploadArtworkImage(draft.artworkId);
@@ -216,7 +218,7 @@ export class AuctionOnlineService {
     if (!this.canPublish || this.tenantId !== tenantId || (this.selectedTenant?.personalSite?.slug ?? null) !== grantedSite)
       throw new Error('tenant_changed');
     const prepared = preparePreview(draft, tenantId, newIdempotencyKey(), Date.now(),
-      { mainImageId: upload.imageId, galleryImageIds: gallery, artwork: publicArtworkFrom(artwork) }, personalSite);
+      { mainImageId: upload.imageId, galleryImageIds: gallery, artwork: publicArtworkFrom(artwork) }, personalSite, identity);
     return this.send({ artworkId: draft.artworkId, tenantId, title, prepared, operation: null });
   }
 

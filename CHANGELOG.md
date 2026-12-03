@@ -1,5 +1,15 @@
 # Note di rilascio
 
+## 0.1.14 · 3 dicembre 2026
+
+- Studio associa un riferimento stabile alla scheda dell’opera quando prepara una nuova asta, per consentire al servizio compatibile di impedire aste sovrapposte sulla stessa opera.
+- Sono preservati gli identificativi delle opere e la compatibilità con gli archivi esistenti, compresi quelli con identificativi precedenti.
+
+## 0.1.13 · 3 dicembre 2026
+
+- Scelta con anteprima delle fotografie aggiuntive per le nuove aste e per le aste già pubblicate.
+- Chiarita la differenza tra un’indicazione storica locale e la pubblicazione effettiva di un’opera sul sito.
+
 ## 0.1.12 · 2 dicembre 2026
 
 - Scelta dei canali per ogni nuova asta: sito personale, Repertica Auctions o entrambi, se il profilo lo consente.

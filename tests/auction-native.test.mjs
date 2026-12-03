@@ -10,6 +10,31 @@ import { newAuctionDraft, preparePreview } from '../src/app/auction-preview.ts';
 const fixture = name => JSON.parse(readFileSync(new URL(`./fixtures/auctions-artist-v1/${name}.json`, import.meta.url), 'utf8'));
 const status = extra => ({ available: true, signedIn: true, expiresInSeconds: 600, development: false, signingIn: false, ...extra });
 
+test('native identity rejects changed UUID or invalid Online mapping',async()=>{
+  const id='185498c2-5d44-41cf-b4a3-4f652de9e1d7', calls=[];
+  const connection=createNativeConnection(async (...args)=>{calls.push(args);return {localId:id,onlineId:'42'};});
+  assert.deepEqual(await connection.artworkIdentity(id),{localId:id,onlineId:'42'});
+  assert.deepEqual(calls,[['auction_artwork_identity',{artworkId:id}]]);
+  await assert.rejects(createNativeConnection(async()=>({localId:id,onlineId:'evil'})).artworkIdentity(id),/archive_unavailable/);
+  await assert.rejects(createNativeConnection(async()=>({localId:id,onlineId:null})).artworkIdentity('285498c2-5d44-41cf-b4a3-4f652de9e1d7'),/archive_unavailable/);
+  await assert.rejects(createNativeConnection(async()=>({localId:'not-a-uuid',onlineId:null})).artworkIdentity('legacy-private-id'),/archive_unavailable/);
+});
+
+test('a native legacy-key alias reaches the publication without revealing the original local key',async()=>{
+  const alias='185498c2-5d44-41cf-b4a3-4f652de9e1d7', legacyId='legacy-private-id';
+  const connection=createNativeConnection(async(command,args)=>{
+    assert.equal(command,'auction_artwork_identity');assert.equal(args.artworkId,legacyId);
+    return {localId:alias,onlineId:null};
+  });
+  const identity=await connection.artworkIdentity(legacyId);
+  const draft={...newAuctionDraft({id:legacyId,title:'Opera',status:'available'}), description:'Olio',
+    startsAt:'2027-03-04T10:00:00.000Z',endsAt:'2027-03-06T10:00:00.000Z',startingAmount:12000,
+    minimumIncrementAmount:1000,artistEmail:'studio@example.test',winnerMode:'contact_privately'};
+  const body=preparePreview(draft,'tenant-a','preview-0123456789',Date.parse('2027-03-01T00:00:00.000Z'),undefined,undefined,identity).body;
+  assert.equal(JSON.parse(body).localArtworkId,alias);
+  assert.doesNotMatch(body,/legacy-private-id/);
+});
+
 test('connection status is read strictly; unavailable means never signed in', () => {
   assert.deepEqual(parseStatus(status()), status());
   assert.equal(parseStatus(status({ available: false, signedIn: true })).signedIn, false);

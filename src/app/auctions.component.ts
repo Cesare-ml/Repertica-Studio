@@ -50,6 +50,9 @@ const ERRORS: Record<string, string> = {
   test_auction_capability_unavailable: 'Impossibile verificare se il tuo account può creare aste di prova. Riprova.',
   personal_site_unavailable: 'Per pubblicare sul sito personale, seleziona un profilo con sito abilitato.',
   tenant_changed: 'Il profilo è cambiato: rivedi i dati prima di pubblicare.',
+  archive_unavailable: 'Impossibile verificare l’opera nell’archivio. Riprova.',
+  artwork_mapping_ambiguous: 'Questa opera è collegata a più schede Online. Verifica i collegamenti prima di pubblicare.',
+  artwork_not_found: 'L’opera non è più disponibile nell’archivio collegato.',
 };
 /** Server refusals of a publication (artist-v1 error codes). */
 const REFUSALS: Record<string, string> = {
@@ -57,6 +60,9 @@ const REFUSALS: Record<string, string> = {
   auction_exists: 'Questa richiesta è già stata usata per un’altra asta.',
   idempotency_conflict: 'Questa richiesta è già stata usata con dati diversi.',
   tenant_access_denied: 'Non sei autorizzato a pubblicare per questo profilo artista.',
+  artwork_auction_overlap: 'Questa opera ha già un’asta programmata o in corso nello stesso periodo.',
+  artwork_identity_required: 'Aggiorna Repertica Studio per pubblicare aste con il controllo delle opere.',
+  artwork_not_found: 'L’opera non è più disponibile nell’archivio collegato.',
 };
 
 /**

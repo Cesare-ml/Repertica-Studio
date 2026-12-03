@@ -503,6 +503,12 @@ fn identifier(value: &str) -> bool {
     (1..=100).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+// Archive keys are SQL parameters, not URLs or paths; legacy databases can
+// contain characters such as ':' that are not valid in remote identifiers.
+fn local_artwork_key(value: &str) -> bool {
+    (1..=1024).contains(&value.len()) && !value.chars().any(char::is_control)
+}
+
 fn digits(value: &str, max: usize) -> bool {
     (1..=max).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit()) && !value.starts_with('0')
 }
@@ -592,7 +598,7 @@ pub(crate) async fn send_api(client: &reqwest::Client, endpoints: &Endpoints, be
 /// The artwork's main image from the local archive, re-encoded on this computer so that only pixels leave it:
 /// JPEG, longest side at most 2400 px, without EXIF/GPS or other metadata. The original stays in the archive.
 pub(crate) fn artwork_image_for_upload(db: &crate::db::Database, artwork_id: &str) -> Result<Vec<u8>, String> {
-    if artwork_id.is_empty() || artwork_id.len() > 96 || !artwork_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+    if !local_artwork_key(artwork_id) {
         return Err("artwork_not_found".into());
     }
     let relative: Option<String> = {
@@ -619,7 +625,7 @@ fn reencode_archive_image(db: &crate::db::Database, relative: &str) -> Result<Ve
 
 /// A secondary image must belong to the selected artwork; callers never supply paths.
 pub(crate) fn gallery_image_for_upload(db: &crate::db::Database, artwork_id: &str, image_id: &str, expected: &str) -> Result<Vec<u8>, String> {
-    if !identifier(artwork_id) || !identifier(image_id) { return Err("artwork_image_missing".into()); }
+    if !local_artwork_key(artwork_id) || !identifier(image_id) { return Err("artwork_image_missing".into()); }
     let relative: String = {
         let conn = db.conn.lock().map_err(|_| "archive_unavailable".to_string())?;
         conn.query_row("SELECT image_path FROM artwork_images WHERE id=?1 AND artwork_id=?2", [image_id,artwork_id], |row| row.get(0))
@@ -1185,6 +1191,14 @@ mod tests {
         assert_eq!(gallery_image_for_upload(&db, "art-1", "photo-1", &"0".repeat(64)).unwrap_err(), "review_changed");
         assert_eq!(gallery_image_for_upload(&db, "art-2", "photo-1", &digest).unwrap_err(), "artwork_image_missing");
         assert_eq!(gallery_image_for_upload(&db, "art-1", "../photo-1", &digest).unwrap_err(), "artwork_image_missing");
+        // Legacy local keys may contain ':'; they never become paths or URL components.
+        db.conn.lock().unwrap().execute("INSERT INTO artworks(id,code,title,image_path,created_at,updated_at) VALUES('legacy:17','A-17','Opera','media/opera.jpg','t','t')", []).unwrap();
+        std::fs::write(dir.path().join("archive").join("media").join("legacy.jpg"), &original).unwrap();
+        db.conn.lock().unwrap().execute("INSERT INTO artwork_images(id,artwork_id,image_path,created_at) VALUES('photo-legacy','legacy:17','media/legacy.jpg','t')", []).unwrap();
+        assert!(artwork_image_for_upload(&db, "legacy:17").is_ok());
+        assert!(gallery_image_for_upload(&db, "legacy:17", "photo-legacy", &digest).is_ok());
+        assert_eq!(gallery_image_for_upload(&db, "legacy:18", "photo-legacy", &digest).unwrap_err(), "artwork_image_missing");
+        assert_eq!(artwork_image_for_upload(&db, "legacy:\0id").unwrap_err(), "artwork_not_found");
     }
 
     #[test]

@@ -61,6 +61,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             studio_download::download_studio_artworks,
+            studio_download::auction_artwork_identity,
             business_mail::mail_list_accounts,
             business_mail::mail_save_account,
             business_mail::mail_remove_account,

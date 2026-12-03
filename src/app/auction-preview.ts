@@ -1,4 +1,5 @@
 import { WINNER_BODY_MAX, WINNER_BODY_MIN, WINNER_MODES, WINNER_SUBJECT_MAX, type WinnerMode } from './auction-winner-email';
+import { validateAuctionArtworkIdentity } from './auction-artwork-identity';
 
 /** Payment policy used by published auctions. */
 export type IfUnpaid = 'second_bidder' | 'cancel_sale';
@@ -168,9 +169,11 @@ export function paymentTerms(draft: AuctionDraft): { windowHours: number; ifUnpa
  * A changed payload is a new attempt, not a retry. Never queue automatic publication.
  */
 export function preparePreview(draft: AuctionDraft, tenantId: string, idempotencyKey: string,
-  now: number = Date.now(), media?: PublicationMedia, personalSite?: { slug: string; alsoRepertica: boolean }): PreparedPreview {
+  now: number = Date.now(), media?: PublicationMedia, personalSite?: { slug: string; alsoRepertica: boolean },
+  identity?: {localId:string;onlineId:string|null}): PreparedPreview {
   validateTestChannel(draft, personalSite);
   if (!draft.artworkId) throw new Error('artwork_not_selected');
+  if (identity) validateAuctionArtworkIdentity(identity,draft.artworkId);
   if (!/^[A-Za-z0-9_-]{3,80}$/.test(tenantId)) throw new Error('invalid_tenant');
   if (!/^[A-Za-z0-9_-]{16,96}$/.test(idempotencyKey)) throw new Error('invalid_idempotency_key');
   if (personalSite && (typeof personalSite.slug !== 'string' || personalSite.slug.length > 100
@@ -197,6 +200,7 @@ export function preparePreview(draft: AuctionDraft, tenantId: string, idempotenc
     auction: { id: auctionId, tenantId, startsAt: start, endsAt: end,
       startingAmount, incrementAmount: cents(draft.minimumIncrementAmount), ...(reserve === null ? {} : { reserveAmount: reserve }) },
     details: { title: draft.title.trim(), description: draft.description.trim() },
+    ...(identity ? {localArtworkId:identity.localId,...(identity.onlineId ? {studioArtworkId:identity.onlineId} : {})} : {}),
     terms,
     ...(personalSite ? { personalSite: { site: personalSite.slug, alsoRepertica: personalSite.alsoRepertica } } : {}),
     ...(media ? { images: { main: media.mainImageId, ...(media.galleryImageIds?.length ? { gallery: media.galleryImageIds } : {}) },

@@ -6,6 +6,7 @@
  * `invoke` is injected so the bridge is testable without Tauri.
  */
 import type { HttpPort, HttpRequest, HttpResponse } from './auction-http-transport';
+import { validateAuctionArtworkIdentity } from './auction-artwork-identity';
 
 export type Invoke = (command: string, args?: Record<string, unknown>) => Promise<unknown>;
 
@@ -81,6 +82,10 @@ export function createNativeConnection(invoke: Invoke) {
      * for 24 hours). A native error (string) is thrown as is: no image, invalid image, network. */
     async uploadArtworkImage(artworkId: string): Promise<{ status: number; imageId: string | null; error: string | null }> {
       return parseUpload(await invoke('auction_upload_artwork_image', { artworkId }));
+    },
+    /** Native archive resolves the UUID and, only when present, its Online mapping. */
+    async artworkIdentity(artworkId:string):Promise<{localId:string;onlineId:string|null}> {
+      return validateAuctionArtworkIdentity(await invoke('auction_artwork_identity',{artworkId}),artworkId);
     },
     /** Upload only a gallery photo belonging to the explicitly selected local artwork. */
     async uploadGalleryImage(artworkId: string, imageId: string, expectedDigest: string): Promise<{ status:number; imageId:string|null; error:string|null }> {

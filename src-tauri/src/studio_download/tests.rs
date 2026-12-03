@@ -32,6 +32,77 @@ fn save(db: &Database, value: &Value, owner: i64, cover: Option<&[u8]>) -> Resul
 }
 
 #[test]
+fn auction_identity_returns_only_existing_local_uuid_and_verified_download_mapping() {
+    let (_dir,db)=fixture();
+    save(&db,&row(42,11,"Opera"),11,None).unwrap();
+    let conn=db.conn.lock().unwrap();
+    let id:String=conn.query_row("SELECT artwork_id FROM studio_online_downloads WHERE owner_id=11 AND online_id=42",[],|r|r.get(0)).unwrap();
+    let identity=resolve_auction_artwork_identity(&conn,&id).unwrap();
+    assert_eq!(identity.local_id,id);
+    assert_eq!(identity.online_id.as_deref(),Some("42"));
+    assert!(resolve_auction_artwork_identity(&conn,"not-a-uuid").is_err());
+    assert!(resolve_auction_artwork_identity(&conn,&Uuid::new_v4().to_string()).is_err());
+}
+
+#[test]
+fn auction_identity_refuses_multiple_online_mappings_without_changing_them() {
+    let (_dir,db)=fixture();
+    save(&db,&row(42,11,"Opera"),11,None).unwrap();
+    let conn=db.conn.lock().unwrap();
+    let id:String=conn.query_row("SELECT artwork_id FROM studio_online_downloads WHERE owner_id=11 AND online_id=42",[],|r|r.get(0)).unwrap();
+    // The standard schema has UNIQUE(artwork_id). Model an older or altered
+    // archive lacking that constraint, without changing any real archive.
+    conn.execute_batch("DROP TABLE studio_online_downloads; CREATE TABLE studio_online_downloads (owner_id INTEGER NOT NULL, online_id INTEGER NOT NULL, artwork_id TEXT NOT NULL, source_digest TEXT NOT NULL, local_stamp TEXT NOT NULL, local_image TEXT, PRIMARY KEY(owner_id,online_id));").unwrap();
+    conn.execute("INSERT INTO studio_online_downloads(owner_id,online_id,artwork_id,source_digest,local_stamp) VALUES(11,42,?1,'digest','stamp')",[&id]).unwrap();
+    conn.execute("INSERT INTO studio_online_downloads(owner_id,online_id,artwork_id,source_digest,local_stamp) VALUES(12,43,?1,'digest','stamp')",[&id]).unwrap();
+    assert_eq!(resolve_auction_artwork_identity(&conn,&id).err().as_deref(),Some("artwork_mapping_ambiguous"));
+    assert_eq!(conn.query_row("SELECT count(*) FROM studio_online_downloads WHERE artwork_id=?1",[&id],|r|r.get::<_,i64>(0)).unwrap(),2);
+}
+
+#[test]
+fn legacy_text_artwork_ids_get_private_stable_aliases_that_survive_backup_restore() {
+    let (dir,db)=fixture();
+    {
+        let conn=db.conn.lock().unwrap();
+        conn.execute_batch("INSERT INTO artworks(id,code,title,created_at,updated_at) VALUES\
+            ('legacy:17','A-17','Opera','t','t'),('legacy:18','A-18','Opera','t','t')").unwrap();
+    }
+    let backups=dir.path().join("backups"); fs::create_dir(&backups).unwrap();
+    // Schema-30 backup predating the alias table remains restorable and can
+    // subsequently provision an identity without changing the legacy key.
+    let old_backup=backup::create_backup_core(&db,&backups).unwrap();
+    let (first,second)={
+        let conn=db.conn.lock().unwrap();
+        let a=resolve_auction_artwork_identity(&conn,"legacy:17").unwrap().local_id;
+        let b=resolve_auction_artwork_identity(&conn,"legacy:18").unwrap().local_id;
+        assert_eq!(a,resolve_auction_artwork_identity(&conn,"legacy:17").unwrap().local_id);
+        assert_ne!(a,b); assert_ne!(a,"legacy:17"); assert!(Uuid::parse_str(&a).is_ok());
+        (a,b)
+    };
+    let saved=backup::create_backup_core(&db,&backups).unwrap();
+    backup::restore_backup_core(&db,Path::new(&saved.directory)).unwrap();
+    {
+        let conn=db.conn.lock().unwrap();
+        assert_eq!(resolve_auction_artwork_identity(&conn,"legacy:17").unwrap().local_id,first);
+        assert_eq!(resolve_auction_artwork_identity(&conn,"legacy:18").unwrap().local_id,second);
+    }
+    backup::restore_backup_core(&db,Path::new(&old_backup.directory)).unwrap();
+    let conn=db.conn.lock().unwrap();
+    let restored=resolve_auction_artwork_identity(&conn,"legacy:17").unwrap().local_id;
+    assert!(Uuid::parse_str(&restored).is_ok());
+    assert_eq!(restored,resolve_auction_artwork_identity(&conn,"legacy:17").unwrap().local_id);
+}
+
+#[test]
+fn aliases_for_same_legacy_key_are_separate_for_independent_archives() {
+    let (_first_dir,first)=fixture(); let (_second_dir,second)=fixture();
+    for db in [&first,&second] { db.conn.lock().unwrap().execute("INSERT INTO artworks(id,code,title,created_at,updated_at) VALUES('legacy','A','Opera','t','t')",[]).unwrap(); }
+    let a=resolve_auction_artwork_identity(&first.conn.lock().unwrap(),"legacy").unwrap().local_id;
+    let b=resolve_auction_artwork_identity(&second.conn.lock().unwrap(),"legacy").unwrap().local_id;
+    assert_ne!(a,b);
+}
+
+#[test]
 fn legacy_digests_and_new_english_fields_preserve_local_edits() {
     let (_dir, db) = fixture();
     let mut remote = row(9, 11, "Opera");

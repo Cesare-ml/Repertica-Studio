@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, State};
 use uuid::Uuid;
 
 const STUDIO: &str = "https://studio.repertica.com/api";
@@ -18,6 +18,54 @@ const TABLE: &str = "CREATE TABLE IF NOT EXISTS studio_online_downloads (
     artwork_id TEXT NOT NULL UNIQUE REFERENCES artworks(id) ON DELETE CASCADE,
     source_digest TEXT NOT NULL, local_stamp TEXT NOT NULL, local_image TEXT,
     PRIMARY KEY(owner_id,online_id))";
+
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct AuctionArtworkIdentity { local_id:String, online_id:Option<String> }
+
+pub(crate) fn resolve_auction_artwork_identity(conn:&Connection, artwork_id:&str)->Result<AuctionArtworkIdentity,String> {
+    let exists:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM artworks WHERE id=?1)",[artwork_id],|row|row.get(0)).map_err(|_|"archive_unavailable")?;
+    if !exists {return Err("artwork_not_found".into());}
+    // Older archives allow any text artwork key. Never send that key to the
+    // auction service; retain a stable random alias in the archive instead.
+    // Lazy additive provisioning leaves schema-30 archives readable by older
+    // builds and ensures ordinary database backups include the mapping.
+    let local_id=match Uuid::parse_str(artwork_id).ok().filter(|id| {
+        let b=id.as_bytes(); (1..=8).contains(&(b[6] >> 4)) && b[8] & 0xc0 == 0x80
+    }) {
+        Some(id)=>id.to_string(),
+        None=>{
+            conn.execute_batch("CREATE TABLE IF NOT EXISTS auction_local_artwork_identity (\
+                artwork_id TEXT PRIMARY KEY REFERENCES artworks(id) ON DELETE CASCADE,\
+                local_id TEXT NOT NULL UNIQUE)").map_err(|_|"archive_unavailable")?;
+            conn.execute("INSERT INTO auction_local_artwork_identity(artwork_id,local_id) VALUES(?1,?2) ON CONFLICT(artwork_id) DO NOTHING",
+                params![artwork_id, Uuid::new_v4().to_string()]).map_err(|_|"archive_unavailable")?;
+            let value:String=conn.query_row("SELECT local_id FROM auction_local_artwork_identity WHERE artwork_id=?1",[artwork_id],|r|r.get(0)).map_err(|_|"archive_unavailable")?;
+            let id=Uuid::parse_str(&value).map_err(|_|"archive_unavailable")?;
+            let b=id.as_bytes();
+            if !(1..=8).contains(&(b[6] >> 4)) || b[8] & 0xc0 != 0x80 { return Err("archive_unavailable".into()); }
+            id.to_string()
+        }
+    };
+    let has_table:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='studio_online_downloads')",[],|row|row.get(0)).map_err(|_|"archive_unavailable")?;
+    let online_id=if has_table {
+        // A legacy or damaged archive can contain more than one Online link for
+        // the same local work. Choosing the first would bind an auction to an
+        // arbitrary work, so require explicit reconciliation instead.
+        let mut statement=conn.prepare("SELECT online_id FROM studio_online_downloads WHERE artwork_id=?1 LIMIT 2").map_err(|_|"archive_unavailable")?;
+        let values=statement.query_map([artwork_id],|row|row.get::<_,i64>(0)).map_err(|_|"archive_unavailable")?
+            .collect::<Result<Vec<_>,_>>().map_err(|_|"archive_unavailable")?;
+        if values.len()>1 { return Err("artwork_mapping_ambiguous".into()); }
+        values.first().map(|value|if (1..=2147483647).contains(value){Ok(value.to_string())}else{Err("archive_unavailable")}).transpose()?
+    }else{None};
+    Ok(AuctionArtworkIdentity{local_id,online_id})
+}
+
+#[tauri::command]
+pub fn auction_artwork_identity(db:State<'_,Database>,artwork_id:String)->Result<AuctionArtworkIdentity,String>{
+    let conn=db.conn.lock().map_err(|_|"archive_unavailable")?;
+    resolve_auction_artwork_identity(&conn,&artwork_id)
+}
 
 #[derive(Serialize, Default)]
 pub struct DownloadReport {

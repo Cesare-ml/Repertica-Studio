@@ -22,6 +22,14 @@ test('personal publication includes the chosen shared channel and rejects an uns
   assert.equal(JSON.parse(prepare(draft()).body).personalSite, undefined);
 });
 
+test('publication binds a local archive UUID and an optional verified-online reference',()=>{
+  const id='185498c2-5d44-41cf-b4a3-4f652de9e1d7', d={...draft(),artworkId:id};
+  const payload=JSON.parse(preparePreview(d,'tenant-test',key,now,undefined,undefined,{localId:id,onlineId:'42'}).body);
+  assert.equal(payload.localArtworkId,id);assert.equal(payload.studioArtworkId,'42');
+  assert.throws(()=>preparePreview(d,'tenant-test',key,now,undefined,undefined,{localId:'other',onlineId:null}),/archive_unavailable/);
+  assert.throws(()=>preparePreview(d,'tenant-test',key,now,undefined,undefined,{localId:id,onlineId:'0'}),/archive_unavailable/);
+});
+
 test('offline draft selects exactly one available work and excludes private defaults', () => {
   assert.deepEqual(newAuctionDraft(artwork), { artworkId: artwork.id, title: artwork.title,
     description: '', startsAt: '', endsAt: '', startingAmount: null, minimumIncrementAmount: null, reserveAmount: null,
