@@ -5,6 +5,22 @@
  */
 export type AppLanguage = 'it' | 'en' | 'es' | 'fr' | 'de';
 const EN: Record<string,string> = {
+  'Seleziona le fotografie aggiuntive da rendere pubbliche (massimo 20).': 'Select the additional photos to make public (maximum 20).',
+  'Caricamento anteprime…': 'Loading previews…',
+  'Impossibile caricare tutte le anteprime. Riprova.': 'Unable to load all previews. Try again.',
+  'Non ci sono fotografie aggiuntive nell’opera selezionata.': 'There are no additional photos for the selected artwork.',
+  'Aggiungi fotografie all’asta': 'Add photos to the auction',
+  'Scegli l’opera nell’archivio: le fotografie aggiuntive saranno aggiunte a quelle già pubblicate, senza cambiare la copertina o le offerte.': 'Select the artwork in the archive: additional photos will be added to existing ones without changing the cover or bids.',
+  'Opera nell’archivio': 'Artwork in the archive',
+  'Aggiungi fotografie': 'Add photos',
+  'Fotografie sincronizzate con l’asta.': 'Photos synchronized with the auction.',
+  'Aggiungere le fotografie secondarie dell’opera selezionata all’asta? Le immagini già pubblicate e le offerte rimangono invariate.': 'Add the selected artwork photos to the auction? Existing images and bids will remain unchanged.',
+  'Puoi pubblicare al massimo 20 fotografie aggiuntive per asta.': 'You can publish up to 20 additional photos per auction.',
+  'Per questa asta con contenuti collegati a Studio Online serve prima verificare le autorizzazioni delle immagini.': 'For this auction with content linked to Studio Online, image permissions must first be verified.',
+  'Le fotografie o i dati sono cambiati: rivedi prima di pubblicare.': 'Photos or details have changed: review them before publishing.',
+  'Indicazione per il sito (solo archivio)': 'Website indication (archive only)',
+  'Indicazione video per il sito (solo archivio)': 'Website video indication (archive only)',
+  'L’indicazione sul sito è locale e può non essere aggiornata. Modificarla non pubblica né modifica l’opera sul sito.': 'The website indication is local and may be outdated. Changing it does not publish or update the artwork on the website.',
   'Esito del pagamento non confermato. Aggiorna e controlla lo stato prima di riprovare.': 'The payment result is unconfirmed. Refresh and check its status before trying again.',
   'Apri la gestione delle aste nel browser': 'Open auction management in the browser',
   'Il tuo account non è abilitato alle aste di prova.': 'Your account is not authorized to create test auctions.',
@@ -1368,6 +1384,9 @@ const EN: Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Early twentieth-century floral style: vines, flowers and the artwork under an arch.",
 };
 const ES:Record<string,string> = {
+  'Indicazione per il sito (solo archivio)': 'Indicación para el sitio (solo archivo)',
+  'Indicazione video per il sito (solo archivio)': 'Indicación del vídeo para el sitio (solo archivo)',
+  'L’indicazione sul sito è locale e può non essere aggiornata. Modificarla non pubblica né modifica l’opera sul sito.': 'La indicación del sitio es local y puede estar desactualizada. Cambiarla no publica ni actualiza la obra en el sitio.',
   'Esito del pagamento non confermato. Aggiorna e controlla lo stato prima di riprovare.': 'El resultado del pago no está confirmado. Actualiza y comprueba su estado antes de volver a intentarlo.',
   'Apri la gestione delle aste nel browser': 'Abrir la gestión de subastas en el navegador',
   'Il tuo account non è abilitato alle aste di prova.': 'Tu cuenta no está autorizada para crear subastas de prueba.',
@@ -2301,6 +2320,9 @@ const ES:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Estilo floral de principios del siglo XX: tallos, flores y la obra bajo un arco.",
 };
 const FR:Record<string,string> = {
+  'Indicazione per il sito (solo archivio)': 'Indication pour le site (archive uniquement)',
+  'Indicazione video per il sito (solo archivio)': 'Indication vidéo pour le site (archive uniquement)',
+  'L’indicazione sul sito è locale e può non essere aggiornata. Modificarla non pubblica né modifica l’opera sul sito.': 'L’indication du site est locale et peut être obsolète. La modifier ne publie ni ne met à jour l’œuvre sur le site.',
   'Esito del pagamento non confermato. Aggiorna e controlla lo stato prima di riprovare.': 'Le résultat du paiement est incertain. Actualisez et vérifiez son état avant de réessayer.',
   'Apri la gestione delle aste nel browser': 'Ouvrir la gestion des enchères dans le navigateur',
   'Il tuo account non è abilitato alle aste di prova.': 'Votre compte n’est pas autorisé à créer des enchères de test.',
@@ -3237,6 +3259,9 @@ const FR:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Style floral du début du XXe siècle : rinceaux, fleurs et œuvre sous une arche.",
 };
 const DE:Record<string,string> = {
+  'Indicazione per il sito (solo archivio)': 'Website-Angabe (nur Archiv)',
+  'Indicazione video per il sito (solo archivio)': 'Website-Videoangabe (nur Archiv)',
+  'L’indicazione sul sito è locale e può non essere aggiornata. Modificarla non pubblica né modifica l’opera sul sito.': 'Die Website-Angabe ist lokal und möglicherweise veraltet. Eine Änderung veröffentlicht oder aktualisiert das Werk nicht auf der Website.',
   'Esito del pagamento non confermato. Aggiorna e controlla lo stato prima di riprovare.': 'Das Zahlungsergebnis ist unbestätigt. Aktualisieren und prüfen Sie den Status vor einem erneuten Versuch.',
   'Apri la gestione delle aste nel browser': 'Auktionsverwaltung im Browser öffnen',
   'Il tuo account non è abilitato alle aste di prova.': 'Dein Konto ist nicht zum Erstellen von Testauktionen berechtigt.',

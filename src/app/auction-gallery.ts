@@ -1,0 +1,22 @@
+import type { Artwork, GalleryImage } from './models';
+
+/** Freeze the local gallery reviewed by the artist; never send filesystem paths. */
+export function auctionGallerySelection(artwork: Artwork, images: readonly GalleryImage[]): string[] {
+  if (!artwork?.id || !Array.isArray(images)) throw new Error('invalid_response');
+  const paths = new Set<string>();
+  if (artwork.image_path) paths.add(artwork.image_path);
+  const ids = new Set<string>();
+  const selected: string[] = [];
+  for (const image of images) {
+    if (!image || image.artwork_id !== artwork.id || typeof image.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(image.id)
+        || typeof image.image_path !== 'string' || !image.image_path) throw new Error('invalid_response');
+    if (paths.has(image.image_path) || ids.has(image.id)) continue;
+    paths.add(image.image_path); ids.add(image.id); selected.push(image.id);
+  }
+  return selected;
+}
+
+/** Local-only change detection; these paths are never put into a network request. */
+export function auctionGalleryFingerprint(ids: readonly string[], images: readonly GalleryImage[]): string {
+  return JSON.stringify(ids.map(id => { const photo=images.find(image=>image.id===id); if (!photo) throw new Error('review_changed'); return [id,photo.image_path]; }));
+}

@@ -1,3 +1,4 @@
+import { AuctionGallerySelectorComponent, type GalleryChoice } from './auction-gallery-selector.component';
 import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, Input, OnChanges, OnInit, Output, SimpleChanges, ViewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -15,6 +16,8 @@ import { WINNER_PLACEHOLDERS, defaultWinnerEmail, type WinnerMode } from './auct
 import type { AppLanguage } from './i18n';
 import { translate } from './i18n';
 import type { Artwork } from './models';
+import { api } from './api';
+import { auctionGalleryFingerprint, auctionGallerySelection } from './auction-gallery';
 
 const ERRORS: Record<string, string> = {
   artwork_not_available: 'Solo un’opera disponibile può avere un’asta',
@@ -33,6 +36,7 @@ const ERRORS: Record<string, string> = {
   invalid_image: 'La fotografia non è valida',
   image_required: 'Serve la fotografia principale dell’opera',
   image_not_found: 'La fotografia caricata è scaduta: pubblica di nuovo',
+  gallery_capacity_reached: 'Puoi pubblicare al massimo 20 fotografie aggiuntive per asta.',
   sign_in_required: 'Sessione scaduta: accedi di nuovo.',
   network_unavailable: 'Server non raggiungibile. Controlla la connessione e riprova.',
   invalid_artist_email: 'Inserisci la tua email: riceverà i dati del vincitore',
@@ -63,7 +67,7 @@ const REFUSALS: Record<string, string> = {
 @Component({
   selector: 'rp-auctions',
   standalone: true,
-  imports: [CommonModule, FormsModule, AuctionOnlineComponent],
+  imports: [CommonModule, FormsModule, AuctionOnlineComponent, AuctionGallerySelectorComponent],
   template: `
 <div class="auctions">
   <div class="auctions-head">
@@ -80,7 +84,7 @@ const REFUSALS: Record<string, string> = {
     <h3 id="auctions-published">{{ tr('Aste pubblicate') }}</h3>
     <p class="auctions-muted">{{ tr('Offerte, importi e risultati vengono letti dal server dopo il collegamento. Qui non vengono mai simulati.') }}</p>
   </section>
-  <section class="auctions-card"><rp-auction-online [language]="language" (composeToWinner)="composeToWinner.emit($event)"></rp-auction-online></section>
+  <section class="auctions-card"><rp-auction-online [language]="language" [artworks]="artworks" (composeToWinner)="composeToWinner.emit($event)"></rp-auction-online></section>
 
   <section class="auctions-card" aria-labelledby="auctions-pending" *ngIf="online.publications.length">
     <h3 id="auctions-pending">{{ tr('Pubblicazioni da confermare') }}</h3>
@@ -215,10 +219,11 @@ const REFUSALS: Record<string, string> = {
         </ng-container>
       </fieldset>
     </div>
+    <rp-auction-gallery-selector [artwork]="galleryArtwork" [language]="language" [disabled]="publishing || reviewing" (choices)="galleryChoices = $event; reviewed = false"></rp-auction-gallery-selector>
     <div class="auctions-row">
       <button type="button" (click)="cancelEdit()">{{ tr('Annulla') }}</button>
       <button type="button" (click)="save()">{{ tr('Salva bozza') }}</button>
-      <button type="button" (click)="review()">{{ tr('Rivedi i dati da inviare') }}</button>
+      <button type="button" (click)="review()" [disabled]="reviewing">{{ tr('Rivedi i dati da inviare') }}</button>
     </div>
 
     <div *ngIf="reviewed" class="auctions-review" role="region" [attr.aria-label]="tr('Dati da inviare')">
@@ -289,6 +294,7 @@ export class AuctionsComponent implements OnInit, OnChanges {
   /** The signed-in panel: reloaded from the server once a publication is confirmed, so the new auction shows. */
   @ViewChild(AuctionOnlineComponent) private onlinePanel?: AuctionOnlineComponent;
   publishing = false;
+  reviewing = false;
   publishMessage = '';
 
   constructor(readonly online: AuctionOnlineService) {}
@@ -317,6 +323,11 @@ export class AuctionsComponent implements OnInit, OnChanges {
   private reviewedSite: string | null = null;
   private reviewedDraft = '';
   private reviewedDestination: AuctionDestination | null = null;
+  galleryChoices: GalleryChoice[] = [];
+  private reviewedGallery: GalleryChoice[] = [];
+  get galleryArtwork():Artwork|null { return this.artworks.find(a=>a.id===this.editing?.artworkId) ?? null; }
+  private reviewedGalleryFingerprint = '';
+  private reviewedCover = '';
   error = '';
 
   tr(label: string): string { return translate(label, this.language); }
@@ -375,7 +386,7 @@ export class AuctionsComponent implements OnInit, OnChanges {
   }
   edit(d: LocalAuctionDraft): void { this.publishMessage = ''; this.begin({ ...d }); }
   private begin(draft: AuctionDraft): void {
-    this.editing = { ...draft };
+    this.galleryChoices = []; this.editing = { ...draft };
     this.startsLocal = utcToLocalInput(draft.startsAt);
     this.endsLocal = utcToLocalInput(draft.endsAt);
     this.startingText = centsToEuro(draft.startingAmount);
@@ -439,12 +450,18 @@ export class AuctionsComponent implements OnInit, OnChanges {
     if (!store || !(await confirmed(this.tr('Eliminare questa bozza? L’opera non verrà eliminata.')))) return;
     try { this.drafts = removeDraft(store, d.artworkId); } catch { this.error = this.tr('Impossibile salvare la bozza su questo computer'); }
   }
-  review(): void {
+  async review(): Promise<void> {
     const draft = this.collect();
-    if (!draft) return;
+    if (!draft || this.reviewing) return;
     const artwork = this.artworks.find(a => a.id === draft.artworkId);
     if (!artwork?.image_path) { this.reviewed = false; this.error = this.tr(ERRORS['artwork_image_missing']); return; }
+    const snapshot=JSON.stringify(draft), cover=artwork.image_path;
+    this.reviewed=false; this.reviewing=true;
     try {
+      const photos=await api.listArtworkGallery(artwork.id);
+      const available=auctionGallerySelection(artwork,photos), gallery=this.galleryChoices.map(choice=>({...choice}));
+      if (gallery.some(choice=>!available.includes(choice.id))) throw new Error('review_changed');
+      if (JSON.stringify(this.collect())!==snapshot || this.artworks.find(a=>a.id===artwork.id)?.image_path!==cover) throw new Error('review_changed');
       this.rows = reviewRows(draft, Date.now(), publicArtworkFrom(artwork));
       this.reviewedTenant = this.online.tenantId;
       this.reviewedSite = this.online.selectedTenant?.personalSite?.slug ?? null;
@@ -452,14 +469,17 @@ export class AuctionsComponent implements OnInit, OnChanges {
       const channel = destinationSite(this.reviewedDestination, this.reviewedSite); // Fail closed when the selected site is no longer available.
       validateTestChannel(draft, channel);
       this.reviewedDraft = JSON.stringify(draft);
+      this.reviewedGallery=gallery; this.reviewedCover=cover;
+      this.reviewedGalleryFingerprint=auctionGalleryFingerprint(gallery.map(choice=>choice.id),photos);
       this.rows.push({ field:'channels', value: destinationLabel(this.reviewedDestination) });
+      this.rows.push({ field:'galleryImages', value:String(gallery.length) });
       this.reviewed = true; this.error = '';
     }
     catch (e) {
       this.reviewed = false;
       const code = e instanceof Error ? e.message : '';
-      this.error = this.tr(ERRORS[code] ?? 'Dati non validi');
-    }
+      this.error = this.tr(ERRORS[code] ?? (code === 'review_changed' ? 'Le fotografie o i dati sono cambiati: rivedi prima di pubblicare.' : 'Dati non validi'));
+    } finally { this.reviewing=false; }
   }
   private outcomeMessage(state: string, reason: string | null): string {
     if (state === 'confirmed') return this.tr('Asta pubblicata: confermata dal server. La bozza locale è chiusa: l’asta è tra le aste online.');
@@ -499,15 +519,23 @@ export class AuctionsComponent implements OnInit, OnChanges {
     }
     this.publishing = true; this.publishMessage = this.tr('Invio in corso…');
     try {
+      const artwork=this.artworks.find(a=>a.id===draft.artworkId);
+      if (!artwork) throw new Error('review_changed');
+      const photos=await api.listArtworkGallery(artwork.id);
+      if (artwork.image_path!==this.reviewedCover
+          || this.reviewedGallery.some(choice=>!auctionGallerySelection(artwork,photos).includes(choice.id))
+          || JSON.stringify(this.galleryChoices)!==JSON.stringify(this.reviewedGallery)
+          || auctionGalleryFingerprint(this.reviewedGallery.map(choice=>choice.id),photos)!==this.reviewedGalleryFingerprint
+          || !unchanged()) throw new Error('review_changed');
       const { operation, needsSignIn } = await this.online.publish(draft, draft.title.trim(),
-        this.artworks.find(a => a.id === draft.artworkId) ?? null,
-        { destination: this.reviewedDestination!, siteSlug: this.reviewedSite });
+        artwork, { destination: this.reviewedDestination!, siteSlug: this.reviewedSite }, this.reviewedGallery);
       if (operation.state === 'confirmed') await this.published(draft.artworkId);
       this.publishMessage = needsSignIn ? this.tr('Sessione scaduta: accedi di nuovo.') : this.outcomeMessage(operation.state, operation.reason);
     } catch (e) {
       // Native errors arrive as strings (no image, network), service errors as Error codes.
       const code = typeof e === 'string' ? e : e instanceof Error ? e.message : '';
-      this.publishMessage = this.tr(ERRORS[code] ?? 'Pubblicazione non avviata.');
+      if (code==='review_changed') this.reviewed=false;
+      this.publishMessage = this.tr(ERRORS[code] ?? (code === 'review_changed' ? 'Le fotografie o i dati sono cambiati: rivedi prima di pubblicare.' : 'Pubblicazione non avviata.'));
     } finally { this.publishing = false; }
   }
 
@@ -540,7 +568,7 @@ export class AuctionsComponent implements OnInit, OnChanges {
       minimumIncrementAmount: 'Rilancio minimo (centesimi)', currency: 'Valuta', reserveAmount: 'Prezzo di riserva (centesimi)',
       artistEmail: 'La tua email', winnerMode: 'Contatto con il vincitore', winnerSubject: 'Oggetto dell’email di vittoria',
       winnerBody: 'Messaggio per il vincitore', paymentDays: 'Termine di pagamento (giorni)', ifUnpaid: 'Se il vincitore non paga', test: 'Asta di prova', mainImage: 'Fotografia principale', year: 'Anno', technique: 'Tecnica',
-      support: 'Supporto', dimensions: 'Misure', channels: 'Canali di pubblicazione' };
+      support: 'Supporto', dimensions: 'Misure', channels: 'Canali di pubblicazione', galleryImages:'Fotografie aggiuntive' };
     return this.tr(labels[field] ?? field);
   }
 

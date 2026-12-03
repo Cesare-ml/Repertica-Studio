@@ -1,3 +1,4 @@
+import type { GalleryChoice } from './auction-gallery-selector.component';
 /**
  * Shared state of the optional Auctions connection: sign-in status, selected artist profile, the operation
  * manager over the native transport, and the journal of unconfirmed publications.
@@ -11,7 +12,7 @@ import { parseBidSnapshot, type BidSnapshot } from './auction-bid-snapshot';
 import { createArtistV1Transport } from './auction-http-transport';
 import { createAuctionManager, type AuctionManager, type OperationOutcome } from './auction-manager';
 import { createNativeConnection, parseTestCapability, type ConnectionStatus, type NativeConnection } from './auction-native';
-import { publicationChannel, preparePreview, publicArtworkFrom, type AuctionDestination, type AuctionDraft } from './auction-preview';
+import { MAX_AUCTION_GALLERY, publicationChannel, preparePreview, publicArtworkFrom, type AuctionDestination, type AuctionDraft } from './auction-preview';
 import { dropPublication, loadPublications, newIdempotencyKey, recordPublication, type KeyValueStore,
   type PendingPublication } from './auction-publications';
 import { clearAuctionChange, readAuctionChange, saveAuctionChange, type PendingAuctionChange } from './auction-change-journal';
@@ -197,7 +198,7 @@ export class AuctionOnlineService {
    * until the server list shows the auction, so a later retry (even after a restart) reuses key and body.
    */
   async publish(draft: AuctionDraft, title: string, artwork: Parameters<typeof publicArtworkFrom>[0],
-    target: { destination: AuctionDestination; siteSlug: string | null }): Promise<OperationOutcome> {
+    target: { destination: AuctionDestination; siteSlug: string | null }, galleryIds: readonly GalleryChoice[] = []): Promise<OperationOutcome> {
     const tenantId = this.tenantId;
     if (!this.canPublish || !tenantId) throw new Error('tenant_not_selected');
     if (draft.test === true && !(await this.refreshTestCapability())) throw new Error('test_auction_not_authorized');
@@ -210,12 +211,29 @@ export class AuctionOnlineService {
     const upload = await this.native.uploadArtworkImage(draft.artworkId);
     if (upload.status === 401) { await this.refreshStatus(); throw new Error('sign_in_required'); }
     if (!upload.imageId) throw new Error(upload.error ?? 'image_upload_failed');
+    const gallery = await this.uploadGallery(draft.artworkId, galleryIds, tenantId, upload.imageId);
     // Do not publish under a different profile or capability if it changed while the image was uploaded.
     if (!this.canPublish || this.tenantId !== tenantId || (this.selectedTenant?.personalSite?.slug ?? null) !== grantedSite)
       throw new Error('tenant_changed');
     const prepared = preparePreview(draft, tenantId, newIdempotencyKey(), Date.now(),
-      { mainImageId: upload.imageId, artwork: publicArtworkFrom(artwork) }, personalSite);
+      { mainImageId: upload.imageId, galleryImageIds: gallery, artwork: publicArtworkFrom(artwork) }, personalSite);
     return this.send({ artworkId: draft.artworkId, tenantId, title, prepared, operation: null });
+  }
+
+  /** Stage exactly the local gallery chosen for review, excluding duplicate image bytes. */
+  async uploadGallery(artworkId:string, ids:readonly GalleryChoice[], tenantId:string, mainId?:string):Promise<string[]> {
+    if (!Array.isArray(ids) || ids.length > MAX_AUCTION_GALLERY || new Set(ids.map(item=>item.id)).size !== ids.length
+        || ids.some(item => !item || !/^[A-Za-z0-9_-]{1,100}$/.test(item.id) || !/^[a-f0-9]{64}$/.test(item.digest))) throw new Error('gallery_capacity_reached');
+    const seen = new Set(mainId ? [mainId] : []), result:string[]=[];
+    for (const id of ids) {
+      if (!this.canPublish || this.tenantId !== tenantId) throw new Error('tenant_changed');
+      const upload=await this.native.uploadGalleryImage(artworkId,id.id,id.digest);
+      if (upload.status===401) { await this.refreshStatus(); throw new Error('sign_in_required'); }
+      if (!upload.imageId) throw new Error(upload.error ?? 'image_upload_failed');
+      if (!seen.has(upload.imageId)) { seen.add(upload.imageId); result.push(upload.imageId); }
+    }
+    if (!this.canPublish || this.tenantId !== tenantId) throw new Error('tenant_changed');
+    return result;
   }
 
   async retryPublication(entry: PendingPublication): Promise<OperationOutcome> {
@@ -235,7 +253,7 @@ export class AuctionOnlineService {
 
   async changeAuction(auctionId: string, kind: PendingAuctionChange['kind'], body: object): Promise<{ status:number; error:string|null; version:number|null }> {
     const store = this.store;
-    if (!store || !this.tenantId || !this.selectedTenant?.personalSite) throw new Error('storage_unavailable');
+    if (!store || !this.tenantId || !this.canPublish || (kind !== 'gallery' && !this.selectedTenant?.personalSite)) throw new Error('storage_unavailable');
     if (this.pendingChange) throw new Error('change_pending');
     const entry:PendingAuctionChange = { tenantId:this.tenantId, auctionId, kind, key:newIdempotencyKey(), body:JSON.stringify(body) };
     saveAuctionChange(store, entry);
@@ -246,7 +264,7 @@ export class AuctionOnlineService {
   async retryChange(): Promise<{ status:number; error:string|null; version:number|null }> {
     const entry = this.pendingChange, store = this.store;
     if (!entry || !store) throw new Error('storage_unavailable');
-    if (entry.tenantId !== this.tenantId || !this.selectedTenant?.personalSite) throw new Error('tenant_changed');
+    if (entry.tenantId !== this.tenantId || !this.canPublish || (entry.kind !== 'gallery' && !this.selectedTenant?.personalSite)) throw new Error('tenant_changed');
     const response = await this.native.port({ method:'POST', path:`/api/artist/auctions/${entry.auctionId}/${entry.kind}`,
       headers:{ 'Content-Type':'application/json', Accept:'application/json', 'Idempotency-Key':entry.key }, body:entry.body });
     const value = response.body && typeof response.body === 'object' && !Array.isArray(response.body)

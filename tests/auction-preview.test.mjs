@@ -124,3 +124,11 @@ test('the publication names the staged main image and only the public artwork de
   assert.throws(() => preparePreview(draft(), 'tenant-test', key, now, { mainImageId: 'not-an-id', artwork: null }), /image_required/);
   assert.equal('artwork' in JSON.parse(preparePreview(draft(), 'tenant-test', key, now, { mainImageId: image, artwork: null }).body), false);
 });
+
+test('publication sends only selected staged gallery IDs, and rejects duplicate or excessive images', () => {
+  const main='a'.repeat(64), gallery=['b'.repeat(64),'c'.repeat(64)];
+  const media={mainImageId:main,galleryImageIds:gallery,artwork:null};
+  assert.deepEqual(JSON.parse(preparePreview(draft(),'tenant-test',key,now,media).body).images,{main,gallery});
+  assert.throws(()=>preparePreview(draft(),'tenant-test',key,now,{...media,galleryImageIds:[main]}),/image_required/);
+  assert.throws(()=>preparePreview(draft(),'tenant-test',key,now,{...media,galleryImageIds:Array.from({length:21},(_,i)=>String(i).padStart(64,'0'))}),/image_required/);
+});

@@ -540,6 +540,7 @@ pub(crate) fn allowed_request(method: &str, target: &str) -> bool {
         ("GET", ["profile"], Some(q)) => q.strip_prefix("tenantId=").map(identifier).unwrap_or(false),
         ("POST", ["profile"], None) => true,
         ("POST", ["auctions", id, "edit"], None) => identifier(id),
+        ("POST", ["auctions", id, "gallery"], None) => identifier(id),
         ("POST", ["auctions", id, "close-without-award"], None) => identifier(id),
         ("POST", ["auctions", id, "bids", bid, "cancellation"], None) => identifier(id) && identifier(bid),
         _ => false,
@@ -603,12 +604,31 @@ pub(crate) fn artwork_image_for_upload(db: &crate::db::Database, artwork_id: &st
         }
     };
     let relative = relative.filter(|p| !p.is_empty()).ok_or_else(|| "artwork_image_missing".to_string())?;
+    reencode_archive_image(db, &relative)
+}
+
+fn reencode_archive_image(db: &crate::db::Database, relative: &str) -> Result<Vec<u8>, String> {
     let original = crate::media::read_media_file(&db.directory, &relative).map_err(|_| "artwork_image_missing".to_string())?;
     let encoded = crate::imaging::export(&original, false, 90, Some(IMAGE_MAX_SIDE), Some(IMAGE_MAX_SIDE))
         .map_err(|_| "artwork_image_invalid".to_string())?;
     if encoded.bytes.len() > MAX_IMAGE_UPLOAD {
         return Err("artwork_image_too_large".into());
     }
+    Ok(encoded.bytes)
+}
+
+/// A secondary image must belong to the selected artwork; callers never supply paths.
+pub(crate) fn gallery_image_for_upload(db: &crate::db::Database, artwork_id: &str, image_id: &str, expected: &str) -> Result<Vec<u8>, String> {
+    if !identifier(artwork_id) || !identifier(image_id) { return Err("artwork_image_missing".into()); }
+    let relative: String = {
+        let conn = db.conn.lock().map_err(|_| "archive_unavailable".to_string())?;
+        conn.query_row("SELECT image_path FROM artwork_images WHERE id=?1 AND artwork_id=?2", [image_id,artwork_id], |row| row.get(0))
+            .map_err(|error| match error { rusqlite::Error::QueryReturnedNoRows => "artwork_image_missing".to_string(), _ => "archive_unavailable".to_string() })?
+    };
+    let original = crate::media::read_media_file(&db.directory, &relative).map_err(|_| "artwork_image_missing".to_string())?;
+    if format!("{:x}", Sha256::digest(&original)) != expected { return Err("review_changed".into()); }
+    let encoded = crate::imaging::export(&original, false, 90, Some(IMAGE_MAX_SIDE), Some(IMAGE_MAX_SIDE)).map_err(|_| "artwork_image_invalid".to_string())?;
+    if encoded.bytes.len() > MAX_IMAGE_UPLOAD { return Err("artwork_image_too_large".into()); }
     Ok(encoded.bytes)
 }
 
@@ -719,6 +739,18 @@ pub async fn auction_upload_artwork_image(session: tauri::State<'_, AuctionSessi
         session.forget();
     }
     Ok(response)
+}
+
+#[tauri::command]
+pub async fn auction_upload_gallery_image(session: tauri::State<'_, AuctionSession>, db: tauri::State<'_, crate::db::Database>,
+    artwork_id: String, image_id: String, expected_digest: String) -> Result<ApiResponse, String> {
+    let endpoints = Endpoints::current().ok_or_else(|| "auctions_not_available".to_string())?;
+    let Some(bearer) = refresh_if_needed(&session,&endpoints).await else {
+        return Ok(ApiResponse { status: 401, body: serde_json::json!({ "error": "sign_in_required" }) });
+    };
+    let jpeg = gallery_image_for_upload(&db, &artwork_id, &image_id, &expected_digest)?;
+    let client = http_client(&endpoints)?;
+    send_image(&client, &endpoints, &bearer, jpeg).await
 }
 
 #[tauri::command]
@@ -1146,6 +1178,13 @@ mod tests {
         db.conn.lock().unwrap().execute("INSERT INTO artworks(id,code,title,created_at,updated_at)
             VALUES('art-2','A-2','Senza foto','t','t')", []).unwrap();
         assert_eq!(artwork_image_for_upload(&db, "art-2").unwrap_err(), "artwork_image_missing");
+        db.conn.lock().unwrap().execute("INSERT INTO artwork_images(id,artwork_id,image_path,created_at) VALUES('photo-1','art-1','media/opera.jpg','t')", []).unwrap();
+        let digest = format!("{:x}", Sha256::digest(&original));
+        let gallery = gallery_image_for_upload(&db, "art-1", "photo-1", &digest).unwrap();
+        assert!(!gallery.windows(10).any(|w| w == b"GPS-SECRET"));
+        assert_eq!(gallery_image_for_upload(&db, "art-1", "photo-1", &"0".repeat(64)).unwrap_err(), "review_changed");
+        assert_eq!(gallery_image_for_upload(&db, "art-2", "photo-1", &digest).unwrap_err(), "artwork_image_missing");
+        assert_eq!(gallery_image_for_upload(&db, "art-1", "../photo-1", &digest).unwrap_err(), "artwork_image_missing");
     }
 
     #[test]

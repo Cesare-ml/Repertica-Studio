@@ -48,6 +48,16 @@ export function parseTestCapability(result: HttpResponse): boolean {
   return allowed;
 }
 
+function parseUpload(result: unknown): { status: number; imageId: string | null; error: string | null } {
+  const value = result as { status?: unknown; body?: unknown } | null;
+  if (!value || typeof value.status !== 'number' || !Number.isInteger(value.status)) throw new Error('invalid_response');
+  const body = value.body !== null && typeof value.body === 'object' && !Array.isArray(value.body) ? value.body as Record<string, unknown> : {};
+  const id = body['imageId'];
+  const imageId = value.status === 201 && typeof id === 'string' && /^[a-f0-9]{64}$/.test(id) ? id : null;
+  const code = body['error'];
+  return { status:value.status, imageId, error:typeof code === 'string' && /^[a-z_]{3,64}$/.test(code) ? code : null };
+}
+
 export function createNativeConnection(invoke: Invoke) {
   return Object.freeze({
     async status(): Promise<ConnectionStatus> {
@@ -70,13 +80,11 @@ export function createNativeConnection(invoke: Invoke) {
     /** Uploads the main image of an archive artwork, re-encoded natively without metadata (staged on the server
      * for 24 hours). A native error (string) is thrown as is: no image, invalid image, network. */
     async uploadArtworkImage(artworkId: string): Promise<{ status: number; imageId: string | null; error: string | null }> {
-      const result = await invoke('auction_upload_artwork_image', { artworkId }) as { status?: unknown; body?: unknown } | null;
-      if (!result || typeof result.status !== 'number' || !Number.isInteger(result.status)) throw new Error('invalid_response');
-      const body = result.body !== null && typeof result.body === 'object' && !Array.isArray(result.body) ? result.body as Record<string, unknown> : {};
-      const id = body['imageId'];
-      const imageId = result.status === 201 && typeof id === 'string' && /^[a-f0-9]{64}$/.test(id) ? id : null;
-      const code = body['error'];
-      return { status: result.status, imageId, error: typeof code === 'string' && /^[a-z_]{3,64}$/.test(code) ? code : null };
+      return parseUpload(await invoke('auction_upload_artwork_image', { artworkId }));
+    },
+    /** Upload only a gallery photo belonging to the explicitly selected local artwork. */
+    async uploadGalleryImage(artworkId: string, imageId: string, expectedDigest: string): Promise<{ status:number; imageId:string|null; error:string|null }> {
+      return parseUpload(await invoke('auction_upload_gallery_image', { artworkId, imageId, expectedDigest }));
     },
     /** HttpPort for createArtistV1Transport. A native error means the answer is lost or never sent. */
     port: (async (request: HttpRequest): Promise<HttpResponse> => {

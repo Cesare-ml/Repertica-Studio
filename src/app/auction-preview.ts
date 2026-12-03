@@ -99,7 +99,8 @@ export function publicArtworkFrom(artwork: { year?: string | null; technique?: s
 }
 
 /** What goes with the publication besides the draft: the staged main image and the public artwork details. */
-export interface PublicationMedia { readonly mainImageId: string; readonly artwork: PublicArtwork | null }
+export const MAX_AUCTION_GALLERY = 20;
+export interface PublicationMedia { readonly mainImageId: string; readonly galleryImageIds?: readonly string[]; readonly artwork: PublicArtwork | null }
 
 export interface PreparedPreview {
   readonly artworkId: string;
@@ -184,6 +185,9 @@ export function preparePreview(draft: AuctionDraft, tenantId: string, idempotenc
   const reserve = draft.reserveAmount === null || draft.reserveAmount === undefined ? null : cents(draft.reserveAmount);
   const terms = { ...winnerTerms(draft), payment: paymentTerms(draft), ...(draft.test === true ? { test: true } : {}) };
   if (media && !/^[a-f0-9]{64}$/.test(media.mainImageId)) throw new Error('image_required');
+  if (media?.galleryImageIds && (media.galleryImageIds.length > MAX_AUCTION_GALLERY
+      || media.galleryImageIds.some(id => !/^[a-f0-9]{64}$/.test(id))
+      || new Set([media.mainImageId, ...media.galleryImageIds]).size !== media.galleryImageIds.length + 1)) throw new Error('image_required');
   const artwork = media?.artwork ? Object.fromEntries(Object.entries(media.artwork).filter(([, v]) => v !== null)) : null;
   const auctionId = `auc-${idempotencyKey}`;
   // Explicit allowlist: never spread the draft or the artwork into a network payload.
@@ -195,7 +199,8 @@ export function preparePreview(draft: AuctionDraft, tenantId: string, idempotenc
     details: { title: draft.title.trim(), description: draft.description.trim() },
     terms,
     ...(personalSite ? { personalSite: { site: personalSite.slug, alsoRepertica: personalSite.alsoRepertica } } : {}),
-    ...(media ? { images: { main: media.mainImageId }, ...(artwork && Object.keys(artwork).length ? { artwork } : {}) } : {}),
+    ...(media ? { images: { main: media.mainImageId, ...(media.galleryImageIds?.length ? { gallery: media.galleryImageIds } : {}) },
+      ...(artwork && Object.keys(artwork).length ? { artwork } : {}) } : {}),
   });
   if (new TextEncoder().encode(body).length > 8192) throw new Error('payload_too_large');
   return Object.freeze({ artworkId: draft.artworkId, auctionId, idempotencyKey, body });

@@ -1,3 +1,4 @@
+import { AuctionGallerySelectorComponent, type GalleryChoice } from './auction-gallery-selector.component';
 import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, Input, OnDestroy, OnInit, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
@@ -14,6 +15,9 @@ import { newIdempotencyKey } from './auction-publications';
 import { centsToEuro, euroToCents, localInputToUtc, utcToLocalInput } from './auction-drafts';
 import type { AppLanguage } from './i18n';
 import { translate } from './i18n';
+import { api } from './api';
+import { auctionGalleryFingerprint, auctionGallerySelection } from './auction-gallery';
+import type { Artwork } from './models';
 
 const STATE_LABELS: Record<AuctionState, string> = {
   upcoming: 'In arrivo', live: 'In corso', ended: 'Terminata, in chiusura', awarded: 'Aggiudicata',
@@ -55,6 +59,12 @@ const ERROR_LABELS: Record<string, string> = {
   change_pending: 'Prima verifica la richiesta precedente in sospeso.',
   change_unconfirmed: 'Il server non ha ancora confermato lo stato aggiornato: riprova la richiesta in sospeso.',
   tenant_changed: 'Seleziona il profilo usato per la richiesta in sospeso.',
+  review_changed: 'Le fotografie o i dati sono cambiati: rivedi prima di pubblicare.',
+  gallery_capacity_reached: 'Puoi pubblicare al massimo 20 fotografie aggiuntive per asta.',
+  linked_media_gallery_unavailable: 'Per questa asta con contenuti collegati a Studio Online serve prima verificare le autorizzazioni delle immagini.',
+  image_upload_failed: 'Caricamento della fotografia non riuscito: riprova.',
+  image_not_found: 'La fotografia caricata è scaduta: riprova.',
+  artwork_image_missing: 'Non trovo una fotografia dell’opera selezionata.',
   storage_unavailable: 'Impossibile salvare la richiesta per un eventuale tentativo successivo.',
   payment_not_due: 'Il termine di pagamento non è ancora scaduto.',
   payment_already_recorded: 'Il pagamento è già stato registrato.',
@@ -84,7 +94,7 @@ interface StudioAuction {
 @Component({
   selector: 'rp-auction-online',
   standalone: true,
-  imports: [CommonModule, FormsModule, AuctionHistoryComponent],
+  imports: [CommonModule, FormsModule, AuctionHistoryComponent, AuctionGallerySelectorComponent],
   template: `
 <section class="online" aria-labelledby="online-title">
   <div class="online-row">
@@ -206,6 +216,16 @@ interface StudioAuction {
         <button type="button" class="primary" *ngIf="winnerMail" (click)="writeToWinner()">{{ tr('Scrivi al vincitore') }}</button>
         <button type="button" class="danger" *ngIf="a.test" (click)="removeTest()" [disabled]="busy">{{ tr('Elimina l’asta di prova') }}</button>
       </div>
+      <details class="online-edit" *ngIf="online.canPublish && a.state !== 'cancelled'">
+        <summary>{{ tr('Aggiungi fotografie all’asta') }}</summary>
+        <p>{{ tr('Scegli l’opera nell’archivio: le fotografie aggiuntive saranno aggiunte a quelle già pubblicate, senza cambiare la copertina o le offerte.') }}</p>
+        <label>{{ tr('Opera nell’archivio') }}
+          <select [(ngModel)]="galleryArtworkId" [disabled]="busy" (ngModelChange)="galleryChoices = []"><option value="">{{ tr('Scegli un’opera') }}</option>
+            <option *ngFor="let work of artworks" [value]="work.id">{{ work.code }} · {{ work.title }}</option></select>
+        </label>
+        <rp-auction-gallery-selector [artwork]="galleryArtwork" [language]="language" [disabled]="busy" (choices)="galleryChoices = $event"></rp-auction-gallery-selector>
+        <button type="button" (click)="addGallery(a)" [disabled]="busy || !galleryArtworkId || !galleryChoices.length || !!online.pendingChange">{{ tr('Aggiungi fotografie') }}</button>
+      </details>
       <p class="online-note" *ngIf="a.closedWithoutAward">{{ tr('Asta chiusa anticipatamente senza aggiudicazione.') }} <span *ngIf="a.closedAt">{{ when(a.closedAt, 'medium') }}</span></p>
       <form class="online-edit" *ngIf="editing as e" (ngSubmit)="saveEdit()">
         <h4>{{ tr('Modifica asta pubblicata') }}</h4>
@@ -460,6 +480,7 @@ interface StudioAuction {
 })
 export class AuctionOnlineComponent implements OnInit, OnDestroy {
   @Input() language: AppLanguage = 'en';
+  @Input() artworks: Artwork[] = [];
   /** The artist asks to write to the winner: the mail window opens with this draft (nothing is sent). */
   @Output() readonly composeToWinner = new EventEmitter<WinnerMailDraft>();
   readonly timeZone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return 'UTC'; } })();
@@ -510,6 +531,9 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
     catch(err){this.error=String(err)||this.tr('Operazione non riuscita.');}
   }
   selected: AuctionSummary | null = null;
+  galleryArtworkId = '';
+  galleryChoices: GalleryChoice[] = [];
+  get galleryArtwork():Artwork|null { return this.artworks.find(a=>a.id===this.galleryArtworkId) ?? null; }
   bids: AuctionBid[] = [];
   loaded = false;
   busy = false;
@@ -582,6 +606,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   async signOut(): Promise<void> {
     try { await this.online.signOut(); }
     catch (error) { this.error=this.message(error); return; }
+    this.galleryArtworkId=''; this.galleryChoices=[];
     this.auctions = []; this.selected = null; this.bids = []; this.cancelling = null; this.loaded = false;
     this.participants = []; this.terms = null; this.policy = null;
     this.editing = null;
@@ -599,6 +624,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
 
   async pickTenant(id: string): Promise<void> {
     this.resetPage();
+    this.galleryArtworkId=''; this.galleryChoices=[];
     this.online.tenantId = id; this.selected = null; this.bids = []; this.cancelling = null; this.editing = null;
     await this.run(() => this.loadAuctions());
   }
@@ -616,6 +642,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   }
 
   private async loadBids(auction: AuctionSummary): Promise<void> {
+    if (this.selected?.auctionId!==auction.auctionId) { this.galleryArtworkId=''; this.galleryChoices=[]; }
     this.selected = auction;
     this.bids = await this.online.manager.loadBids(auction.auctionId);
     this.consistency = leadingConsistency(auction, this.bids);
@@ -641,6 +668,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   closeDetail(): void {
     this.selected = null; this.bids = []; this.cancelling = null; this.participants = []; this.terms = null; this.policy = null;
     this.editing = null;
+    this.galleryArtworkId = ''; this.galleryChoices=[];
     this.copyMessage = ''; this.policyError = '';
   }
 
@@ -706,6 +734,34 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   async retryPendingChange(): Promise<void> {
     const entry=this.online.pendingChange; if (!entry) return;
     await this.run(async () => { const result=await this.online.retryChange(); await this.finishChange(result,entry.auctionId); });
+  }
+
+  async addGallery(auction:AuctionSummary):Promise<void> {
+    const artwork=this.artworks.find(work=>work.id===this.galleryArtworkId), tenant=this.online.tenantId;
+    if (!artwork || !tenant || tenant!==auction.tenantId || !this.online.canPublish || this.online.pendingChange) return;
+    this.error='';
+    try {
+      const photos=await api.listArtworkGallery(artwork.id), available=auctionGallerySelection(artwork,photos), choices=this.galleryChoices.map(choice=>({...choice})), ids=choices.map(choice=>choice.id);
+      if(ids.some(id=>!available.includes(id))) throw new Error('review_changed');
+      if (!ids.length) { this.error=this.tr('Non ci sono fotografie aggiuntive nell’opera selezionata.'); return; }
+      const fingerprint=auctionGalleryFingerprint(ids,photos), cover=artwork.image_path;
+      const prompt=this.tr('Aggiungere le fotografie secondarie dell’opera selezionata all’asta? Le immagini già pubblicate e le offerte rimangono invariate.') + `\n${auction.title} · ${artwork.code} · ${artwork.title} (${ids.length})`;
+      if (!(await confirmed(prompt))) return;
+      const current=this.artworks.find(work=>work.id===artwork.id), fresh=await api.listArtworkGallery(artwork.id);
+      if (!current || current.image_path!==cover || this.galleryArtworkId!==artwork.id || this.online.tenantId!==tenant
+          || this.selected?.auctionId!==auction.auctionId || this.selected.version!==auction.version
+          || ids.some(id=>!auctionGallerySelection(current,fresh).includes(id))
+          || JSON.stringify(this.galleryChoices)!==JSON.stringify(choices)
+          || auctionGalleryFingerprint(ids,fresh)!==fingerprint) throw new Error('stale_auction');
+      await this.run(async()=>{
+        const uploaded=await this.online.uploadGallery(artwork.id,choices,tenant);
+        if (this.online.tenantId!==tenant || this.galleryArtworkId!==artwork.id || JSON.stringify(this.galleryChoices)!==JSON.stringify(choices)
+            || this.selected?.auctionId!==auction.auctionId || this.selected.version!==auction.version) throw new Error('stale_auction');
+        const result=await this.online.changeAuction(auction.auctionId,'gallery',{expectedVersion:auction.version,gallery:uploaded});
+        await this.finishChange(result,auction.auctionId);
+        this.notice=this.tr('Fotografie sincronizzate con l’asta.');
+      });
+    } catch (error) { this.error=this.message(error); }
   }
 
   /** Participants shown in the e-mail list, after the two filters of the Gestionale. */

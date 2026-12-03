@@ -19,8 +19,8 @@ const FIELDS: Record<string, Field[]> = {
     f('mese_realizzazione','Mese di realizzazione','number'), f('giorno_realizzazione','Giorno di realizzazione','number'),
     f('supporto_dettaglio','Dettaglio supporto'), f('opera_unica','Opera unica','boolean'), f('note_private','Note private'),
     f('cornice_descrizione','Descrizione cornice'), f('vernice_finale','Tipo di vernice','varnish'),
-    f('pubblica_sul_sito','Pubblicazione sul sito','boolean'), f('video_tipo','Tipo video'), f('video_url','Indirizzo video'),
-    f('video_embed_url','Indirizzo incorporamento video'), f('video_mostra_sul_sito','Mostra video sul sito','boolean')],
+    f('pubblica_sul_sito','Indicazione per il sito (solo archivio)','boolean'), f('video_tipo','Tipo video'), f('video_url','Indirizzo video'),
+    f('video_embed_url','Indirizzo incorporamento video'), f('video_mostra_sul_sito','Indicazione video per il sito (solo archivio)','boolean')],
   asset: [f('titolo','Titolo'), f('descrizione','Descrizione'), f('contenuto_testo','Testo dell’analisi'), f('contenuto_json','Dettagli strutturati','json')],
   analisi: [f('sintesi_breve','Sintesi breve'), f('testo_ricerca','Testo per la ricerca'), f('parole_chiave','Parole chiave','json'),
     f('tag_archivio','Tag archivio','json'), f('analisi_corrente_json','Dettagli strutturati','json')],
@@ -66,6 +66,7 @@ const STATUS: Record<string,string> = { DISPONIBILE:'Disponibile', RISERVATA:'Ri
   <section class="ie-section">
     <h3>{{ tr('Dati importati dal Gestionale') }}</h3>
     <p class="ie-meta">{{ tr('Le modifiche sono salvate solo in questo archivio Desktop.') }}</p>
+    <p class="ie-meta">{{ tr('L’indicazione sul sito è locale e può non essere aggiornata. Modificarla non pubblica né modifica l’opera sul sito.') }}</p>
     <p *ngIf="details.source_status" class="ie-meta">{{ tr('Stato originale nel Gestionale') }}: {{ statusText(details.source_status) }}</p>
     <p *ngIf="error" class="ie-error" role="alert">{{ error }}</p><p *ngIf="notice" class="ie-success" role="status">{{ notice }}</p>
     <details open>
@@ -113,6 +114,7 @@ const STATUS: Record<string,string> = { DISPONIBILE:'Disponibile', RISERVATA:'Ri
         <p class="ie-meta">{{ tr('Le informazioni di provenienza restano associate alla versione originale.') }}</p>
         <ng-container *ngFor="let field of e.fields">
           <label><span>{{ tr(field.label) }}</span>
+            <small *ngIf="field.key === 'pubblica_sul_sito' || field.key === 'video_mostra_sul_sito'" class="ie-meta">{{ tr('L’indicazione sul sito è locale e può non essere aggiornata. Modificarla non pubblica né modifica l’opera sul sito.') }}</small>
             <select *ngIf="field.kind === 'status'" [(ngModel)]="e.values[field.key]">
               <option *ngFor="let s of statuses" [value]="s">{{ statusText(s) }}</option>
             </select>
