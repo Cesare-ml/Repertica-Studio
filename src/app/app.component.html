@@ -156,7 +156,7 @@
             <td>{{ dimensions(a) }}</td>
             <td>{{ priceLabel(a) }}<small class="stacked" *ngIf="priceNote(a)">{{ priceNote(a) }}</small><small class="stacked" *ngIf="hourValueNote(a)">{{ hourValueNote(a) }}</small></td>
             <td><span class="status" [ngClass]="a.status">{{ artworkStatusLabel(a) }}</span></td>
-            <td *ngIf="siteCatalog.ready"><span class="status" [attr.title]="tr('La selezione non conferma la pubblicazione online.')">{{ siteCatalogLabel(a.id) }}</span></td>
+            <td *ngIf="siteCatalog.ready"><span class="status" [attr.title]="siteCatalogHint(a.id)">{{ siteCatalogLabel(a.id) }}</span></td>
             <td><button *ngIf="salesByArtwork[a.id] as sale" type="button" class="link-button"
               (click)="openCollectorFromArtwork(a.id)" [attr.aria-label]="'Apri il collezionista ' + sale.collector_name">{{ sale.collector_name }}</button>
               <span *ngIf="!salesByArtwork[a.id]">—</span></td>

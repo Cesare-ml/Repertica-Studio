@@ -5,6 +5,12 @@
  */
 export type AppLanguage = 'it' | 'en' | 'es' | 'fr' | 'de';
 const EN: Record<string,string> = {
+  "Pubblicata sul sito": "Published on website",
+  "Online, non selezionata": "Online, not selected",
+  "Non pubblicata": "Not published",
+  "Selezionata, non online": "Selected, not online",
+  "Presenza nel catalogo pubblico verificata": "Presence in public catalog verified",
+  "Non conferma che tutti i dati siano aggiornati.": "This does not confirm that all data is up to date.",
   "Sito artista": "Artist website",
   "La selezione non conferma la pubblicazione online.": "Selection does not confirm live publication.",
   "Selezionata per il sito": "Selected for website",
@@ -1422,6 +1428,12 @@ const EN: Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Early twentieth-century floral style: vines, flowers and the artwork under an arch.",
 };
 const ES:Record<string,string> = {
+  "Pubblicata sul sito": "Publicada en el sitio",
+  "Online, non selezionata": "En línea, no seleccionada",
+  "Non pubblicata": "No publicada",
+  "Selezionata, non online": "Seleccionada, no está en línea",
+  "Presenza nel catalogo pubblico verificata": "Presencia en el catálogo público verificada",
+  "Non conferma che tutti i dati siano aggiornati.": "Esto no confirma que todos los datos estén actualizados.",
   "Sito artista": "Sitio del artista",
   "La selezione non conferma la pubblicazione online.": "La selección no confirma la publicación en línea.",
   "Selezionata per il sito": "Seleccionada para el sitio",
@@ -2393,6 +2405,12 @@ const ES:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Estilo floral de principios del siglo XX: tallos, flores y la obra bajo un arco.",
 };
 const FR:Record<string,string> = {
+  "Pubblicata sul sito": "Publiée sur le site",
+  "Online, non selezionata": "En ligne, non sélectionnée",
+  "Non pubblicata": "Non publiée",
+  "Selezionata, non online": "Sélectionnée, hors ligne",
+  "Presenza nel catalogo pubblico verificata": "Présence dans le catalogue public vérifiée",
+  "Non conferma che tutti i dati siano aggiornati.": "Cela ne confirme pas que toutes les données sont à jour.",
   "Sito artista": "Site de l’artiste",
   "La selezione non conferma la pubblicazione online.": "La sélection ne confirme pas la publication en ligne.",
   "Selezionata per il sito": "Sélectionnée pour le site",
@@ -3367,6 +3385,12 @@ const FR:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Style floral du début du XXe siècle : rinceaux, fleurs et œuvre sous une arche.",
 };
 const DE:Record<string,string> = {
+  "Pubblicata sul sito": "Auf Website veröffentlicht",
+  "Online, non selezionata": "Online, nicht ausgewählt",
+  "Non pubblicata": "Nicht veröffentlicht",
+  "Selezionata, non online": "Ausgewählt, nicht online",
+  "Presenza nel catalogo pubblico verificata": "Präsenz im öffentlichen Katalog geprüft",
+  "Non conferma che tutti i dati siano aggiornati.": "Dies bestätigt nicht, dass alle Daten aktuell sind.",
   "Sito artista": "Künstlerwebsite",
   "La selezione non conferma la pubblicazione online.": "Die Auswahl bestätigt keine Online-Veröffentlichung.",
   "Selezionata per il sito": "Für die Website ausgewählt",

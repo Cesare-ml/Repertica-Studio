@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { SiteCatalogView } from '../src/app/site-catalog-view.ts';
+import { SiteCatalogView, livePresence, siteCatalogLabel } from '../src/app/site-catalog-view.ts';
 
 function fixture(request) {
   const context = { signedIn: true, online: true, revision: 1 };
@@ -77,4 +77,24 @@ test('column and row cells are structurally hidden; selection is not live public
   assert.match(html, /<th \*ngIf="siteCatalog.ready"[^>]*>{{ tr\('Sito artista'\)/);
   assert.match(html, /<td \*ngIf="siteCatalog.ready">/);
   assert.match(html, /La selezione non conferma la pubblicazione online/);
+});
+
+test('live presence and selection are independent; only a fresh observed true means published', () => {
+  const now=Date.parse('2026-12-03T12:00:30.000Z');
+  const observed={livePresent:true,liveObservedAt:'2026-12-03T12:00:00.000Z'};
+  const selected={state:'selected',hasMainImage:true,revision:'r'};
+  const unselected={state:'notSelected',revision:'r'};
+  assert.equal(siteCatalogLabel({...selected,...observed},now),'Pubblicata sul sito');
+  assert.equal(siteCatalogLabel({...unselected,...observed},now),'Online, non selezionata');
+  assert.equal(siteCatalogLabel({...selected,...observed,livePresent:false},now),'Selezionata, non online');
+  assert.equal(siteCatalogLabel({...unselected,...observed,livePresent:false},now),'Non pubblicata');
+  assert.equal(siteCatalogLabel(selected,now),'Selezionata per il sito');
+  assert.equal(siteCatalogLabel({state:'unknown'},now),'Stato sito sconosciuto');
+  assert.equal(siteCatalogLabel({...selected,...observed,livePresent:false,hasMainImage:false},now),'Selezionata: foto mancante');
+  assert.equal(siteCatalogLabel({...selected,...observed},now+120_001),'Selezionata per il sito');
+  for(const time of [null,'invalid','2026-12-03T12:01:00Z']) {
+    assert.equal(livePresence({...selected,...observed,liveObservedAt:time},now),null);
+  }
+  assert.equal(livePresence({...selected,...observed,livePresent:null},now),null);
+  assert.equal(livePresence({...selected,...observed,livePresent:false},now),false);
 });

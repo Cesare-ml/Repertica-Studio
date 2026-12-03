@@ -16,7 +16,7 @@ import { MediaEditorComponent } from './media-editor.component';
 import { BrochuresComponent } from './brochures.component';
 import { AuctionsComponent } from './auctions.component';
 import { AuctionOnlineService } from './auction-online.service';
-import { SiteCatalogView, type SiteCatalogSnapshot } from './site-catalog-view';
+import { SiteCatalogView, livePresence, siteCatalogLabel, type SiteCatalogSnapshot } from './site-catalog-view';
 import { BusinessMailComponent } from './business-mail.component';
 import type { WinnerMailDraft } from './auction-winner-mail';
 import { ArtworkViewerComponent } from './artwork-viewer.component';
@@ -191,9 +191,16 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
   }
   siteCatalogLabel(id: string): string {
+    return this.tr(siteCatalogLabel(this.siteCatalog.status(id)));
+  }
+  siteCatalogHint(id: string): string {
     const state = this.siteCatalog.status(id);
-    if (state.state === 'selected') return this.tr(state.hasMainImage ? 'Selezionata per il sito' : 'Selezionata: foto mancante');
-    return this.tr(state.state === 'notSelected' ? 'Non selezionata per il sito' : 'Stato sito sconosciuto');
+    if (state.state !== 'unknown' && livePresence(state) !== null && state.liveObservedAt) {
+      return this.tr('Presenza nel catalogo pubblico verificata') + ': ' +
+        new Date(state.liveObservedAt).toLocaleString(this.language) + '. ' +
+        this.tr('Non conferma che tutti i dati siano aggiornati.');
+    }
+    return this.tr('La selezione non conferma la pubblicazione online.');
   }
   collectors: Collector[] = [];
   sales: Sale[] = [];
