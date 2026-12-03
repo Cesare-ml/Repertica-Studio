@@ -195,6 +195,25 @@ pub(crate) fn sync_translations_from_artwork(conn: &Connection, artwork_id: &str
     Ok(())
 }
 
+/// Subtitle and poetic texts written outside the imported-data editor (AI review), with the same revision history.
+/// Returns false when the artwork has no imported record to keep them in.
+pub(crate) fn patch_opera(conn: &Connection, artwork_id: &str, patch: Map<String, Value>) -> Result<bool, String> {
+    let Some(old) = state(conn, artwork_id)? else { return Ok(false); };
+    let mut data: Value = serde_json::from_str(&old.payload).map_err(|_| "Dati importati non leggibili".to_string())?;
+    let Some(opera) = data.get_mut("opera").and_then(Value::as_object_mut) else { return Ok(false); };
+    let mut changed = false;
+    for (field, value) in patch {
+        if !editable("opera", &field) { return Err(format!("Il campo {field} non è modificabile")); }
+        validate_field(&field, &value)?;
+        if opera.get(&field).unwrap_or(&Value::Null) != &value { opera.insert(field, value); changed = true; }
+    }
+    if !changed { return Ok(true); }
+    let payload = serde_json::to_string(&data).map_err(err)?;
+    record_previous(conn, artwork_id, &old, "opera", None)?;
+    persist(conn, artwork_id, &old, &payload, old.local_status.as_deref(), &old.native_status)?;
+    Ok(true)
+}
+
 fn persist(conn: &Connection, artwork_id: &str, old: &StateRow, payload: &str, local_status: Option<&str>, native_status: &str) -> Result<ImportedDetails, String> {
     if payload.len() > 16 * 1024 * 1024 { return Err("Dati importati troppo grandi".into()); }
     let updated = conn.execute("UPDATE imported_artwork_details SET payload_json=?2,local_status=?3 WHERE artwork_id=?1 AND payload_json=?4 AND local_status IS ?5",

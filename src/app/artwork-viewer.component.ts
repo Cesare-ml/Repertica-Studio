@@ -138,6 +138,7 @@ const CACHE_LIMIT = 6;
             <div class="av-actions">
               <button type="button" class="primary" [disabled]="importedEditing" (click)="edit.emit(a)">{{ tr('Modifica opera') }}</button>
               <button type="button" [disabled]="importedEditing" (click)="gallery.emit(a)">{{ tr('Gestisci le fotografie') }}</button>
+              <button type="button" *ngIf="aiAvailable" [disabled]="importedEditing" (click)="assistant.emit(a)">{{ tr('Assistente IA') }}</button>
             </div>
             <div class="av-hint">{{ tr('← → scorrono le opere, ↑ ↓ le fotografie, Esc chiude.') }}</div>
           </aside>
@@ -153,6 +154,9 @@ export class ArtworkViewerComponent implements OnChanges, OnDestroy {
   @Input() buyers: Record<string, string> = {};
   /** Price of each artwork, already formatted, by artwork id. */
   @Input() prices: Record<string, string> = {};
+  /** True for an account that may use the AI features. */
+  @Input() aiAvailable = false;
+  @Output() assistant = new EventEmitter<Artwork>();
   @Output() closed = new EventEmitter<void>();
   @Output() edit = new EventEmitter<Artwork>();
   @Output() gallery = new EventEmitter<Artwork>();

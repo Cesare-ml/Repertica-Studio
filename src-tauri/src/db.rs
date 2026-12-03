@@ -721,6 +721,7 @@ pub fn open(directory: PathBuf) -> Result<Database, Box<dyn Error>> {
         conn.execute_batch(&script)?;
     }
     crate::labor_time::ensure_columns(&conn)?;
+    crate::ai_studio::ensure_tables(&conn)?;
     // An archive edited with PRAGMA foreign_keys=OFF can contain orphaned sales,
     // collector photographs, or gallery items even after a successful migration.
     // Do not open it as a healthy workspace: normal CRUD operations could then

@@ -146,6 +146,7 @@
               <button class="small action-glyph action-glyph--photo" type="button" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="chooseCoverPhoto(a, $event[0])" [title]="tr('Trascina qui le immagini')" [disabled]="busy" (click)="chooseCoverPhoto(a)">{{ tr('Foto') }}</button>
               <button class="small" type="button" *ngIf="a.status === 'available'" (click)="startAuction(a)">{{ tr('Avvia asta') }}</button>
               <button class="small action-glyph action-glyph--gallery" type="button" (click)="openGallery(a)">{{ tr('Galleria') }}</button>
+              <button class="small" type="button" *ngIf="ai.ready" (click)="openAi(a)" [title]="tr('Assistente IA')">{{ tr('IA') }}</button>
               <button class="small danger-text action-glyph action-glyph--delete" type="button" (click)="deleteArtwork(a)">{{ tr('Elimina') }}</button></td>
           </tr></tbody></table>
         <div class="empty-state" *ngIf="!visibleArtworks.length"><strong>{{ tr('Nessuna opera trovata') }}</strong><p>{{ tr('Modifica i filtri o la ricerca per visualizzare altre opere.') }}</p>
@@ -575,6 +576,11 @@
       </div>
       <div class="settings-tab" *ngIf="settingsTab === 'ai'" role="tabpanel" [attr.aria-labelledby]="'settings-tab-ai'">
         <header class="settings-head"><h3>{{ tr(settingsTabInfo('ai').title) }}</h3><p>{{ tr(settingsTabInfo('ai').description) }}</p></header>
+        <div class="backup-block ai-block">
+          <h3>{{ tr('Analisi, poesie e traduzioni con IA') }}</h3>
+          <p>{{ tr('Funzioni in prova: Repertica le elabora con le API di OpenAI. Si aprono dall’elenco delle opere con il pulsante IA.') }}</p>
+          <rp-ai-costs [language]="language"></rp-ai-costs>
+        </div>
         <div class="backup-block mcp-block">
           <h3>{{ tr('Assistenti IA locali (MCP)') }}</h3>
           <p>{{ tr('Permette a un assistente IA installato sul tuo computer di consultare l’archivio in sola lettura, per esempio per cercare opere o riassumere le vendite. Non può modificare nulla; email, telefoni, indirizzi, note private e fotografie non vengono condivisi.') }}</p>
@@ -640,8 +646,10 @@
   </main>
 </div>
 
-<rp-artwork-viewer *ngIf="viewerIndex !== null" [artworks]="viewerArtworks" [startIndex]="viewerIndex" [language]="language" [buyers]="buyersByArtwork" [prices]="pricesByArtwork"
-  (closed)="viewerIndex = null" (edit)="viewerIndex = null; editArtwork($event)" (gallery)="viewerIndex = null; openGallery($event)"></rp-artwork-viewer>
+<rp-artwork-viewer *ngIf="viewerIndex !== null" [artworks]="viewerArtworks" [startIndex]="viewerIndex" [language]="language" [buyers]="buyersByArtwork" [prices]="pricesByArtwork" [aiAvailable]="ai.ready"
+  (closed)="viewerIndex = null" (edit)="viewerIndex = null; editArtwork($event)" (gallery)="viewerIndex = null; openGallery($event)" (assistant)="viewerIndex = null; openAi($event)"></rp-artwork-viewer>
+
+<rp-ai-assistant *ngIf="aiArtwork" [artwork]="aiArtwork" [language]="language" (closed)="aiArtwork = null" (saved)="aiSaved()"></rp-ai-assistant>
 
 <div class="overlay" *ngIf="artworkDialog" role="dialog" aria-modal="true" aria-labelledby="artwork-title">
   <div class="dialog wide"><div class="dialog-top"><h2 id="artwork-title">{{ artworkDraft.id ? tr('Modifica opera') : tr('Nuova opera') }}</h2><button type="button" class="close" (click)="cancelArtworkDialog()" [attr.aria-label]="tr('Chiudi')">×</button></div>

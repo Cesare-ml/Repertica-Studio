@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 /// On since 27 November 2026: the identity provider (studio.repertica.com, page under /id/) and the Auctions
 /// service (auctions.repertica.com) are deployed.
 pub const ONLINE_ENABLED: bool = true;
-const STUDIO_ORIGIN: &str = "https://studio.repertica.com";
+pub(crate) const STUDIO_ORIGIN: &str = "https://studio.repertica.com";
 const AUCTIONS_ORIGIN: &str = "https://auctions.repertica.com";
 const CLIENT_ID: &str = "repertica-desktop-auctions";
 const CALLBACK_PATH: &str = "/repertica/oauth/callback";
@@ -42,7 +42,7 @@ pub(crate) struct Endpoints {
     pub(crate) auctions: String,
 }
 
-fn loopback_origin(value: &str) -> bool {
+pub(crate) fn loopback_origin(value: &str) -> bool {
     let Some(port) = value.strip_prefix("http://127.0.0.1:") else { return false };
     !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) && !port.starts_with('0')
         && port.parse::<u32>().map(|p| (1024..=65_535).contains(&p)).unwrap_or(false)

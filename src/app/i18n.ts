@@ -5,6 +5,11 @@
  */
 export type AppLanguage = 'it' | 'en' | 'es' | 'fr' | 'de';
 const EN: Record<string,string> = {
+  "Assistente IA": "AI assistant",
+  "IA": "AI",
+  "Analisi, poesie e traduzioni con IA": "Analysis, poems and translations with AI",
+  "Funzioni in prova: Repertica le elabora con le API di OpenAI. Si aprono dall’elenco delle opere con il pulsante IA.": "Features on trial: Repertica runs them with the OpenAI API. Open them from the artwork list with the AI button.",
+  "Analisi e testi scritti con l’IA, e collegamento degli assistenti installati sul computer.": "Analyses and texts written with AI, and the connection of assistants installed on this computer.",
   'Collega questa asta a un’opera': 'Link this auction to an artwork',
   'Scegli la scheda corrispondente nell’archivio. Il collegamento servirà a impedire aste sovrapposte sulla stessa opera.': 'Choose the matching artwork in the archive. This link helps prevent overlapping auctions for the same work.',
   'Controlla attentamente: il collegamento non può essere modificato dopo la conferma.': 'Check carefully: the link cannot be changed after confirmation.',
@@ -1397,6 +1402,11 @@ const EN: Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Early twentieth-century floral style: vines, flowers and the artwork under an arch.",
 };
 const ES:Record<string,string> = {
+  "Assistente IA": "Asistente IA",
+  "IA": "IA",
+  "Analisi, poesie e traduzioni con IA": "Análisis, poemas y traducciones con IA",
+  "Funzioni in prova: Repertica le elabora con le API di OpenAI. Si aprono dall’elenco delle opere con il pulsante IA.": "Funciones en pruebas: Repertica las procesa con la API de OpenAI. Se abren desde la lista de obras con el botón IA.",
+  "Analisi e testi scritti con l’IA, e collegamento degli assistenti installati sul computer.": "Análisis y textos escritos con IA, y conexión de los asistentes instalados en el equipo.",
   'Collega questa asta a un’opera': 'Vincular esta subasta a una obra',
   'Scegli la scheda corrispondente nell’archivio. Il collegamento servirà a impedire aste sovrapposte sulla stessa opera.': 'Elige la obra correspondiente en el archivo. El vínculo ayuda a impedir subastas simultáneas de la misma obra.',
   'Controlla attentamente: il collegamento non può essere modificato dopo la conferma.': 'Comprueba los datos: el vínculo no podrá modificarse tras la confirmación.',
@@ -2343,6 +2353,11 @@ const ES:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Estilo floral de principios del siglo XX: tallos, flores y la obra bajo un arco.",
 };
 const FR:Record<string,string> = {
+  "Assistente IA": "Assistant IA",
+  "IA": "IA",
+  "Analisi, poesie e traduzioni con IA": "Analyses, poèmes et traductions avec l’IA",
+  "Funzioni in prova: Repertica le elabora con le API di OpenAI. Si aprono dall’elenco delle opere con il pulsante IA.": "Fonctions à l’essai : Repertica les traite avec l’API OpenAI. Ouvrez-les depuis la liste des œuvres avec le bouton IA.",
+  "Analisi e testi scritti con l’IA, e collegamento degli assistenti installati sul computer.": "Analyses et textes rédigés avec l’IA, et connexion des assistants installés sur l’ordinateur.",
   'Collega questa asta a un’opera': 'Associer cette enchère à une œuvre',
   'Scegli la scheda corrispondente nell’archivio. Il collegamento servirà a impedire aste sovrapposte sulla stessa opera.': 'Choisissez l’œuvre correspondante dans les archives. Ce lien aide à éviter des enchères simultanées pour la même œuvre.',
   'Controlla attentamente: il collegamento non può essere modificato dopo la conferma.': 'Vérifiez soigneusement : le lien ne pourra plus être modifié après confirmation.',
@@ -3292,6 +3307,11 @@ const FR:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Style floral du début du XXe siècle : rinceaux, fleurs et œuvre sous une arche.",
 };
 const DE:Record<string,string> = {
+  "Assistente IA": "KI-Assistent",
+  "IA": "KI",
+  "Analisi, poesie e traduzioni con IA": "Analysen, Gedichte und Übersetzungen mit KI",
+  "Funzioni in prova: Repertica le elabora con le API di OpenAI. Si aprono dall’elenco delle opere con il pulsante IA.": "Funktionen in Erprobung: Repertica verarbeitet sie mit der OpenAI-API. Öffnen Sie sie in der Werkliste über die Schaltfläche KI.",
+  "Analisi e testi scritti con l’IA, e collegamento degli assistenti installati sul computer.": "Mit KI geschriebene Analysen und Texte sowie die Verbindung lokal installierter Assistenten.",
   'Collega questa asta a un’opera': 'Diese Auktion mit einem Werk verknüpfen',
   'Scegli la scheda corrispondente nell’archivio. Il collegamento servirà a impedire aste sovrapposte sulla stessa opera.': 'Wähle das passende Werk im Archiv. Die Verknüpfung hilft, gleichzeitige Auktionen für dasselbe Werk zu verhindern.',
   'Controlla attentamente: il collegamento non può essere modificato dopo la conferma.': 'Bitte sorgfältig prüfen: Die Verknüpfung kann nach der Bestätigung nicht geändert werden.',

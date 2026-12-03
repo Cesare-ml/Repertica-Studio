@@ -1,3 +1,4 @@
+mod ai_studio;
 mod allocations;
 mod archive_code;
 mod auto_backup;
@@ -210,7 +211,16 @@ pub fn run() {
             auction_online::auction_open_management,
             auction_online::auction_api_request,
             auction_online::auction_upload_artwork_image,
-            auction_online::auction_upload_gallery_image
+            auction_online::auction_upload_gallery_image,
+            ai_studio::ai_status,
+            ai_studio::ai_usage,
+            ai_studio::ai_artwork,
+            ai_studio::ai_start,
+            ai_studio::ai_refresh,
+            ai_studio::ai_apply,
+            ai_studio::ai_discard,
+            ai_studio::ai_save_text,
+            ai_studio::ai_export_analysis
         ])
         .run(tauri::generate_context!())
         .expect("unable to start Repertica Studio");

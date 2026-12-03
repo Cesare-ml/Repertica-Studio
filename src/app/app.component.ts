@@ -19,6 +19,9 @@ import { AuctionOnlineService } from './auction-online.service';
 import { BusinessMailComponent } from './business-mail.component';
 import type { WinnerMailDraft } from './auction-winner-mail';
 import { ArtworkViewerComponent } from './artwork-viewer.component';
+import { AiAssistantComponent } from './ai-assistant.component';
+import { AiCostsComponent } from './ai-costs.component';
+import { AiStudioService } from './ai-studio.service';
 import { ArtworkThumbnailQueue } from './artwork-thumbnail-queue';
 import { splitTranslations, translationRows, validateTranslations } from './artwork-translations';
 import { CertificateSheetComponent } from './certificate-sheet.component';
@@ -60,7 +63,7 @@ export const SETTINGS_TABS: readonly SettingsTabInfo[] = [
   { id: 'archive', label: 'Archivio', title: 'Archivio', description: 'Dove sono i dati, come si numerano le opere e il controllo delle fotografie.' },
   { id: 'backup', label: 'Backup', title: 'Backup e ripristino', description: 'Copie di sicurezza automatiche e manuali, e ripristino di un archivio.' },
   { id: 'export', label: 'Esportazioni', title: 'Esportazioni', description: 'Copie dei registri in formato CSV per Excel o LibreOffice.' },
-  { id: 'ai', label: 'Assistenti IA', title: 'Assistenti IA locali', description: 'Collega un assistente IA installato sul tuo computer in sola lettura.' },
+  { id: 'ai', label: 'Assistenti IA', title: 'Assistenti IA', description: 'Analisi e testi scritti con l’IA, e collegamento degli assistenti installati sul computer.' },
   { id: 'about', label: 'Aggiornamenti', title: 'Aggiornamenti e informazioni', description: 'Versione installata, aggiornamenti automatici e informazioni sul software.' },
 ];
 type Section = 'overview' | 'artworks' | 'media' | 'collectors' | 'sales' | 'certificates' | 'auctions' | 'brochures' | 'mail' | 'finance' | 'settings';
@@ -85,7 +88,7 @@ const sourceStatuses: Record<string, string> = { VENDUTA: 'Venduta', DONATA: 'Do
 @Component({
   selector: 'rp-root',
   standalone: true,
-  imports: [CommonModule, FormsModule, ImageDropDirective, StudioDownloadComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent],
+  imports: [CommonModule, FormsModule, ImageDropDirective, StudioDownloadComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent, AiAssistantComponent, AiCostsComponent],
   templateUrl: './app.component.html',
   styleUrls: ['./app.component.css']
 })
@@ -326,7 +329,9 @@ export class AppComponent implements OnInit {
   certificateLayout: CertificateLayout = DEFAULT_CERTIFICATE_LAYOUT;
   private certificateLayouts = loadLayoutStore();
 
-  constructor(private readonly change: ChangeDetectorRef, readonly auctionOnline: AuctionOnlineService) {}
+  /** Artwork whose AI assistant is open; null when closed. */
+  aiArtwork: Artwork | null = null;
+  constructor(private readonly change: ChangeDetectorRef, readonly auctionOnline: AuctionOnlineService, readonly ai: AiStudioService) {}
   tr(key: string): string { return translate(key, this.language); }
   private applyLanguage(language: AppLanguage): void {
     this.language = language;
@@ -365,6 +370,8 @@ export class AppComponent implements OnInit {
       void api.mailSyncState().then(state => this.onMailStatus({ ...state, fresh: [] })).catch(() => undefined);
       await this.refresh();
       this.auctionOnline.initialize();
+      // The AI buttons appear only for an account the service accepts.
+      void this.ai.refresh().then(() => this.change.detectChanges());
       void this.startUpdates();
     } catch (error) {
       this.errorMessage = this.error(error);
@@ -993,6 +1000,14 @@ export class AppComponent implements OnInit {
   async deleteExpense(e:Expense):Promise<void> {
     if(!(await confirmed(this.tr('Elimina') + ': '+e.description+'?')))return;
     await this.run(()=>api.deleteExpense(e.id),this.tr('Elimina'));
+  }
+  openAi(artwork: Artwork): void { this.aiArtwork = artwork; }
+  /** The assistant saved texts: read the archive again and keep it on the same artwork. */
+  async aiSaved(): Promise<void> {
+    const id = this.aiArtwork?.id;
+    await this.refresh();
+    if (this.aiArtwork && this.aiArtwork.id === id) this.aiArtwork = this.artworks.find(a => a.id === id) ?? this.aiArtwork;
+    this.change.detectChanges();
   }
   openViewer(artwork: Artwork): void {
     // A snapshot: the list getter builds a new array on every change detection.

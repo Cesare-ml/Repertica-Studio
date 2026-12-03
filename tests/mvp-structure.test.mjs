@@ -9,11 +9,18 @@ test('no cloud or Sites dependency in runtime', () => {
   const api = get('src/app/api.ts');
   assert.doesNotMatch(api, /fetch\(|axios|http:\/\/|https:\/\//);
   assert.doesNotMatch(cargo, /sqlx|postgres|aws-sdk/);
-  // The archive is local. These two network actions run only when an artist requests them.
+  // The archive is local. Network actions need the artist's request or, for AI and Auctions, a Repertica sign-in.
   const sources = readdirSync(new URL('../src-tauri/src/', import.meta.url)).filter(file => file.endsWith('.rs'));
-  for (const file of sources.filter(file => !['auction_online.rs', 'studio_download.rs'].includes(file))) {
+  for (const file of sources.filter(file => !['ai_studio.rs', 'auction_online.rs', 'studio_download.rs'].includes(file))) {
     assert.doesNotMatch(get('src-tauri/src/' + file), /reqwest|rustls/, file);
   }
+  // AI: only the /ai path of the Studio origin (loopback in debug builds), never OpenAI and never a key.
+  const ai = get('src-tauri/src/ai_studio.rs');
+  assert.match(ai, /format!\("\{\}\/ai", endpoints\.studio\)/);
+  assert.match(ai, /if !cfg!\(debug_assertions\) \{ return None; \}/);
+  assert.match(ai, /reqwest::redirect::Policy::none\(\)/);
+  assert.match(ai, /\.https_only\(base\.starts_with\("https:\/\/"\)\)/);
+  assert.doesNotMatch(ai, /openai\.com|OPENAI|sk-/);
   const downloader = get('src-tauri/src/studio_download.rs');
   assert.match(downloader, /const STUDIO: &str = "https:\/\/studio\.repertica\.com\/api";/);
   assert.match(downloader, /\.https_only\(true\)/);
