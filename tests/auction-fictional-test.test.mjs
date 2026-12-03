@@ -31,6 +31,7 @@ test('the irreversible declaration and real bid/email warning are translated',()
     'Usa questa scelta solo se la prova non rappresenta alcuna opera reale. Le offerte e le email possono funzionare davvero.',
     'La dichiarazione è definitiva. Se la prova rappresenta un’opera reale, collega invece la relativa scheda.',
     'Confermi che questa prova è interamente fittizia e non rappresenta alcuna opera reale? La dichiarazione è definitiva.',
+    'L’esito non è ancora verificato: usa l’account e il profilo originali per riprovare. Se il permesso per le prove è stato revocato, chiedi al gestore di ripristinarlo. La richiesta rimane conservata.',
     'Prova fittizia dichiarata.'])
     for(const lang of ['en','es','fr','de']) assert.notEqual(translate(key,lang),key,`${lang}: ${key}`);
 });

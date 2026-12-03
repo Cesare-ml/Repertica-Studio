@@ -16,7 +16,7 @@ import { createNativeConnection, parseTestCapability, type ConnectionStatus, typ
 import { MAX_AUCTION_GALLERY, publicationChannel, preparePreview, publicArtworkFrom, type AuctionDestination, type AuctionDraft } from './auction-preview';
 import { dropPublication, loadPublications, newIdempotencyKey, recordPublication, type KeyValueStore,
   type PendingPublication } from './auction-publications';
-import { archiveUncertainAuctionChange, clearAuctionChange, readAuctionChange, saveAuctionChange, type PendingAuctionChange } from './auction-change-journal';
+import { clearAuctionChange, readAuctionChange, saveAuctionChange, type PendingAuctionChange } from './auction-change-journal';
 import type { SiteCertificate } from './models';
 
 const OFFLINE: ConnectionStatus = { available: false, signedIn: false, expiresInSeconds: null, development: false, signingIn: false };
@@ -299,13 +299,6 @@ export class AuctionOnlineService {
   confirmChange(): void {
     const store=this.store; if (!store) throw new Error('storage_unavailable');
     clearAuctionChange(store); this.pendingChange=null;
-  }
-
-  archiveUncertainChange(entry:PendingAuctionChange):void {
-    const store=this.store;
-    if (!store || this.pendingChange!==entry) throw new Error('change_pending');
-    archiveUncertainAuctionChange(store,entry);
-    this.pendingChange=null;
   }
 
   private async send(entry: Omit<PendingPublication, 'operation'> & { operation: PendingPublication['operation'] | null }): Promise<OperationOutcome> {

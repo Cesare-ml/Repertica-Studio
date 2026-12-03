@@ -5,9 +5,7 @@
  */
 export type AppLanguage = 'it' | 'en' | 'es' | 'fr' | 'de';
 const EN: Record<string,string> = {
-  'Rimuovi dalla lista delle richieste': 'Remove from request list',
-  'La richiesta potrebbe essere già stata applicata, anche se non hai ricevuto conferma. Può riguardare un altro profilo. Rimuoverla dalla lista non annulla né ripete l’operazione. Aggiorna i dati dell’asta con il profilo corretto prima di riprovare. Vuoi continuare?': 'The request may already have been applied even though you received no confirmation. It may belong to another profile. Removing it from the list neither cancels nor repeats it. Refresh the auction using the correct profile before trying again. Continue?',
-  'Richiesta rimossa dalla lista; esito non verificato. Aggiorna i dati dell’asta con il profilo corretto.': 'Request removed from the list; outcome not verified. Refresh the auction using the correct profile.',
+  'L’esito non è ancora verificato: usa l’account e il profilo originali per riprovare. Se il permesso per le prove è stato revocato, chiedi al gestore di ripristinarlo. La richiesta rimane conservata.': 'The outcome is not yet verified: retry with the original account and profile. If test permission was revoked, ask the administrator to restore it. The request remains saved.',
   'Questa asta di prova non è disponibile per il tuo account. Aggiorna i dati.': 'This test auction is unavailable to your account. Refresh the data.',
   'Dichiara prova fittizia': 'Declare fictional test',
   'Usa questa scelta solo se la prova non rappresenta alcuna opera reale. Le offerte e le email possono funzionare davvero.': 'Use this only if the test does not represent any real artwork. Bids and emails can still work for real.',
@@ -1409,9 +1407,7 @@ const EN: Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Early twentieth-century floral style: vines, flowers and the artwork under an arch.",
 };
 const ES:Record<string,string> = {
-  'Rimuovi dalla lista delle richieste': 'Quitar de la lista de solicitudes',
-  'La richiesta potrebbe essere già stata applicata, anche se non hai ricevuto conferma. Può riguardare un altro profilo. Rimuoverla dalla lista non annulla né ripete l’operazione. Aggiorna i dati dell’asta con il profilo corretto prima di riprovare. Vuoi continuare?': 'Es posible que la solicitud ya se haya aplicado aunque no hayas recibido confirmación. Puede pertenecer a otro perfil. Quitarla de la lista no cancela ni repite la operación. Actualiza la subasta con el perfil correcto antes de volver a intentarlo. ¿Continuar?',
-  'Richiesta rimossa dalla lista; esito non verificato. Aggiorna i dati dell’asta con il profilo corretto.': 'Solicitud quitada de la lista; resultado sin verificar. Actualiza la subasta con el perfil correcto.',
+  'L’esito non è ancora verificato: usa l’account e il profilo originali per riprovare. Se il permesso per le prove è stato revocato, chiedi al gestore di ripristinarlo. La richiesta rimane conservata.': 'El resultado aún no se ha verificado: vuelve a intentarlo con la cuenta y el perfil originales. Si se revocó el permiso de pruebas, pide al administrador que lo restablezca. La solicitud sigue guardada.',
   'Questa asta di prova non è disponibile per il tuo account. Aggiorna i dati.': 'Esta subasta de prueba no está disponible para tu cuenta. Actualiza los datos.',
   'Dichiara prova fittizia': 'Declarar prueba ficticia',
   'Usa questa scelta solo se la prova non rappresenta alcuna opera reale. Le offerte e le email possono funzionare davvero.': 'Usa esta opción solo si la prueba no representa ninguna obra real. Las pujas y los correos pueden funcionar de verdad.',
@@ -2367,9 +2363,7 @@ const ES:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Estilo floral de principios del siglo XX: tallos, flores y la obra bajo un arco.",
 };
 const FR:Record<string,string> = {
-  'Rimuovi dalla lista delle richieste': 'Retirer de la liste des demandes',
-  'La richiesta potrebbe essere già stata applicata, anche se non hai ricevuto conferma. Può riguardare un altro profilo. Rimuoverla dalla lista non annulla né ripete l’operazione. Aggiorna i dati dell’asta con il profilo corretto prima di riprovare. Vuoi continuare?': 'La demande a peut-être déjà été appliquée sans confirmation reçue. Elle peut concerner un autre profil. La retirer de la liste n’annule ni ne répète l’opération. Actualisez la vente avec le bon profil avant de réessayer. Continuer ?',
-  'Richiesta rimossa dalla lista; esito non verificato. Aggiorna i dati dell’asta con il profilo corretto.': 'Demande retirée de la liste ; résultat non vérifié. Actualisez la vente avec le bon profil.',
+  'L’esito non è ancora verificato: usa l’account e il profilo originali per riprovare. Se il permesso per le prove è stato revocato, chiedi al gestore di ripristinarlo. La richiesta rimane conservata.': 'Le résultat n’est pas encore vérifié : réessayez avec le compte et le profil d’origine. Si l’autorisation de test a été révoquée, demandez à l’administrateur de la rétablir. La demande reste enregistrée.',
   'Questa asta di prova non è disponibile per il tuo account. Aggiorna i dati.': 'Cette vente de test n’est pas disponible pour votre compte. Actualisez les données.',
   'Dichiara prova fittizia': 'Déclarer un test fictif',
   'Usa questa scelta solo se la prova non rappresenta alcuna opera reale. Le offerte e le email possono funzionare davvero.': 'Utilisez ce choix uniquement si le test ne représente aucune œuvre réelle. Les enchères et les e-mails peuvent réellement fonctionner.',
@@ -3328,9 +3322,7 @@ const FR:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Style floral du début du XXe siècle : rinceaux, fleurs et œuvre sous une arche.",
 };
 const DE:Record<string,string> = {
-  'Rimuovi dalla lista delle richieste': 'Aus der Anfragenliste entfernen',
-  'La richiesta potrebbe essere già stata applicata, anche se non hai ricevuto conferma. Può riguardare un altro profilo. Rimuoverla dalla lista non annulla né ripete l’operazione. Aggiorna i dati dell’asta con il profilo corretto prima di riprovare. Vuoi continuare?': 'Die Anfrage wurde möglicherweise bereits ausgeführt, obwohl keine Bestätigung eingegangen ist. Sie kann ein anderes Profil betreffen. Das Entfernen aus der Liste storniert oder wiederholt den Vorgang nicht. Aktualisieren Sie die Auktion mit dem richtigen Profil, bevor Sie es erneut versuchen. Fortfahren?',
-  'Richiesta rimossa dalla lista; esito non verificato. Aggiorna i dati dell’asta con il profilo corretto.': 'Anfrage aus der Liste entfernt; Ergebnis ungeprüft. Aktualisieren Sie die Auktion mit dem richtigen Profil.',
+  'L’esito non è ancora verificato: usa l’account e il profilo originali per riprovare. Se il permesso per le prove è stato revocato, chiedi al gestore di ripristinarlo. La richiesta rimane conservata.': 'Das Ergebnis ist noch nicht geprüft: Versuchen Sie es mit dem ursprünglichen Konto und Profil erneut. Falls die Testberechtigung entzogen wurde, bitten Sie die Verwaltung um Wiederherstellung. Die Anfrage bleibt gespeichert.',
   'Questa asta di prova non è disponibile per il tuo account. Aggiorna i dati.': 'Diese Testauktion ist für Ihr Konto nicht verfügbar. Aktualisieren Sie die Daten.',
   'Dichiara prova fittizia': 'Fiktiven Test erklären',
   'Usa questa scelta solo se la prova non rappresenta alcuna opera reale. Le offerte e le email possono funzionare davvero.': 'Wählen Sie dies nur, wenn der Test kein reales Werk darstellt. Gebote und E-Mails können tatsächlich funktionieren.',

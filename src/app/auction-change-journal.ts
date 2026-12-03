@@ -30,19 +30,3 @@ export function saveAuctionChange(store: Store, change: PendingAuctionChange): v
   if (!readAuctionChange(store)) throw new Error('storage_unavailable');
 }
 export function clearAuctionChange(store: Store): void { store.setItem(STORAGE, ''); }
-
-/** Preserve evidence before clearing an uncertain request; never create or send a replacement. */
-export function archiveUncertainAuctionChange(store:Store, expected:PendingAuctionChange):void {
-  const current=readAuctionChange(store);
-  if (!current || current.kind!=='fictional-test' || current.tenantId!==expected.tenantId
-      || current.auctionId!==expected.auctionId || current.kind!==expected.kind
-      || current.key!==expected.key || current.body!==expected.body) throw new Error('change_pending');
-  const archiveKey=`repertica-auction-change-abandoned-v1-${current.key}`;
-  const existing=store.getItem(archiveKey);
-  const evidence=JSON.stringify(current);
-  if (existing!==null && existing!==evidence) throw new Error('storage_unavailable');
-  store.setItem(archiveKey,evidence);
-  if (store.getItem(archiveKey)!==evidence) throw new Error('storage_unavailable');
-  clearAuctionChange(store);
-  if (readAuctionChange(store)) throw new Error('storage_unavailable');
-}

@@ -182,8 +182,8 @@ interface StudioAuction {
   <ng-container *ngIf="online.status.signedIn">
     <div class="online-note" *ngIf="online.pendingChange">
       <p>{{ tr('Una modifica o chiusura è in attesa di conferma. Riprova: verrà inviata la stessa richiesta.') }}</p>
+      <p *ngIf="online.pendingChange.kind === 'fictional-test'">{{ tr('L’esito non è ancora verificato: usa l’account e il profilo originali per riprovare. Se il permesso per le prove è stato revocato, chiedi al gestore di ripristinarlo. La richiesta rimane conservata.') }}</p>
       <button type="button" (click)="retryPendingChange()" [disabled]="busy || online.pendingChange.tenantId !== online.tenantId">{{ tr('Verifica e riprova') }}</button>
-      <button *ngIf="online.pendingChange.kind === 'fictional-test'" type="button" (click)="archiveUncertainChange()" [disabled]="busy">{{ tr('Rimuovi dalla lista delle richieste') }}</button>
     </div>
     <p class="online-muted" *ngIf="online.tenants.length === 0">{{ tr('Il tuo account non gestisce ancora profili artista abilitati alle aste.') }}</p>
     <details class="od-page" *ngIf="online.tenants.length" (toggle)="onPageToggle($event)">
@@ -777,17 +777,6 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   async retryPendingChange(): Promise<void> {
     const entry=this.online.pendingChange; if (!entry) return;
     await this.run(async () => { const result=await this.online.retryChange(); await this.finishChange(result,entry.auctionId,entry.kind); });
-  }
-
-  async archiveUncertainChange():Promise<void> {
-    const entry=this.online.pendingChange;
-    if (!entry || entry.kind!=='fictional-test' || this.busy) return;
-    const message=this.tr('La richiesta potrebbe essere già stata applicata, anche se non hai ricevuto conferma. Può riguardare un altro profilo. Rimuoverla dalla lista non annulla né ripete l’operazione. Aggiorna i dati dell’asta con il profilo corretto prima di riprovare. Vuoi continuare?');
-    if (!(await confirmed(message))) return;
-    await this.run(async()=>{
-      this.online.archiveUncertainChange(entry);
-      this.notice=this.tr('Richiesta rimossa dalla lista; esito non verificato. Aggiorna i dati dell’asta con il profilo corretto.');
-    });
   }
 
   async referenceArtwork(auction:AuctionSummary):Promise<void> {
