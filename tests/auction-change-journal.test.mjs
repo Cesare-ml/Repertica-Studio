@@ -25,3 +25,13 @@ test('artwork association survives a restart with the identical key and opaque r
   clearAuctionChange(store);
   assert.equal(readAuctionChange(store),null);
 });
+
+test('a fictional-test declaration preserves its confirmation and key after restart', () => {
+  const data=new Map(), store={getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value)};
+  const request={tenantId:'artist-a',auctionId:'test-1',kind:'fictional-test',key:'fictional-key-00001',
+    body:JSON.stringify({expectedVersion:5,confirmedFictional:true})};
+  saveAuctionChange(store,request);
+  assert.deepEqual(readAuctionChange(store),request);
+  clearAuctionChange(store);
+  assert.equal(readAuctionChange(store),null);
+});

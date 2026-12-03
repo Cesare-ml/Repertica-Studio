@@ -55,6 +55,14 @@ test('artwork reference availability is explicit and older servers do not enable
     assert.throws(() => parseAuction(auction({artworkReferenceBound:bad})), /invalid_response/);
 });
 
+test('fictional-test declaration is unknown on older servers and rejects invalid flags', () => {
+  assert.equal(parseAuction(auction()).fictionalTestDeclared,null);
+  assert.equal(parseAuction(auction({fictionalTestDeclared:false})).fictionalTestDeclared,false);
+  assert.equal(parseAuction(auction({fictionalTestDeclared:true})).fictionalTestDeclared,true);
+  for (const bad of [0,'false',{},[]])
+    assert.throws(()=>parseAuction(auction({fictionalTestDeclared:bad})),/invalid_response/);
+});
+
 test('bids: cancelled needs a time, pages dedupe and sort by server time', () => {
   assert.throws(() => parseBid(bid('bid_a', 100, '2027-03-04T11:00:00.000Z', { state: 'cancelled' })), /invalid_response/);
   assert.throws(() => parseBid(bid('bid_a', 100, '2027-03-04T11:00:00.000Z', { bidderEmail: 'not-an-email' })), /invalid_response/);

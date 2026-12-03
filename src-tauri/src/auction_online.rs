@@ -548,6 +548,7 @@ pub(crate) fn allowed_request(method: &str, target: &str) -> bool {
         ("POST", ["auctions", id, "edit"], None) => identifier(id),
         ("POST", ["auctions", id, "gallery"], None) => identifier(id),
         ("POST", ["auctions", id, "artwork-reference"], None) => identifier(id),
+        ("POST", ["auctions", id, "fictional-test"], None) => identifier(id),
         ("POST", ["auctions", id, "close-without-award"], None) => identifier(id),
         ("POST", ["auctions", id, "bids", bid, "cancellation"], None) => identifier(id) && identifier(bid),
         _ => false,
@@ -846,6 +847,7 @@ mod tests {
             ("GET", "/api/artist/profile?tenantId=artist-a"), ("POST", "/api/artist/profile"),
             ("POST", "/api/artist/auctions/lot-1/edit"), ("POST", "/api/artist/auctions/lot-1/close-without-award"),
             ("POST", "/api/artist/auctions/lot-1/artwork-reference"),
+            ("POST", "/api/artist/auctions/lot-1/fictional-test"),
             ("POST", "/api/artist/auctions/lot-1/bids/0a52304b-27e4-4744-9c16-46976bae9284/cancellation")] {
             assert!(allowed_request(ok.0, ok.1), "{ok:?}");
         }
@@ -859,6 +861,8 @@ mod tests {
             ("GET", "/api/artist/auctions/a/edit"), ("POST", "/api/artist/auctions/a/edit?x=1"),
             ("GET", "/api/artist/auctions/a/artwork-reference"), ("POST", "/api/artist/auctions/a/artwork-reference?x=1"),
             ("POST", "/api/artist/auctions/a%2Fb/artwork-reference"),
+            ("GET", "/api/artist/auctions/a/fictional-test"), ("POST", "/api/artist/auctions/a/fictional-test?x=1"),
+            ("POST", "/api/artist/auctions/a%2Fb/fictional-test"),
             ("POST", "/api/artist/auctions/a%2Fb/close-without-award"),
             ("GET", "/api/artist/auctions/a/terms?x=1"), ("GET", "/api/artist/email-policy"),
             ("GET", "/api/artist/email-policy?tenantId=a&x=1"), ("GET", "/api/artist/email-policy?tenantId=a/b"),

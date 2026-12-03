@@ -18,6 +18,7 @@ import { translate } from './i18n';
 import { api } from './api';
 import { auctionGalleryFingerprint, auctionGallerySelection } from './auction-gallery';
 import { artworkReferenceRequest, referenceReviewIsCurrent } from './auction-artwork-reference';
+import { canDeclareFictionalTest, fictionalTestRequest } from './auction-fictional-test';
 import type { Artwork } from './models';
 
 const STATE_LABELS: Record<AuctionState, string> = {
@@ -72,6 +73,8 @@ const ERROR_LABELS: Record<string, string> = {
   artwork_not_found: 'L’opera non è più disponibile nell’archivio collegato.',
   archive_unavailable: 'Impossibile verificare l’opera nell’archivio. Riprova.',
   auction_not_active: 'L’asta non è più attiva: aggiorna i dati.',
+  test_auction_not_authorized: 'Il tuo account non è abilitato alle aste di prova.',
+  test_auction_unavailable: 'Questa asta di prova non è disponibile per il tuo account. Aggiorna i dati.',
   storage_unavailable: 'Impossibile salvare la richiesta per un eventuale tentativo successivo.',
   payment_not_due: 'Il termine di pagamento non è ancora scaduto.',
   payment_already_recorded: 'Il pagamento è già stato registrato.',
@@ -179,6 +182,7 @@ interface StudioAuction {
   <ng-container *ngIf="online.status.signedIn">
     <div class="online-note" *ngIf="online.pendingChange">
       <p>{{ tr('Una modifica o chiusura è in attesa di conferma. Riprova: verrà inviata la stessa richiesta.') }}</p>
+      <p *ngIf="online.pendingChange.kind === 'fictional-test'">{{ tr('L’esito non è ancora verificato: usa l’account e il profilo originali per riprovare. Se il permesso per le prove è stato revocato, chiedi al gestore di ripristinarlo. La richiesta rimane conservata.') }}</p>
       <button type="button" (click)="retryPendingChange()" [disabled]="busy || online.pendingChange.tenantId !== online.tenantId">{{ tr('Verifica e riprova') }}</button>
     </div>
     <p class="online-muted" *ngIf="online.tenants.length === 0">{{ tr('Il tuo account non gestisce ancora profili artista abilitati alle aste.') }}</p>
@@ -232,6 +236,12 @@ interface StudioAuction {
             <option *ngFor="let work of artworks" [value]="work.id">{{ work.code }} · {{ work.title }}</option></select>
         </label>
         <button type="button" (click)="referenceArtwork(a)" [disabled]="busy || !referenceArtworkId || !!online.pendingChange">{{ tr('Collega opera') }}</button>
+      </details>
+      <details class="online-edit" *ngIf="canDeclareFictional(a)">
+        <summary>{{ tr('Dichiara prova fittizia') }}</summary>
+        <p>{{ tr('Usa questa scelta solo se la prova non rappresenta alcuna opera reale. Le offerte e le email possono funzionare davvero.') }}</p>
+        <p class="online-note">{{ tr('La dichiarazione è definitiva. Se la prova rappresenta un’opera reale, collega invece la relativa scheda.') }}</p>
+        <button type="button" (click)="declareFictional(a)" [disabled]="busy || !!online.pendingChange">{{ tr('Dichiara prova fittizia') }}</button>
       </details>
       <details class="online-edit" *ngIf="online.canPublish && a.state !== 'cancelled'">
         <summary>{{ tr('Aggiungi fotografie all’asta') }}</summary>
@@ -702,7 +712,12 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   }
 
   canReferenceArtwork(a:AuctionSummary):boolean {
-    return this.online.canPublish && !a.test && a.artworkReferenceBound === false && (a.state === 'upcoming' || a.state === 'live');
+    return this.online.canPublish && (!a.test || (this.online.testCapability === true && a.fictionalTestDeclared === false))
+      && a.artworkReferenceBound === false && (a.state === 'upcoming' || a.state === 'live');
+  }
+
+  canDeclareFictional(a:AuctionSummary):boolean {
+    return canDeclareFictionalTest(a,this.online.tenantId,this.online.canPublish,this.online.testCapability);
   }
 
   beginEdit(a: AuctionSummary): void {
@@ -714,15 +729,18 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
       isClosed:a.state === 'awarded' || a.state === 'not_awarded' };
   }
 
-  private async finishChange(result: { status:number; error:string|null; version:number|null }, auctionId:string): Promise<void> {
+  private async finishChange(result: { status:number; error:string|null; version:number|null }, auctionId:string, kind?:string): Promise<void> {
     if (result.status !== 200 && result.status !== 201) {
       if (result.status === 401) { await this.online.refreshStatus(); throw new Error('sign_in_required'); }
+      if (result.status === 404 && kind === 'fictional-test') throw new Error('test_auction_unavailable');
       throw new Error(result.error ?? 'service_unavailable');
     }
     await this.loadAuctions();
     const current = this.auctions.find(a => a.auctionId === auctionId);
     if (!current || result.version === null || current.version < result.version) throw new Error('change_unconfirmed');
     if (this.online.pendingChange?.kind === 'artwork-reference' && current.artworkReferenceBound !== true)
+      throw new Error('change_unconfirmed');
+    if (this.online.pendingChange?.kind === 'fictional-test' && current.fictionalTestDeclared !== true)
       throw new Error('change_unconfirmed');
     this.online.confirmChange();
     this.editing = null;
@@ -758,7 +776,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
 
   async retryPendingChange(): Promise<void> {
     const entry=this.online.pendingChange; if (!entry) return;
-    await this.run(async () => { const result=await this.online.retryChange(); await this.finishChange(result,entry.auctionId); });
+    await this.run(async () => { const result=await this.online.retryChange(); await this.finishChange(result,entry.auctionId,entry.kind); });
   }
 
   async referenceArtwork(auction:AuctionSummary):Promise<void> {
@@ -770,8 +788,9 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
       + `\n${auction.title} · ${reviewed.code} · ${reviewed.title}`;
     if (!(await confirmed(question))) return;
     await this.run(async()=>{
+      if (auction.test && !(await this.online.refreshTestCapability())) throw new Error('test_auction_not_authorized');
       const unchanged=()=>referenceReviewIsCurrent(reviewed,{tenantId:this.online.tenantId,
-        selectedArtworkId:this.referenceArtworkId,canPublish:this.online.canPublish,
+        selectedArtworkId:this.referenceArtworkId,canPublish:this.online.canPublish,testCapability:this.online.testCapability,
         artwork:this.artworks.find(work=>work.id===reviewed.artworkId) ?? null,auction:this.selected});
       if (!unchanged()) throw new Error('stale_auction');
       const identity=await this.online.artworkIdentityForReference(reviewed.artworkId,tenant);
@@ -781,6 +800,23 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
       await this.finishChange(result,auction.auctionId);
       this.referenceArtworkId='';
       this.notice=this.tr('Opera collegata all’asta.');
+    });
+  }
+
+  async declareFictional(auction:AuctionSummary):Promise<void> {
+    if (!this.canDeclareFictional(auction) || this.online.pendingChange) return;
+    const tenant=auction.tenantId, id=auction.auctionId, version=auction.version, title=auction.title;
+    const prompt=this.tr('Confermi che questa prova è interamente fittizia e non rappresenta alcuna opera reale? La dichiarazione è definitiva.') + `\n${title}`;
+    if (!(await confirmed(prompt))) return;
+    await this.run(async()=>{
+      if (!(await this.online.refreshTestCapability())) throw new Error('test_auction_not_authorized');
+      await this.loadAuctions();
+      const current=this.selected;
+      if (!current || current.auctionId!==id || current.tenantId!==tenant || current.version!==version
+          || current.title!==title || !this.canDeclareFictional(current)) throw new Error('stale_auction');
+      const result=await this.online.changeAuction(id,'fictional-test',fictionalTestRequest(version));
+      await this.finishChange(result,id,'fictional-test');
+      this.notice=this.tr('Prova fittizia dichiarata.');
     });
   }
 

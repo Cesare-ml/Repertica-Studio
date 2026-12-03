@@ -1,5 +1,15 @@
 # Note di rilascio
 
+## 0.1.17 · 3 dicembre 2026
+
+- Funzioni IA in prova, per gli account abilitati: analisi curatoriale dell’opera, testi poetici e traduzioni, elaborati da Repertica con le API di OpenAI. Ogni risultato va controllato e approvato prima di essere salvato nell’archivio.
+- Scheda dei costi in Impostazioni, con la spesa del mese e il costo di ogni richiesta.
+
+## 0.1.16 · 3 dicembre 2026
+
+- Spiega come risolvere i conflitti e collegare le aste precedenti alle opere, senza mostrare dati di aste private.
+- Per le aste di prova autorizzate, permette di collegare un’opera reale oppure dichiarare esplicitamente che la prova non rappresenta alcuna opera reale.
+
 ## 0.1.15 · 3 dicembre 2026
 
 - Possibilità di collegare un’asta ancora attiva alla scheda dell’opera nell’archivio, quando il server abilita questa funzione.
