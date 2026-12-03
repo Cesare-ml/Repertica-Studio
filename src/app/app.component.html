@@ -1,4 +1,16 @@
-<div class="shell">
+<section class="welcome-screen" *ngIf="welcome" aria-labelledby="welcome-title">
+  <div class="welcome-card">
+    <img src="assets/icons/repertica-mark.svg" width="72" height="72" alt="">
+    <h1 id="welcome-title">{{ tr('Benvenuto in Repertica Studio') }}</h1>
+    <p>{{ tr('Il tuo archivio artistico, anche senza Internet.') }}</p>
+    <button class="primary" type="button" (click)="signInAccount()" [disabled]="accountChecking || accountBusy || !auctionOnline.status.available">{{ tr('Accedi o registrati') }}</button>
+    <p role="status" *ngIf="accountChecking">{{ tr('Verifica della sessione…') }}</p>
+    <p role="status" *ngIf="auctionOnline.status.signingIn">{{ tr('Completa l’accesso nella finestra del browser, poi torna qui.') }}</p>
+    <p role="alert" *ngIf="accountError">{{ accountError }}</p>
+  </div>
+  <button class="secondary welcome-offline" type="button" (click)="useOffline()" [disabled]="accountChecking || accountBusy">{{ tr('Utilizza offline') }}</button>
+</section>
+<div class="shell" *ngIf="!welcome">
   <aside class="sidebar">
     <div class="brand"><img class="brand-mark" src="assets/icons/repertica-mark.svg" width="39" height="39" alt=""><div><strong>Repertica</strong><span>STUDIO</span></div></div>
     <nav [attr.aria-label]="tr('Sezioni principali')">
@@ -13,10 +25,15 @@
   <main class="workspace">
     <header class="topbar">
       <div><h1>{{ currentTitle }}</h1></div>
-      <div class="topbar-right"><span class="version">v{{ appVersion }}</span></div>
+      <div class="topbar-right">
+        <button class="secondary" type="button" *ngIf="!auctionOnline.status.signedIn" (click)="signInAccount()" [disabled]="accountBusy || !auctionOnline.status.available">{{ tr('Accedi o registrati') }}</button>
+        <button class="secondary" type="button" *ngIf="auctionOnline.status.signedIn" (click)="useOffline()" [disabled]="accountBusy">{{ tr('Esci') }}</button>
+        <span class="version">v{{ appVersion }}</span>
+      </div>
     </header>
 
     <div class="alerts" role="status" aria-live="polite">
+      <div class="alert error" *ngIf="accountError">{{ accountError }} <button type="button" (click)="accountError = ''" [attr.aria-label]="tr('Chiudi errore')">×</button></div>
       <div class="alert error" *ngIf="errorMessage">{{ errorMessage }} <button type="button" (click)="errorMessage = ''" [attr.aria-label]="tr('Chiudi errore')">×</button></div>
       <div class="alert success" *ngIf="notice">{{ notice }} <button type="button" (click)="notice = ''" [attr.aria-label]="tr('Chiudi avviso')">×</button></div>
       <div class="alert update" *ngIf="(update?.status === 'incompatible_archive' || update?.status === 'unverified_archive' || update?.status === 'not_configured') && !updateBannerHidden">{{ updateText() }} <button type="button" (click)="updateBannerHidden = true" [attr.aria-label]="tr('Chiudi avviso')">×</button></div>
@@ -243,8 +260,8 @@
             <button *ngIf="!c.imported_source_id" class="small" type="button" (click)="previewCertificate(c)">{{ tr('Anteprima') }}</button>
             <button *ngIf="!c.imported_source_id" class="small action-glyph action-glyph--print" type="button" (click)="printCertificate(c)">{{ tr('Stampa / PDF') }}</button>
             <button class="small" type="button" *ngIf="!c.imported_source_id && auctionOnline.canPublishSiteCertificates && !auctionOnline.siteCertificate(c.id)" (click)="publishExistingCertificate(c)">{{ tr('Collega al sito') }}</button>
-            <button class="small" type="button" *ngIf="auctionOnline.siteCertificate(c.id)?.state === 'published'" (click)="openSiteCertificate(c)">{{ tr('Verifica sul sito artista') }}</button>
-            <span *ngIf="auctionOnline.siteCertificate(c.id)?.state === 'pending'">{{ tr('Pubblicazione in attesa') }}</span>
+            <button class="small" type="button" *ngIf="auctionOnline.canPublishSiteCertificates && auctionOnline.siteCertificate(c.id)?.state === 'published'" (click)="openSiteCertificate(c)">{{ tr('Verifica sul sito artista') }}</button>
+            <span *ngIf="auctionOnline.canPublishSiteCertificates && auctionOnline.siteCertificate(c.id)?.state === 'pending'">{{ tr('Pubblicazione in attesa') }}</span>
             <button class="small" type="button" *ngIf="auctionOnline.siteCertificate(c.id)?.state === 'pending' && auctionOnline.canPublishSiteCertificates" (click)="retrySiteCertificates()">{{ tr('Riprova pubblicazione') }}</button>
             <button *ngIf="!c.imported_source_id" class="small danger-text action-glyph action-glyph--delete" type="button" (click)="deleteCertificate(c)" [disabled]="busy">{{ tr('Elimina') }}</button></td></tr></tbody></table>
         <div class="empty-state" *ngIf="!certificates.length"><strong>{{ tr('Non hai ancora emesso certificati.') }}</strong><p>{{ tr('Il certificato congela i dati dell’opera al momento dell’emissione e poi non si può più modificare: controlla la scheda prima di emetterlo.') }}</p></div></div>
@@ -343,7 +360,7 @@
       <div class="settings-layout">
         <nav class="settings-nav" role="tablist" [attr.aria-label]="tr('Categorie delle impostazioni')">
           <button type="button" role="tab" *ngFor="let item of settingsTabs" [id]="'settings-tab-' + item.id" [class.active]="settingsTab === item.id"
-            [attr.aria-selected]="settingsTab === item.id" (click)="settingsTab = item.id">
+            [attr.aria-selected]="settingsTab === item.id" (click)="goToSettings(item.id)">
             <span>{{ tr(item.label) }}</span>
             <span class="settings-dot" *ngIf="item.id === 'about' && update?.status === 'available'" [attr.aria-label]="tr('Aggiornamento disponibile')"></span>
           </button>
@@ -574,7 +591,7 @@
           </div>
         </div>
       </div>
-      <div class="settings-tab" *ngIf="settingsTab === 'ai'" role="tabpanel" [attr.aria-labelledby]="'settings-tab-ai'">
+      <div class="settings-tab" *ngIf="settingsTab === 'ai' && ai.ready" role="tabpanel" [attr.aria-labelledby]="'settings-tab-ai'">
         <header class="settings-head"><h3>{{ tr(settingsTabInfo('ai').title) }}</h3><p>{{ tr(settingsTabInfo('ai').description) }}</p></header>
         <div class="backup-block ai-block">
           <h3>{{ tr('Analisi, poesie e traduzioni con IA') }}</h3>
@@ -649,7 +666,7 @@
 <rp-artwork-viewer *ngIf="viewerIndex !== null" [artworks]="viewerArtworks" [startIndex]="viewerIndex" [language]="language" [buyers]="buyersByArtwork" [prices]="pricesByArtwork" [aiAvailable]="ai.ready"
   (closed)="viewerIndex = null" (edit)="viewerIndex = null; editArtwork($event)" (gallery)="viewerIndex = null; openGallery($event)" (assistant)="viewerIndex = null; openAi($event)"></rp-artwork-viewer>
 
-<rp-ai-assistant *ngIf="aiArtwork" [artwork]="aiArtwork" [language]="language" (closed)="aiArtwork = null" (saved)="aiSaved()"></rp-ai-assistant>
+<rp-ai-assistant *ngIf="ai.ready && aiArtwork as permittedArtwork" [artwork]="permittedArtwork" [language]="language" (closed)="aiArtwork = null" (saved)="aiSaved()"></rp-ai-assistant>
 
 <div class="overlay" *ngIf="artworkDialog" role="dialog" aria-modal="true" aria-labelledby="artwork-title">
   <div class="dialog wide"><div class="dialog-top"><h2 id="artwork-title">{{ artworkDraft.id ? tr('Modifica opera') : tr('Nuova opera') }}</h2><button type="button" class="close" (click)="cancelArtworkDialog()" [attr.aria-label]="tr('Chiudi')">×</button></div>
@@ -1218,7 +1235,7 @@
     <div class="dialog-top"><h2 id="certificate-preview-title">{{ tr('Certificato') }} {{ selectedCertificate.serial }}</h2>
       <button type="button" class="close" (click)="closeCertificatePreview()" [attr.aria-label]="tr('Chiudi')">×</button></div>
     <rp-certificate-designer [certificate]="selectedCertificate" [snapshot]="selectedSnapshot" [image]="certificateImage" [layout]="certificateLayout" [verification]="auctionOnline.siteCertificate(selectedCertificate.id)" [language]="language" (layoutChange)="setCertificateLayout($event)"></rp-certificate-designer>
-    <p class="hint" *ngIf="auctionOnline.siteCertificate(selectedCertificate.id)?.state === 'pending'">{{ tr('La verifica online è in attesa: il QR funzionerà dopo la conferma della pubblicazione.') }}</p>
+    <p class="hint" *ngIf="auctionOnline.canPublishSiteCertificates && auctionOnline.siteCertificate(selectedCertificate.id)?.state === 'pending'">{{ tr('La verifica online è in attesa: il QR funzionerà dopo la conferma della pubblicazione.') }}</p>
     <div class="dialog-bottom"><button class="secondary" type="button" (click)="closeCertificatePreview()">{{ tr('Chiudi') }}</button>
       <button class="primary action-glyph action-glyph--print" type="button" (click)="printCertificate(selectedCertificate)">{{ tr('Stampa / PDF') }}</button></div>
   </div>
