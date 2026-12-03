@@ -1,7 +1,9 @@
 //! Reconciliation of historical archive identifiers with an authenticated
-//! personal-site catalog. No network, no IPC, no mutations or publication.
+//! personal-site catalog. Read-only transport; no publication or local mutations.
 use rusqlite::{params, Connection};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use crate::{auction_online::{self, AuctionSession}, db::Database};
+use tauri::State;
 use std::collections::{BTreeMap, BTreeSet};
 
 const SOURCE: &str = "gestionale-opere";
@@ -68,7 +70,8 @@ struct RemoteArtwork {
 
 /// Catalog intent is not proof of a live deployment. Missing records are
 /// unknown rather than unpublished; no historical import flag is trusted.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub(crate) enum CatalogState {
     Unknown,
     NotSelected { revision: Option<String> },
@@ -114,10 +117,114 @@ pub(crate) fn reconcile_batch(
     Ok(states)
 }
 
+// Same-origin routes reserved for the owner-only pilot. The server must
+// explicitly route them to the historical archive; no fallback or token forwarding.
+const CAPABILITY_PATH: &str = "/api/artist-site/desktop/repertica-capability";
+const STATES_PATH: &str = "/api/artist-site/desktop/repertica-artwork-states";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Capability {
+    enabled: bool,
+    source: String,
+    source_owner: String,
+}
+
+fn verified_owner(body: &[u8]) -> Result<String, String> {
+    let grant: Capability = serde_json::from_slice(body).map_err(|_| "invalid_catalog_response")?;
+    if !grant.enabled || grant.source != SOURCE || !source_id(&grant.source_owner) {
+        return Err("catalog_not_authorized".into());
+    }
+    Ok(grant.source_owner)
+}
+
+fn check_batch_owner(body: &[u8], owner: &str) -> Result<(), String> {
+    let parsed: serde_json::Value = serde_json::from_slice(body).map_err(|_| "invalid_catalog_response")?;
+    if parsed.get("sourceOwner").and_then(serde_json::Value::as_str) != Some(owner) {
+        return Err("catalog_not_authorized".into());
+    }
+    Ok(())
+}
+
+async fn get_catalog(client: &reqwest::Client, session: &AuctionSession, revision: u64,
+    bearer: &str, path: &str, ids: Option<&str>) -> Result<Vec<u8>, String> {
+    if !session.is_current(revision) { return Err("sign_in_required".into()); }
+    let mut request = client.get(format!("{}{path}", auction_online::STUDIO_ORIGIN))
+        .bearer_auth(bearer).header("Accept", "application/json");
+    if let Some(ids) = ids { request = request.query(&[("ids", ids)]); }
+    let mut reply = request.send().await.map_err(|_| "network_unavailable")?;
+    if reply.status() != reqwest::StatusCode::OK
+        || !reply.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.split(';').next().is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))) {
+        return Err("catalog_not_authorized".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = reply.chunk().await.map_err(|_| "network_unavailable")? {
+        if chunk.len() > 262_144 - bytes.len() { return Err("invalid_catalog_response".into()); }
+        bytes.extend_from_slice(&chunk);
+    }
+    if !session.is_current(revision) { return Err("sign_in_required".into()); }
+    Ok(bytes)
+}
+
+#[derive(Serialize)]
+pub struct SiteCatalogSnapshot {
+    states: BTreeMap<String, CatalogState>,
+}
+
+/// No user ID, destination, credentials, or payload supplied by the webview.
+/// No cached grant: every snapshot starts with a server capability check.
+#[tauri::command]
+pub async fn site_catalog_snapshot(session: State<'_, AuctionSession>, db: State<'_, Database>)
+    -> Result<SiteCatalogSnapshot, String> {
+    let endpoints = auction_online::Endpoints::current().ok_or("service_unavailable")?;
+    // Debug tokens for loopback providers must never be sent to production.
+    if endpoints.studio != auction_online::STUDIO_ORIGIN { return Err("service_unavailable".into()); }
+    let revision = session.revision();
+    let bearer = auction_online::refresh_if_needed(&session, &endpoints).await.ok_or("sign_in_required")?;
+    let client = auction_online::http_client(&endpoints)?;
+    let owner = verified_owner(&get_catalog(&client, &session, revision, &bearer, CAPABILITY_PATH, None).await?)?;
+    let links = {
+        let conn = db.conn.lock().map_err(|_| "archive_unavailable")?;
+        links_for_owner(&conn, &owner)?
+    };
+    if links.len() > 10_000 { return Err("catalog_too_large".into()); }
+    let mut states = BTreeMap::new();
+    for batch in batches(&links) {
+        let ids = batch.iter().map(|link| link.source_id.as_str()).collect::<Vec<_>>().join(",");
+        let body = get_catalog(&client, &session, revision, &bearer, STATES_PATH, Some(&ids)).await?;
+        check_batch_owner(&body, &owner)?;
+        states.extend(reconcile_batch(batch, &body)?);
+    }
+    let fresh = verified_owner(&get_catalog(&client, &session, revision, &bearer, CAPABILITY_PATH, None).await?)?;
+    if fresh != owner || !session.is_current(revision) { return Err("catalog_not_authorized".into()); }
+    // A restore or concurrent import must not reuse states for a changed mapping.
+    {
+        let conn = db.conn.lock().map_err(|_| "archive_unavailable")?;
+        if links_for_owner(&conn, &owner)? != links { return Err("archive_changed".into()); }
+    }
+    if !session.is_current(revision) { return Err("sign_in_required".into()); }
+    Ok(SiteCatalogSnapshot { states })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn grant_and_batch_must_identify_the_same_historical_owner() {
+        let grant = br#"{"enabled":true,"source":"gestionale-opere","sourceOwner":"42"}"#;
+        assert_eq!(verified_owner(grant).unwrap(), "42");
+        for bad in [br#"{"enabled":false,"source":"gestionale-opere","sourceOwner":"42"}"#.as_slice(),
+            br#"{"enabled":true,"source":"studio-online","sourceOwner":"42"}"#.as_slice(),
+            br#"{"enabled":true,"source":"gestionale-opere","sourceOwner":"042"}"#.as_slice()] {
+            assert!(verified_owner(bad).is_err());
+        }
+        assert!(check_batch_owner(br#"{"sourceOwner":"42"}"#,"42").is_ok());
+        assert!(check_batch_owner(br#"{"sourceOwner":"43"}"#,"42").is_err());
+        assert!(check_batch_owner(br#"{}"#,"42").is_err());
+    }
 
     fn archive() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
