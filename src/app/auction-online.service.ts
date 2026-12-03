@@ -218,7 +218,8 @@ export class AuctionOnlineService {
    * until the server list shows the auction, so a later retry (even after a restart) reuses key and body.
    */
   async publish(draft: AuctionDraft, title: string, artwork: Parameters<typeof publicArtworkFrom>[0],
-    target: { destination: AuctionDestination; siteSlug: string | null }, galleryIds: readonly GalleryChoice[] = []): Promise<OperationOutcome> {
+    target: { destination: AuctionDestination; siteSlug: string | null }, galleryIds: readonly GalleryChoice[] = [],
+    titleEn: string | null = null): Promise<OperationOutcome> {
     const tenantId = this.tenantId;
     if (!this.canPublish || !tenantId) throw new Error('tenant_not_selected');
     if (draft.test === true && !(await this.refreshTestCapability())) throw new Error('test_auction_not_authorized');
@@ -230,16 +231,23 @@ export class AuctionOnlineService {
     if (!this.canPublish || this.tenantId !== tenantId) throw new Error('tenant_changed');
     // Gestionale Opere: a main image is required. It is uploaded first (re-encoded natively, staged 24 hours);
     // the publication then names it, and a retry of the same publication reuses the same request.
-    const upload = await this.native.uploadArtworkImage(draft.artworkId);
-    if (upload.status === 401) { await this.refreshStatus(); throw new Error('sign_in_required'); }
-    if (!upload.imageId) throw new Error(upload.error ?? 'image_upload_failed');
-    const gallery = await this.uploadGallery(draft.artworkId, galleryIds, tenantId, upload.imageId);
+    const main = await this.uploadCover(draft.artworkId, tenantId);
+    const gallery = await this.uploadGallery(draft.artworkId, galleryIds, tenantId, main);
     // Do not publish under a different profile or capability if it changed while the image was uploaded.
     if (!this.canPublish || this.tenantId !== tenantId || (this.selectedTenant?.personalSite?.slug ?? null) !== grantedSite)
       throw new Error('tenant_changed');
     const prepared = preparePreview(draft, tenantId, newIdempotencyKey(), Date.now(),
-      { mainImageId: upload.imageId, galleryImageIds: gallery, artwork: publicArtworkFrom(artwork) }, personalSite, identity);
+      { mainImageId: main, galleryImageIds: gallery, artwork: publicArtworkFrom(artwork), titleEn }, personalSite, identity);
     return this.send({ artworkId: draft.artworkId, tenantId, title, prepared, operation: null });
+  }
+
+  async uploadCover(artworkId: string, tenantId: string, expectedDigest?: string): Promise<string> {
+    if (!this.canPublish || this.tenantId !== tenantId) throw new Error('tenant_changed');
+    const upload = await this.native.uploadArtworkImage(artworkId, expectedDigest);
+    if (upload.status === 401) { await this.refreshStatus(); throw new Error('sign_in_required'); }
+    if (!upload.imageId) throw new Error(upload.error ?? 'image_upload_failed');
+    if (!this.canPublish || this.tenantId !== tenantId) throw new Error('tenant_changed');
+    return upload.imageId;
   }
 
   /** Stage exactly the local gallery chosen for review, excluding duplicate image bytes. */

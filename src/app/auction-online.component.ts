@@ -1,7 +1,8 @@
 import { AuctionGallerySelectorComponent, type GalleryChoice } from './auction-gallery-selector.component';
-import { galleryEditBody, type PublishedGallery } from './auction-published-gallery';
+import { archiveGalleryEditBody, galleryEditBody, type PublishedGallery } from './auction-published-gallery';
+import { publicAuctionTitleEn } from './auction-preview';
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, Input, OnDestroy, OnInit, Output } from '@angular/core';
+import { Component, ElementRef, EventEmitter, Input, OnDestroy, OnInit, Output, ViewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { invoke } from '@tauri-apps/api/core';
 import { AuctionHistoryComponent, type HistoricAuction } from './auction-history.component';
@@ -17,7 +18,7 @@ import { centsToEuro, euroToCents, localInputToUtc, utcToLocalInput } from './au
 import type { AppLanguage } from './i18n';
 import { translate } from './i18n';
 import { api } from './api';
-import { auctionGalleryFingerprint, auctionGallerySelection } from './auction-gallery';
+import { auctionGalleryFingerprint, auctionGallerySelection, auctionImageDigest } from './auction-gallery';
 import { artworkReferenceRequest, referenceReviewIsCurrent } from './auction-artwork-reference';
 import { canDeclareFictionalTest, fictionalTestRequest } from './auction-fictional-test';
 import type { Artwork } from './models';
@@ -58,6 +59,8 @@ const ERROR_LABELS: Record<string, string> = {
   invalid_schedule: 'Controlla apertura e chiusura: la chiusura deve essere futura e la durata non superiore a 7 giorni.',
   invalid_auction: 'Controlla gli importi indicati.',
   invalid_public_details: 'Controlla titolo e descrizione.',
+  invalid_english_title: 'Il titolo inglese dell’opera deve contenere al massimo 160 caratteri di testo.',
+  english_title_unavailable: 'Il server delle aste non supporta ancora il titolo in inglese.',
   beta_capacity_reached: 'Il nuovo intervallo supera la capacità disponibile del servizio.',
   change_pending: 'Prima verifica la richiesta precedente in sospeso.',
   change_unconfirmed: 'Il server non ha ancora confermato lo stato aggiornato: riprova la richiesta in sospeso.',
@@ -108,27 +111,40 @@ interface StudioAuction {
   standalone: true,
   imports: [CommonModule, FormsModule, AuctionHistoryComponent, AuctionGallerySelectorComponent],
   template: `
-<section class="online" aria-labelledby="online-title">
-  <div class="online-row">
-    <h3 id="online-title">{{ tr('Registro aste') }}
-      <span class="online-badge" *ngIf="online.status.development">{{ tr('Servizi locali di prova') }}</span></h3>
+<section class="online" [attr.aria-labelledby]="selected ? 'auction-detail-title' : 'online-title'" [attr.aria-busy]="busy">
+  <div class="online-row online-header" [hidden]="!!selected">
+    <div>
+      <h3 id="online-title" #registerHeading tabindex="-1">{{ tr('Registro aste') }}</h3>
+      <span class="online-badge" *ngIf="online.status.development">{{ tr('Servizi locali di prova') }}</span>
+    </div>
     <div class="online-actions" *ngIf="online.status.signedIn">
-      <label *ngIf="online.tenants.length > 1">{{ tr('Profilo artista') }}
+      <label *ngIf="online.tenants.length > 1" class="online-profile">{{ tr('Profilo artista') }}
         <select [ngModel]="online.tenantId" (ngModelChange)="pickTenant($event)">
           <option *ngFor="let t of online.tenants" [value]="t.id">{{ t.name }}</option>
         </select></label>
-      <span *ngIf="online.tenants.length === 1" class="online-muted">{{ online.tenants[0].name }}</span>
+      <span *ngIf="online.tenants.length === 1" class="online-profile">{{ online.tenants[0].name }}</span>
       <button type="button" (click)="reload()" [disabled]="busy">{{ tr('Aggiorna dal server') }}</button>
       <button type="button" class="link" (click)="signOut()">{{ tr('Esci') }}</button>
     </div>
   </div>
 
   <div class="online-alert" role="alert" *ngIf="error">{{ error }}</div>
-  <p class="online-status" role="status" aria-live="polite">{{ notice }}</p>
+  <p class="online-status" [class.has-notice]="notice" role="status" aria-live="polite">{{ notice }}</p>
+  <div class="online-note" *ngIf="online.status.signedIn && online.pendingChange">
+    <p>{{ tr('Una modifica o chiusura è in attesa di conferma. Riprova: verrà inviata la stessa richiesta.') }}</p>
+    <p *ngIf="online.pendingChange.kind === 'fictional-test'">{{ tr('L’esito non è ancora verificato: usa l’account e il profilo originali per riprovare. Se il permesso per le prove è stato revocato, chiedi al gestore di ripristinarlo. La richiesta rimane conservata.') }}</p>
+    <button type="button" (click)="retryPendingChange()" [disabled]="busy || online.pendingChange.tenantId !== online.tenantId">{{ tr('Verifica e riprova') }}</button>
+  </div>
 
+  <div class="online-register" [hidden]="!!selected">
   <div *ngIf="!online.status.signedIn" class="online-signin">
-    <p>{{ tr('Per gestire le aste online accedi con il tuo account Repertica nel browser di sistema. L’archivio resta sul computer: viene inviato solo ciò che confermi.') }}</p>
-    <button type="button" class="primary" (click)="signIn()" [disabled]="!online.status.available || online.status.signingIn">{{ tr('Accedi con Repertica') }}</button>
+    <span class="online-signin-icon" aria-hidden="true"></span>
+    <div class="online-signin-copy">
+      <h4>{{ tr(online.status.available ? 'Aste pubblicate' : 'Non collegato ad Auctions') }}</h4>
+      <p *ngIf="online.status.available">{{ tr('Accedi per gestire le pubblicazioni e consultare le offerte.') }}</p>
+      <p *ngIf="!online.status.available">{{ tr('Puoi continuare a lavorare sulle bozze locali.') }}</p>
+    </div>
+    <button type="button" class="primary" *ngIf="online.status.available" (click)="signIn()" [disabled]="online.status.signingIn">{{ tr('Accedi con Repertica') }}</button>
     <ng-container *ngIf="online.status.signingIn">
       <p class="online-muted">{{ tr('Completa l’accesso nella finestra del browser, poi torna qui.') }}</p>
       <button type="button" class="link" (click)="signOut()">{{ tr('Annulla l’accesso') }}</button>
@@ -140,29 +156,48 @@ interface StudioAuction {
     <p>{{ tr('Dati non aggiornati: accedi per verificare lo stato attuale.') }} {{ tr('Ultimo aggiornamento') }}: {{ when(cached.checkedAt, 'short') }}</p>
     <div *ngIf="savedBids as saved"><p>{{ tr('Ultima verifica delle offerte') }}: {{ when(saved.checkedAt,'short') }}</p>
       <p *ngIf="!saved.bids.length">{{ tr('Nessuna offerta salvata per questa asta.') }}</p>
-      <table class="online-table" *ngIf="saved.bids.length"><thead><tr><th>{{ tr('Partecipante') }}</th><th>{{ tr('Importo') }}</th><th>{{ tr('Data') }}</th><th>{{ tr('Stato') }}</th></tr></thead>
+      <div class="table-scroll" *ngIf="saved.bids.length"><table class="online-table"><thead><tr><th>{{ tr('Partecipante') }}</th><th>{{ tr('Importo') }}</th><th>{{ tr('Data') }}</th><th>{{ tr('Stato') }}</th></tr></thead>
         <tbody><tr *ngFor="let bid of saved.bids"><td>{{ bid.bidderLabel }}<span *ngIf="bid.bidderName"> · {{ bid.bidderName }}</span><span *ngIf="bid.bidderEmail"> · {{ bid.bidderEmail }}</span></td>
           <td>{{ euro(bid.amount) }}</td><td>{{ when(bid.placedAt,'short') }}</td><td>{{ tr(bid.state === 'cancelled' ? 'Annullata' : (bid.isLeading ? 'Guida' : 'Valida')) }}
-            <small *ngIf="bid.state === 'cancelled'">{{ when(bid.cancelledAt,'short') }} · {{ tr(reasonLabel(bid.cancelReason)) }}<span *ngIf="bid.cancelNote"> · {{ bid.cancelNote }}</span></small></td></tr></tbody></table>
+            <small *ngIf="bid.state === 'cancelled'">{{ when(bid.cancelledAt,'short') }} · {{ tr(reasonLabel(bid.cancelReason)) }}<span *ngIf="bid.cancelNote"> · {{ bid.cancelNote }}</span></small></td></tr></tbody></table></div>
     </div><p *ngIf="savedBidsError">{{ savedBidsError }}</p>
   </div>
 
-  <table class="online-table" *ngIf="displayedAuctions.length || localAuctions.length">
+  <div class="registry-tools" *ngIf="displayedAuctions.length || localAuctions.length">
+    <label class="registry-search">{{ tr('Cerca per titolo') }}
+      <input type="search" [(ngModel)]="registryQuery" [placeholder]="tr('Titolo dell’opera')">
+    </label>
+    <label class="registry-filter" *ngIf="displayedAuctions.length">{{ tr('Stato') }}
+      <select [(ngModel)]="registryState">
+        <option value="">{{ tr('Tutti gli stati') }}</option>
+        <option *ngFor="let state of registryStates" [value]="state">{{ tr(stateLabel(state)) }}</option>
+      </select>
+    </label>
+  </div>
+  <p class="online-empty" *ngIf="(displayedAuctions.length || localAuctions.length) && !matchingAuctions.length && !matchingLocalAuctions.length">{{ tr('Nessuna asta corrisponde alla ricerca.') }}</p>
+  <div class="table-scroll registry-table" *ngIf="matchingAuctions.length || matchingLocalAuctions.length">
+  <table class="online-table">
     <caption class="sr-only">{{ tr('Aste del profilo selezionato') }}</caption>
     <thead><tr><th>{{ tr('Opera') }}</th><th>{{ tr('Stato') }}</th><th>{{ tr('Offerta guida') }}</th><th>{{ tr('Offerte') }}</th><th>{{ tr('Chiusura') }}</th><th><span class="sr-only">{{ tr('Azione') }}</span></th></tr></thead>
     <tbody>
-      <tr *ngFor="let a of displayedAuctions" [class.selected]="a.auctionId === selected?.auctionId">
-        <td><strong>{{ a.title }}</strong></td><td>{{ tr(stateLabel(a.state)) }}</td>
-        <td>{{ a.currentAmount === null ? tr('Nessuna offerta') : euro(a.currentAmount) }}</td><td>{{ a.bidCount }}</td><td>{{ when(a.endsAt,'short') }}</td>
-        <td><button *ngIf="online.status.signedIn" type="button" (click)="open(a)" [attr.aria-label]="tr('Gestisci') + ': ' + a.title">{{ tr('Gestisci') }}</button>
+      <tr *ngFor="let a of matchingAuctions">
+        <th scope="row"><strong>{{ a.title }}</strong> <span class="od-test" *ngIf="a.test">{{ tr('Asta di prova') }}</span></th>
+        <td><span class="od-status" [attr.data-state]="a.state">{{ tr(stateLabel(a.state)) }}</span></td>
+        <td [class.amount]="a.currentAmount !== null">{{ a.currentAmount === null ? '—' : euro(a.currentAmount) }}</td><td>{{ a.bidCount }}</td><td>{{ when(a.endsAt,'short') }}</td>
+        <td><div class="online-actions table-actions">
+          <button *ngIf="online.status.signedIn" type="button" class="manage" (click)="open(a)" [attr.aria-label]="tr('Gestisci') + ': ' + a.title">{{ tr('Gestisci') }} <span aria-hidden="true">→</span></button>
           <button *ngIf="!online.status.signedIn" type="button" (click)="openSavedBids(a)">{{ tr('Offerte salvate') }}</button>
-          <ng-container *ngIf="historicFor(a.auctionId) as h"><button type="button" (click)="openHistoric(h)">{{ tr('Dettagli asta') }}</button> <button type="button" (click)="editHistoric(h)">{{ tr('Modifica dati locali') }}</button></ng-container></td>
+          <ng-container *ngIf="historicFor(a.auctionId) as h"><button type="button" class="link" (click)="openHistoric(h)">{{ tr('Dettagli asta') }}</button> <button type="button" class="link" (click)="editHistoric(h)">{{ tr('Modifica dati locali') }}</button></ng-container>
+        </div></td>
       </tr>
-      <tr *ngFor="let h of localAuctions"><td><strong>{{ h.title }}</strong></td>
-        <td>{{ historicStatus(h) }}</td><td>{{ h.observed_current_cents === null ? '—' : euro(h.observed_current_cents) }}</td><td>{{ h.bid_count }}</td><td>{{ h.ends_at ? when(h.ends_at,'short') : '—' }}</td>
-        <td><button type="button" (click)="openHistoric(h)">{{ tr('Dettagli asta') }}</button> <button type="button" (click)="editHistoric(h)">{{ tr('Modifica') }}</button></td></tr>
+      <tr *ngFor="let h of matchingLocalAuctions">
+        <th scope="row"><strong>{{ h.title }}</strong><small>{{ tr('Copia locale') }}</small></th>
+        <td>{{ historicStatus(h) }}</td><td [class.amount]="h.observed_current_cents !== null">{{ h.observed_current_cents === null ? '—' : euro(h.observed_current_cents) }}</td><td>{{ h.bid_count }}</td><td>{{ h.ends_at ? when(h.ends_at,'short') : '—' }}</td>
+        <td><div class="online-actions table-actions"><button type="button" (click)="openHistoric(h)">{{ tr('Dettagli asta') }}</button> <button type="button" class="link" (click)="editHistoric(h)">{{ tr('Modifica') }}</button></div></td>
+      </tr>
     </tbody>
   </table>
+  </div>
   <div class="online-edit" *ngIf="historicEditing as e">
     <h4>{{ tr('Modifica dati locali dell’asta') }}</h4>
     <p class="online-muted">{{ tr('Le modifiche riguardano solo questo archivio e non cambiano l’asta pubblicata.') }}</p>
@@ -181,14 +216,9 @@ interface StudioAuction {
   </div>
   <rp-auction-history [language]="language" [record]="historicDetail" (saveCorrection)="saveHistoricEntry($event)"></rp-auction-history>
 
-  <ng-container *ngIf="online.status.signedIn">
-    <div class="online-note" *ngIf="online.pendingChange">
-      <p>{{ tr('Una modifica o chiusura è in attesa di conferma. Riprova: verrà inviata la stessa richiesta.') }}</p>
-      <p *ngIf="online.pendingChange.kind === 'fictional-test'">{{ tr('L’esito non è ancora verificato: usa l’account e il profilo originali per riprovare. Se il permesso per le prove è stato revocato, chiedi al gestore di ripristinarlo. La richiesta rimane conservata.') }}</p>
-      <button type="button" (click)="retryPendingChange()" [disabled]="busy || online.pendingChange.tenantId !== online.tenantId">{{ tr('Verifica e riprova') }}</button>
-    </div>
-    <p class="online-muted" *ngIf="online.tenants.length === 0">{{ tr('Il tuo account non gestisce ancora profili artista abilitati alle aste.') }}</p>
-    <details class="od-page" *ngIf="online.tenants.length" (toggle)="onPageToggle($event)">
+    <p class="online-empty" *ngIf="online.status.signedIn && online.tenants.length === 0">{{ tr('Il tuo account non gestisce ancora profili artista abilitati alle aste.') }}</p>
+    <p class="online-empty" *ngIf="online.status.signedIn && loaded && !auctions.length && !localAuctions.length && online.tenants.length">{{ tr('Nessuna asta pubblicata per questo profilo.') }}</p>
+    <details class="od-page" *ngIf="online.status.signedIn && online.tenants.length" (toggle)="onPageToggle($event)">
       <summary>{{ tr('La mia pagina artista') }}</summary>
       <p class="online-muted" *ngIf="pageLoading">{{ tr('Caricamento dal server…') }}</p>
       <p class="online-alert" role="alert" *ngIf="pageError">{{ pageError }}</p>
@@ -211,24 +241,70 @@ interface StudioAuction {
         <div class="online-actions"><button type="submit" class="primary" [disabled]="busy">{{ tr('Salva la pagina') }}</button></div>
       </form>
     </details>
-    <p class="online-muted" *ngIf="loaded && !auctions.length && !localAuctions.length && online.tenants.length">{{ tr('Nessuna asta pubblicata per questo profilo.') }}</p>
+  </div>
 
+  <ng-container *ngIf="online.status.signedIn">
     <div class="online-detail" *ngIf="selected as a">
       <div class="od-hero">
         <div>
-          <button type="button" class="link" (click)="closeDetail()">← {{ tr('Tutte le aste') }}</button>
-          <h4>{{ a.title }}</h4>
-          <p class="online-muted">{{ tr('Gestione dell’asta') }} · {{ a.slug }}</p>
+          <button type="button" class="back" (click)="returnToRegistry()"><span aria-hidden="true">←</span> {{ tr('Tutte le aste') }}</button>
+          <h3 id="auction-detail-title" #detailHeading tabindex="-1">{{ a.title }}</h3>
+          <div class="online-actions">
+            <span class="od-status" [attr.data-state]="a.state">{{ tr(stateLabel(a.state)) }}</span>
+            <span class="od-test" *ngIf="a.test">{{ tr('Asta di prova') }}</span>
+          </div>
         </div>
-        <span class="od-status" [attr.data-state]="a.state">{{ tr(stateLabel(a.state)) }}</span>
+        <div class="online-actions od-hero-actions">
+          <button type="button" (click)="refreshDetail()" [disabled]="busy">{{ tr('Aggiorna dal server') }}</button>
+          <button type="button" class="primary" *ngIf="canEdit(a)" (click)="detailSection = 'publication'; beginEdit(a)" [disabled]="busy || !!online.pendingChange">{{ tr('Modifica asta') }}</button>
+          <button type="button" class="primary" *ngIf="winnerMail" (click)="writeToWinner()">{{ tr('Scrivi al vincitore') }}</button>
+        </div>
       </div>
-      <div class="online-actions">
-        <button type="button" (click)="refreshDetail()" [disabled]="busy">{{ tr('Aggiorna dal server') }}</button>
-        <button type="button" *ngIf="canEdit(a)" (click)="beginEdit(a)" [disabled]="busy || !!online.pendingChange">{{ tr('Modifica asta') }}</button>
-        <button type="button" class="danger" *ngIf="canClose(a)" (click)="closeEarly(a)" [disabled]="busy || !!online.pendingChange">{{ tr('Chiudi anticipatamente') }}</button>
-        <button type="button" class="primary" *ngIf="winnerMail" (click)="writeToWinner()">{{ tr('Scrivi al vincitore') }}</button>
-        <button type="button" class="danger" *ngIf="a.test" (click)="removeTest()" [disabled]="busy">{{ tr('Elimina l’asta di prova') }}</button>
-      </div>
+      <dl class="od-metrics">
+        <div><dt>{{ tr('Offerta guida') }}</dt><dd>{{ a.currentAmount === null ? '—' : euro(a.currentAmount) }}</dd></div>
+        <div><dt>{{ tr('Offerte valide') }}</dt><dd>{{ a.bidCount }}<small *ngIf="a.cancelledBidCount">{{ a.cancelledBidCount }} {{ tr('annullate') }}</small></dd></div>
+        <div><dt>{{ tr('Chiusura') }}</dt><dd><time [attr.datetime]="a.endsAt">{{ when(a.endsAt, 'short') }}</time><small>{{ timeZone }}</small></dd></div>
+      </dl>
+      <nav class="od-navigation" [attr.aria-label]="tr('Gestione dell’asta')">
+        <button type="button" *ngFor="let section of detailSections" [attr.aria-pressed]="detailSection === section.id"
+          [attr.aria-controls]="'auction-detail-' + section.id" (click)="detailSection = section.id">{{ tr(section.label) }}</button>
+      </nav>
+      <div id="auction-detail-publication" class="od-pane" [hidden]="detailSection !== 'publication'">
+      <form class="online-edit" *ngIf="editing as e" (ngSubmit)="saveEdit()">
+        <h4>{{ tr('Modifica asta pubblicata') }}</h4>
+        <p class="online-muted">{{ tr('L’indirizzo pubblico rimane invariato. Le modifiche saranno visibili sui canali scelti.') }}</p>
+        <p class="online-note" *ngIf="e.hasBids && !e.isClosed">{{ tr('Sono già presenti offerte: puoi modificare solo descrizione e scadenza.') }}</p>
+        <p class="online-note" *ngIf="e.isClosed">{{ tr('L’asta è conclusa: puoi correggere la descrizione senza modificare il risultato.') }}</p>
+        <label>{{ tr('Titolo pubblico') }}<input name="title" maxlength="160" [(ngModel)]="e.title" [readonly]="e.hasBids || e.isClosed"></label>
+        <label>{{ tr('Descrizione pubblica') }}<textarea name="description" maxlength="1500" rows="4" [(ngModel)]="e.description"></textarea></label>
+        <label>{{ tr('Apertura') }}<input name="starts" type="datetime-local" [(ngModel)]="e.startsLocal" [readonly]="e.hasBids || e.hasStarted || e.isClosed"></label>
+        <label>{{ tr('Chiusura') }}<input name="ends" type="datetime-local" [(ngModel)]="e.endsLocal" [readonly]="e.isClosed"></label>
+        <label>{{ tr('Prezzo di partenza (€)') }}<input name="starting" inputmode="decimal" [(ngModel)]="e.starting" [readonly]="e.hasBids || e.isClosed"></label>
+        <label>{{ tr('Rilancio minimo (€)') }}<input name="increment" inputmode="decimal" [(ngModel)]="e.increment" [readonly]="e.hasBids || e.isClosed"></label>
+        <label>{{ tr('Prezzo di riserva (€, facoltativo)') }}<input name="reserve" inputmode="decimal" [(ngModel)]="e.reserve" [readonly]="e.hasBids || e.isClosed"></label>
+        <div class="online-actions"><button type="button" (click)="editing = null" [disabled]="busy">{{ tr('Annulla') }}</button>
+          <button type="submit" class="primary" [disabled]="busy || !!online.pendingChange">{{ tr('Salva modifiche') }}</button></div>
+      </form>
+      <section class="od-section publication-links" *ngIf="publicAddress(a, 'it') as address" aria-labelledby="publication-channels">
+        <h4 id="publication-channels">{{ tr('Canali di pubblicazione') }}</h4>
+        <div class="publication-channel">
+          <strong>{{ a.personalSite?.host ?? 'Repertica Auctions' }}</strong>
+          <div class="online-actions">
+            <a *ngIf="address.startsWith('https://')" [href]="address" target="_blank" rel="noopener noreferrer">{{ tr('Italiano') }} <span aria-hidden="true">↗</span></a>
+            <a *ngIf="publicAddress(a, 'en').startsWith('https://')" [href]="publicAddress(a, 'en')" target="_blank" rel="noopener noreferrer">{{ tr('Inglese') }} <span aria-hidden="true">↗</span></a>
+            <button type="button" class="link" (click)="copyText(address)">{{ tr('Copia indirizzo') }}</button>
+          </div>
+        </div>
+        <div class="publication-channel" *ngIf="a.personalSite?.alsoRepertica && reperticaLink(a, 'it')">
+          <strong>Repertica Auctions</strong>
+          <div class="online-actions">
+            <a *ngIf="reperticaLink(a, 'it').startsWith('https://')" [href]="reperticaLink(a, 'it')" target="_blank" rel="noopener noreferrer">{{ tr('Italiano') }} <span aria-hidden="true">↗</span></a>
+            <a *ngIf="reperticaLink(a, 'en').startsWith('https://')" [href]="reperticaLink(a, 'en')" target="_blank" rel="noopener noreferrer">{{ tr('Inglese') }} <span aria-hidden="true">↗</span></a>
+            <button type="button" class="link" (click)="copyText(reperticaLink(a, 'it'))">{{ tr('Copia indirizzo') }}</button>
+          </div>
+        </div>
+        <p class="online-muted" role="status" *ngIf="copyMessage">{{ copyMessage }}</p>
+      </section>
       <details class="online-edit" *ngIf="canReferenceArtwork(a)">
         <summary>{{ tr('Collega questa asta a un’opera') }}</summary>
         <p>{{ tr('Scegli la scheda corrispondente nell’archivio. Il collegamento servirà a impedire aste sovrapposte sulla stessa opera.') }}</p>
@@ -245,15 +321,33 @@ interface StudioAuction {
         <p class="online-note">{{ tr('La dichiarazione è definitiva. Se la prova rappresenta un’opera reale, collega invece la relativa scheda.') }}</p>
         <button type="button" (click)="declareFictional(a)" [disabled]="busy || !!online.pendingChange">{{ tr('Dichiara prova fittizia') }}</button>
       </details>
-      <details class="online-edit" *ngIf="online.canPublish && a.state !== 'cancelled'">
-        <summary>{{ tr('Aggiungi fotografie all’asta') }}</summary>
-        <p>{{ tr('Scegli l’opera nell’archivio: le fotografie aggiuntive saranno aggiunte a quelle già pubblicate, senza cambiare la copertina o le offerte.') }}</p>
-        <label>{{ tr('Opera nell’archivio') }}
-          <select [(ngModel)]="galleryArtworkId" [disabled]="busy" (ngModelChange)="galleryChoices = []"><option value="">{{ tr('Scegli un’opera') }}</option>
-            <option *ngFor="let work of artworks" [value]="work.id">{{ work.code }} · {{ work.title }}</option></select>
-        </label>
-        <rp-auction-gallery-selector [artwork]="galleryArtwork" [language]="language" [disabled]="busy" (choices)="galleryChoices = $event"></rp-auction-gallery-selector>
-        <button type="button" (click)="addGallery(a)" [disabled]="busy || !galleryArtworkId || !galleryChoices.length || !!online.pendingChange">{{ tr('Aggiungi fotografie') }}</button>
+      <details class="online-edit" *ngIf="online.canPublish && a.state !== 'cancelled'" open>
+        <summary>{{ tr('Opera e fotografie dall’archivio') }}</summary>
+        <p>{{ tr('Scegli le fotografie da mantenere online e verifica l’anteprima. Le modifiche verranno inviate solo dopo la tua conferma.') }}</p>
+        <p class="online-note" *ngIf="a.bidCount + a.cancelledBidCount > 0">{{ tr('Questa asta ha ricevuto offerte: puoi aggiungere fotografie, ma non sostituire la copertina o rimuovere quelle già pubblicate.') }}</p>
+        <div class="archive-picker">
+          <label>{{ tr('Cerca nell’archivio') }}
+            <input type="search" [(ngModel)]="gallerySearch" [placeholder]="tr('Titolo o codice dell’opera')" [disabled]="busy">
+          </label>
+          <label>{{ tr('Opera nell’archivio') }}
+            <select [ngModel]="galleryArtworkId" [disabled]="busy" (ngModelChange)="selectGalleryArtwork($event)"><option value="">{{ tr('Scegli un’opera') }}</option>
+              <option *ngFor="let work of gallerySearchResults" [value]="work.id">{{ work.code }} · {{ work.title }}</option></select>
+          </label>
+        </div>
+        <div class="archive-preview" *ngIf="galleryArtwork as artwork">
+          <img *ngIf="archiveCoverPreview" [src]="archiveCoverPreview" [alt]="tr('Copertina nell’archivio')">
+          <dl>
+            <div><dt>{{ tr('Titolo dell’opera') }}</dt><dd>{{ artwork.title }}</dd></div>
+            <div *ngIf="artwork.title_en"><dt>{{ tr('Titolo in inglese') }}</dt><dd>{{ artwork.title_en }}</dd></div>
+          </dl>
+        </div>
+        <p class="online-alert" *ngIf="archiveCoverError" role="alert">{{ archiveCoverError }}</p>
+        <rp-auction-gallery-selector [artwork]="galleryArtwork" [language]="language" [disabled]="busy" (choices)="galleryChoices = $event" (ready)="gallerySelectionReady = $event"></rp-auction-gallery-selector>
+        <div class="online-actions">
+          <button type="button" class="primary" (click)="syncArchiveArtwork(a)" [disabled]="!canSyncArchiveArtwork(a)">{{ tr('Aggiorna l’asta dall’archivio') }}</button>
+          <button type="button" (click)="addGallery(a)" [disabled]="busy || !galleryArtworkId || !galleryChoices.length || !!online.pendingChange">{{ tr('Aggiungi fotografie') }}</button>
+        </div>
+        <p class="online-muted" role="status" *ngIf="archiveSyncProgress">{{ archiveSyncProgress }}</p>
       </details>
       <details class="online-edit" *ngIf="online.canPublish && a.state !== 'cancelled'" (toggle)="onPublishedGalleryToggle($event, a)">
         <summary>{{ tr('Gestisci le fotografie pubblicate') }}</summary>
@@ -274,31 +368,16 @@ interface StudioAuction {
           <button type="button" class="primary" (click)="savePublishedGallery(a)" [disabled]="busy || !!online.pendingChange || !publishedDirty">{{ tr('Salva fotografie online') }}</button>
         </div>
       </details>
+
+      </div>
+      <div id="auction-detail-overview" class="od-pane" [hidden]="detailSection !== 'overview'">
       <p class="online-note" *ngIf="a.closedWithoutAward">{{ tr('Asta chiusa anticipatamente senza aggiudicazione.') }} <span *ngIf="a.closedAt">{{ when(a.closedAt, 'medium') }}</span></p>
-      <form class="online-edit" *ngIf="editing as e" (ngSubmit)="saveEdit()">
-        <h4>{{ tr('Modifica asta pubblicata') }}</h4>
-        <p class="online-muted">{{ tr('L’indirizzo pubblico rimane invariato. Le modifiche saranno visibili sui canali scelti.') }}</p>
-        <p class="online-note" *ngIf="e.hasBids && !e.isClosed">{{ tr('Sono già presenti offerte: puoi modificare solo descrizione e scadenza.') }}</p>
-        <p class="online-note" *ngIf="e.isClosed">{{ tr('L’asta è conclusa: puoi correggere la descrizione senza modificare il risultato.') }}</p>
-        <label>{{ tr('Titolo pubblico') }}<input name="title" maxlength="160" [(ngModel)]="e.title" [readonly]="e.hasBids || e.isClosed"></label>
-        <label>{{ tr('Descrizione pubblica') }}<textarea name="description" maxlength="1500" rows="4" [(ngModel)]="e.description"></textarea></label>
-        <label>{{ tr('Apertura') }}<input name="starts" type="datetime-local" [(ngModel)]="e.startsLocal" [readonly]="e.hasBids || e.hasStarted || e.isClosed"></label>
-        <label>{{ tr('Chiusura') }}<input name="ends" type="datetime-local" [(ngModel)]="e.endsLocal" [readonly]="e.isClosed"></label>
-        <label>{{ tr('Prezzo di partenza (€)') }}<input name="starting" inputmode="decimal" [(ngModel)]="e.starting" [readonly]="e.hasBids || e.isClosed"></label>
-        <label>{{ tr('Rilancio minimo (€)') }}<input name="increment" inputmode="decimal" [(ngModel)]="e.increment" [readonly]="e.hasBids || e.isClosed"></label>
-        <label>{{ tr('Prezzo di riserva (€, facoltativo)') }}<input name="reserve" inputmode="decimal" [(ngModel)]="e.reserve" [readonly]="e.hasBids || e.isClosed"></label>
-        <div class="online-actions"><button type="button" (click)="editing = null" [disabled]="busy">{{ tr('Annulla') }}</button>
-          <button type="submit" class="primary" [disabled]="busy || !!online.pendingChange">{{ tr('Salva modifiche') }}</button></div>
-      </form>
-      <dl>
-        <div><dt>{{ tr('Stato') }}</dt><dd>{{ tr(stateLabel(a.state)) }}</dd></div>
-        <div><dt>{{ tr('Offerta guida') }}</dt><dd>{{ a.currentAmount === null ? tr('Nessuna offerta') : euro(a.currentAmount) }}</dd></div>
+      <dl class="od-grid od-facts">
         <div *ngIf="a.state === 'upcoming' || a.state === 'live'"><dt>{{ tr('Prossima offerta minima') }}</dt><dd>{{ euro(a.minimumNextBidAmount) }}</dd></div>
         <div><dt>{{ tr('Prezzo di riserva') }}</dt><dd>{{ a.reserveAmount === null ? tr('Nessuno') : euro(a.reserveAmount) + ' · ' + tr(a.reserveMet ? 'raggiunto' : 'non raggiunto') }}</dd></div>
         <div><dt>{{ tr('Inizio') }}</dt><dd>{{ when(a.startsAt, 'medium') }} <small>{{ timeZone }} · UTC {{ a.startsAt.slice(0, 16).replace('T', ' ') }}</small></dd></div>
         <div><dt>{{ tr('Chiusura') }}</dt><dd>{{ when(a.endsAt, 'medium') }} <small>{{ timeZone }} · UTC {{ a.endsAt.slice(0, 16).replace('T', ' ') }}</small></dd></div>
         <div *ngIf="a.maxEndsAt !== a.endsAt"><dt>{{ tr('Chiusura massima con proroghe') }}</dt><dd>{{ when(a.maxEndsAt, 'medium') }}</dd></div>
-        <div><dt>{{ tr('Offerte valide') }}</dt><dd>{{ a.bidCount }}<span *ngIf="a.cancelledBidCount"> · {{ a.cancelledBidCount }} {{ tr('annullate') }}</span></dd></div>
         <div *ngIf="a.winningAmount !== null"><dt>{{ tr('Offerta vincente') }}</dt><dd>{{ euro(a.winningAmount) }}</dd></div>
         <div><dt>{{ tr('Partecipanti') }}</dt><dd>{{ contactsAvailable ? participants.length : '—' }}</dd></div>
         <div><dt>{{ tr('Ultima offerta') }}</dt><dd>{{ latestBid ? euro(latestBid.amount) : tr('Nessuna offerta') }}</dd></div>
@@ -312,7 +391,6 @@ interface StudioAuction {
       <p class="online-alert" *ngIf="consistency === 'mismatch'">{{ tr('Offerta guida e cronologia del server non coincidono: aggiorna dal server. Nulla viene corretto qui.') }}</p>
 
       <section class="od-section" aria-labelledby="od-pay" *ngIf="a.payment && a.payment.status !== 'none'">
-        <p class="od-eyebrow">{{ tr('Pagamento') }}</p>
         <h4 id="od-pay">{{ tr('Pagamento del vincitore') }}</h4>
         <dl class="od-grid">
           <div><dt>{{ tr('Stato del pagamento') }}</dt><dd [attr.data-payment]="a.payment.status">{{ paymentStatusLabel(a.payment) }}</dd></div>
@@ -328,11 +406,12 @@ interface StudioAuction {
           <button type="button" class="danger" *ngIf="a.payment.status === 'overdue'" (click)="recordPayment('unpaid')" [disabled]="busy || paymentRefreshRequired">{{ tr(a.payment.ifUnpaid === 'cancel_sale' ? 'Non ha pagato: annulla la vendita' : 'Non ha pagato: passa al secondo miglior offerente') }}</button>
         </div>
       </section>
+      </div>
 
+      <div id="auction-detail-bids" class="od-pane" [hidden]="detailSection !== 'bids'">
       <section class="od-section" aria-labelledby="od-comm">
         <div class="online-row">
           <div>
-            <p class="od-eyebrow">{{ tr('Comunicazioni') }}</p>
             <h4 id="od-comm">{{ tr('Email dei partecipanti') }}</h4>
             <p class="online-muted">{{ tr('Da incollare nel campo Ccn della tua posta. Solo chi ha verificato l’email.') }}</p>
           </div>
@@ -346,10 +425,11 @@ interface StudioAuction {
         <p class="online-status" role="status" *ngIf="copyMessage">{{ copyMessage }}</p>
       </section>
 
-      <h4>{{ tr('Cronologia delle offerte') }}</h4>
+      <section class="od-section" aria-labelledby="od-bid-history">
+      <h4 id="od-bid-history">{{ tr('Cronologia delle offerte') }}</h4>
       <p class="online-muted">{{ tr('Le email degli offerenti sono riservate: visibili solo a te, non vengono salvate su questo computer.') }}</p>
       <p class="online-muted" *ngIf="!bids.length">{{ tr('Nessuna offerta ricevuta.') }}</p>
-      <table class="online-table" *ngIf="bids.length">
+      <div class="table-scroll" *ngIf="bids.length"><table class="online-table">
         <caption class="sr-only">{{ tr('Offerte ricevute, dalla prima all’ultima') }}</caption>
         <thead><tr><th>{{ tr('Ora') }}</th><th>{{ tr('Importo') }}</th><th>{{ tr('Offerente') }}</th><th>{{ tr('Email') }}</th><th>{{ tr('Stato') }}</th><th><span class="sr-only">{{ tr('Azione') }}</span></th></tr></thead>
         <tbody><tr *ngFor="let b of bids" [class.cancelled]="b.state === 'cancelled'">
@@ -362,7 +442,7 @@ interface StudioAuction {
             <button type="button" class="danger" *ngIf="canCancel(b) && b.bidderEmail" (click)="askCancel(b, true)"
               [attr.aria-label]="tr('Annulla e blocca') + ': ' + euro(b.amount) + ' ' + b.bidderLabel">{{ tr('Annulla e blocca') }}</button></td>
         </tr></tbody>
-      </table>
+      </table></div>
 
       <form class="online-cancel" *ngIf="cancelling as c" (ngSubmit)="confirmCancel()" role="group" [attr.aria-label]="tr('Annullamento')">
         <strong>{{ tr('Annullare questa offerta?') }}</strong>
@@ -381,13 +461,14 @@ interface StudioAuction {
           <button type="submit" class="danger" [disabled]="busy">{{ c.operation ? tr('Riprova la stessa richiesta') : tr('Annulla l’offerta') }}</button>
         </div>
       </form>
+      </section>
 
       <section class="od-section" aria-labelledby="od-part">
         <h4 id="od-part">{{ tr('Partecipanti') }}</h4>
         <p class="online-muted">{{ tr('Chi ha verificato l’email per questa asta.') }}</p>
         <p class="online-alert" *ngIf="participantsError">{{ participantsError }}</p>
         <p class="online-muted" *ngIf="!contactsAvailable">{{ tr('Contatti non disponibili: il server non può leggerli.') }}</p>
-        <table class="online-table" *ngIf="participants.length">
+        <div class="table-scroll" *ngIf="participants.length"><table class="online-table">
           <caption class="sr-only">{{ tr('Partecipanti') }}</caption>
           <thead><tr><th>{{ tr('Nome') }}</th><th>{{ tr('Email') }}</th><th>{{ tr('Stato') }}</th><th>{{ tr('Offerte valide') }}</th><th>{{ tr('Verifica') }}</th></tr></thead>
           <tbody><tr *ngFor="let p of participants" [class.cancelled]="p.status === 'blocked'">
@@ -395,18 +476,22 @@ interface StudioAuction {
             <td>{{ tr(p.status === 'blocked' ? 'Bloccato' : 'Verificato') }}<small *ngIf="p.isLeading">{{ tr('In testa') }}</small></td>
             <td>{{ p.validBidCount }}</td><td>{{ p.verifiedAt ? when(p.verifiedAt, 'short') : '—' }}</td>
           </tr></tbody>
-        </table>
+        </table></div>
         <p class="online-muted" *ngIf="contactsAvailable && !participants.length && !participantsError">{{ tr('Nessun partecipante ha ancora verificato l’email.') }}</p>
       </section>
+      </div>
 
+      <div id="auction-detail-settings" class="od-pane" [hidden]="detailSection !== 'settings'">
       <section class="od-section" aria-labelledby="od-tech">
         <h4 id="od-tech">{{ tr('Dettagli e impostazioni') }}</h4>
+        <div class="online-actions">
+          <button type="button" class="danger" *ngIf="canClose(a)" (click)="closeEarly(a)" [disabled]="busy || !!online.pendingChange">{{ tr('Chiudi anticipatamente') }}</button>
+          <button type="button" class="danger" *ngIf="a.test" (click)="removeTest()" [disabled]="busy">{{ tr('Elimina l’asta di prova') }}</button>
+        </div>
 
         <details>
           <summary>{{ tr('Configurazione dell’asta') }}</summary>
           <dl class="od-grid">
-            <div><dt>{{ tr('Pagina pubblica') }}</dt><dd>{{ publicAddress(a, 'it') }} <button type="button" class="link" (click)="copyText(publicAddress(a, 'it'))">{{ tr('Copia indirizzo') }}</button></dd></div>
-            <div><dt>{{ tr('Pagina pubblica in inglese') }}</dt><dd>{{ publicAddress(a, 'en') }} <button type="button" class="link" (click)="copyText(publicAddress(a, 'en'))">{{ tr('Copia indirizzo') }}</button></dd></div>
             <div><dt>{{ tr('Prezzo di partenza') }}</dt><dd>{{ euro(a.startingAmount) }}</dd></div>
             <div><dt>{{ tr('Rilancio minimo') }}</dt><dd>{{ euro(a.minimumIncrementAmount) }}</dd></div>
             <div><dt>{{ tr('Prezzo di riserva') }}</dt><dd>{{ a.reserveAmount === null ? tr('Nessuno') : euro(a.reserveAmount) }}</dd></div>
@@ -459,77 +544,48 @@ interface StudioAuction {
           <p class="online-muted">{{ tr('La lista dei domini temporanei è della piattaforma, uguale per tutti gli artisti: si aggiorna ogni giorno e da qui si può solo consultare.') }}</p>
         </details>
       </section>
+      </div>
     </div>
   </ng-container>
 </section>`,
-  styles: [`
-.online{display:grid;gap:10px}
-.online h3,.online h4{margin:0}
-.online-row{display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
-.online-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.online-actions label{display:flex;gap:6px;align-items:center;font-size:13px}
-.online-muted,.online-status{margin:0;color:#657b6e;font-size:12px}
-.online-note{margin:0;font-size:12px;color:#5c4a1d;background:#fbf6e8;border-radius:6px;padding:8px}
-.online-alert{margin:0;padding:10px 12px;border-radius:8px;background:#fbeaea;color:#8a2b2b;font-size:13px}
-.online-badge{margin-left:6px;padding:2px 7px;border-radius:999px;background:#fbf6e8;color:#5c4a1d;font-size:11px;font-weight:600}
-.online-signin{display:grid;gap:8px;justify-items:start}
-.online-signin p{margin:0;font-size:13px}
-.online-table{border-collapse:collapse;font-size:13px;width:100%}
-.online-table th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#4b5d52;padding:6px;border-bottom:1px solid #dfe5e1}
-.online-table td{padding:6px;border-bottom:1px solid #edf0ee;vertical-align:top}
-.online-table td:first-child,.online-table td.amount,.online-table td button{white-space:nowrap}
-.online-table tr.selected td{background:#f4f7f5}
-.online-table tr.cancelled td{color:#8a8f8d}.online-table tr.cancelled td.amount{text-decoration:line-through}
-.online-table small{display:block;color:#657b6e}
-.online-detail{border-top:1px solid #edf0ee;padding-top:10px;display:grid;gap:8px}
-.published-photos{display:flex;flex-wrap:wrap;gap:14px}.published-photo{display:grid;align-content:start;gap:7px;width:150px}.published-photo img{width:150px;height:130px;object-fit:contain;background:#f4f4f1}
-.online-detail dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin:0}
-.online-detail dt{font-size:11px;color:#657b6e;text-transform:uppercase}.online-detail dd{margin:0;font-size:14px}
-.online-detail dd small{display:block;color:#657b6e;font-size:11px}
-.online-cancel{display:grid;gap:8px;border:1px solid #e8cfcf;border-radius:8px;padding:12px;background:#fffafa}
-.online-edit{display:grid;gap:10px;border:1px solid #dfe5e1;border-radius:8px;padding:12px}
-.online-edit label{display:grid;gap:4px;font-size:13px}.online-edit input,.online-edit textarea{font:inherit;padding:8px;border:1px solid #d9ddd5;border-radius:8px}
-.online-cancel p{margin:0;font-size:13px}
-.online-check{display:flex !important;gap:8px;align-items:center}
-.online-table td small{display:block}.online-cancel label{display:grid;gap:4px;font-size:13px}
-.online button{font:inherit;font-size:12px;padding:7px 12px;border:1px solid #d9ddd5;border-radius:8px;background:#fff;color:#33433b;cursor:pointer}
-.online button.primary{background:#263f3c;color:#fff;border-color:#263f3c}
-.online button.danger{color:#8a2b2b;border-color:#e8cfcf}
-.online button.link{border:0;background:none;padding:4px 2px;text-decoration:underline}
-.online button:disabled{opacity:.55;cursor:not-allowed}
-.online select,.online textarea{font:inherit;font-size:13px;padding:8px 10px;border:1px solid #d9ddd5;border-radius:8px;background:#fff}
-.od-hero{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}
-.od-status{padding:4px 10px;border-radius:999px;background:#eef2ef;color:#33433b;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em}
-.od-status[data-state="live"]{background:#e6f2e9;color:#2f6b45}.od-status[data-state="cancelled"]{background:#fbeaea;color:#8a2b2b}
-.od-section{border-top:1px solid #edf0ee;padding-top:10px;display:grid;gap:8px}
-.od-page{border:1px solid #edf0ee;border-radius:10px;padding:8px 12px;margin-bottom:10px}
-.od-page summary{cursor:pointer;font-weight:600;font-size:14px}
-.od-page-form{display:grid;gap:10px;margin-top:10px}
-.od-page-form textarea,.od-page-form input[type=text],.od-page-form input[type=url]{width:100%;box-sizing:border-box}
-.od-links{border:0;padding:0;display:grid;gap:6px}
-.od-link-row{display:grid;grid-template-columns:180px 1fr auto;gap:6px}
-.od-test{display:inline-block;margin-left:6px;padding:1px 8px;border-radius:999px;background:#f2e3d0;color:#7a5530;font-size:11px;text-transform:uppercase;letter-spacing:.08em}
-.od-eyebrow{margin:0;font-size:11px;text-transform:uppercase;letter-spacing:.12em;color:#657b6e}
-.od-filters{display:flex;gap:16px;flex-wrap:wrap}.od-filters label{display:flex;gap:6px;align-items:center;font-size:13px}
-.od-section textarea{width:100%;box-sizing:border-box;resize:vertical}
-.od-section details{border:1px solid #edf0ee;border-radius:8px;padding:8px 12px}
-.od-section summary{cursor:pointer;font-size:14px;font-weight:600}
-.od-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin:10px 0 0}
-.od-grid dt{font-size:11px;color:#657b6e;text-transform:uppercase}.od-grid dd{margin:0;font-size:13px;word-break:break-word}
-.od-label{margin:8px 0 0;font-size:11px;color:#657b6e;text-transform:uppercase}.od-text{margin:2px 0 0;font-size:13px;white-space:pre-wrap;background:#f7f9f8;border-radius:6px;padding:8px}
-.od-block{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end;margin-top:8px}
-.od-block label{display:grid;gap:4px;font-size:13px}.od-block input{font:inherit;font-size:13px;padding:8px 10px;border:1px solid #d9ddd5;border-radius:8px}
-.od-list{list-style:none;margin:8px 0 0;padding:0;display:grid;gap:6px}
-.od-list li{display:flex;justify-content:space-between;gap:10px;align-items:center;border:1px solid #edf0ee;border-radius:8px;padding:8px 10px}
-.od-list small{display:block;color:#657b6e}
-.online h5{margin:12px 0 0;font-size:13px}
-@media (max-width:640px){.od-block{grid-template-columns:1fr}}
-.sr-only{position:absolute;clip:rect(0,0,0,0);width:1px;height:1px;overflow:hidden;white-space:nowrap}
-`],
+  styleUrl: './auction-online.component.css',
 })
 export class AuctionOnlineComponent implements OnInit, OnDestroy {
   @Input() language: AppLanguage = 'en';
   @Input() artworks: Artwork[] = [];
+  @ViewChild('registerHeading') private registerHeading?: ElementRef<HTMLElement>;
+  @ViewChild('detailHeading') set detailHeading(heading: ElementRef<HTMLElement> | undefined) {
+    if (heading) requestAnimationFrame(() => heading.nativeElement.focus());
+  }
+  registryQuery = '';
+  registryState: AuctionState | '' = '';
+  gallerySearch = '';
+  readonly registryStates: AuctionState[] = ['live', 'upcoming', 'ended', 'awarded', 'not_awarded', 'cancelled', 'unknown'];
+  readonly detailSections = [
+    { id: 'overview', label: 'Panoramica' },
+    { id: 'publication', label: 'Pubblicazione' },
+    { id: 'bids', label: 'Offerte e partecipanti' },
+    { id: 'settings', label: 'Impostazioni' },
+  ] as const;
+  detailSection: typeof this.detailSections[number]['id'] = 'overview';
+
+  private matchesSearch(title: string, query: string): boolean {
+    const normalize = (value: string) => value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLocaleLowerCase(this.language);
+    return normalize(title).includes(normalize(query.trim()));
+  }
+
+  get matchingAuctions(): AuctionSummary[] {
+    return this.displayedAuctions.filter(a => (!this.registryState || a.state === this.registryState) && this.matchesSearch(a.title, this.registryQuery));
+  }
+
+  get matchingLocalAuctions(): StudioAuction[] {
+    return this.registryState ? [] : this.localAuctions.filter(a => this.matchesSearch(a.title, this.registryQuery));
+  }
+
+  get gallerySearchResults(): Artwork[] {
+    return this.artworks.filter(work => work.id === this.galleryArtworkId
+      || this.matchesSearch(`${work.code} ${work.title} ${work.title_en ?? ''}`, this.gallerySearch));
+  }
   /** The artist asks to write to the winner: the mail window opens with this draft (nothing is sent). */
   @Output() readonly composeToWinner = new EventEmitter<WinnerMailDraft>();
   readonly timeZone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return 'UTC'; } })();
@@ -583,6 +639,12 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   referenceArtworkId = '';
   galleryArtworkId = '';
   galleryChoices: GalleryChoice[] = [];
+  gallerySelectionReady = false;
+  archiveCoverPreview = '';
+  archiveCoverError = '';
+  archiveSyncProgress = '';
+  private archiveCoverDigest = '';
+  private archiveCoverGeneration = 0;
   get galleryArtwork():Artwork|null { return this.artworks.find(a=>a.id===this.galleryArtworkId) ?? null; }
   publishedOriginal:PublishedGallery|null = null;
   publishedImages:string[] = [];
@@ -592,6 +654,79 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   private publishedGeneration = 0;
   private publishedPanelOpen = false;
   get publishedDirty():boolean { return !!this.publishedOriginal && JSON.stringify(this.publishedImages) !== JSON.stringify(this.publishedOriginal.images); }
+
+  async selectGalleryArtwork(id: string): Promise<void> {
+    const generation = ++this.archiveCoverGeneration;
+    this.galleryArtworkId = id;
+    this.galleryChoices = [];
+    this.gallerySelectionReady = false;
+    this.archiveCoverPreview = '';
+    this.archiveCoverDigest = '';
+    this.archiveCoverError = '';
+    if (!id) return;
+    try {
+      const cover = await api.artworkImage(id);
+      if (!cover) throw new Error('artwork_image_missing');
+      const digest = await auctionImageDigest(cover);
+      if (generation !== this.archiveCoverGeneration) return;
+      this.archiveCoverPreview = cover;
+      this.archiveCoverDigest = digest;
+    } catch (error) {
+      if (generation === this.archiveCoverGeneration) this.archiveCoverError = this.message(error);
+    }
+  }
+
+  canSyncArchiveArtwork(auction: AuctionSummary): boolean {
+    return this.online.canPublish && !this.busy && !this.online.pendingChange && !!this.galleryArtwork?.image_path
+      && this.gallerySelectionReady && !!this.archiveCoverDigest && !this.publishedDirty
+      && this.online.tenantId === auction.tenantId && this.selected?.auctionId === auction.auctionId
+      && this.selected.version === auction.version && auction.bidCount + auction.cancelledBidCount === 0
+      && auction.state !== 'cancelled' && auction.state !== 'unknown';
+  }
+
+  async syncArchiveArtwork(auction: AuctionSummary): Promise<void> {
+    const artwork = this.galleryArtwork;
+    if (!artwork || !this.canSyncArchiveArtwork(auction)) return;
+    const coverDigest = this.archiveCoverDigest;
+    const choices = this.galleryChoices.map(choice => ({ ...choice }));
+    const ids = choices.map(choice => choice.id);
+    const tenant = auction.tenantId;
+    await this.run(async () => {
+      const archiveTitleEn = publicAuctionTitleEn(artwork.title_en);
+      if (archiveTitleEn && auction.titleEn === undefined) throw new Error('english_title_unavailable');
+      const titleEn = auction.titleEn !== undefined && auction.titleEn !== archiveTitleEn ? archiveTitleEn : undefined;
+      const initialPhotos = await api.listArtworkGallery(artwork.id);
+      if (ids.some(id => !auctionGallerySelection(artwork, initialPhotos).includes(id))) throw new Error('review_changed');
+      const fingerprint = auctionGalleryFingerprint(ids, initialPhotos);
+      const unchanged = () => this.online.tenantId === tenant && this.online.canPublish && !this.online.pendingChange
+        && this.selected?.auctionId === auction.auctionId && this.selected.version === auction.version
+        && this.galleryArtwork?.id === artwork.id && this.galleryArtwork.updated_at === artwork.updated_at
+        && this.archiveCoverDigest === coverDigest && JSON.stringify(this.galleryChoices) === JSON.stringify(choices);
+      if (!unchanged()) throw new Error('review_changed');
+      const prompt = this.tr('Sostituire la copertina e le fotografie pubblicate con questa selezione su tutti i canali dell’asta?')
+        + `\n${auction.title} · ${artwork.code} · ${artwork.title}`
+        + `\n${this.tr('Fotografie aggiuntive')}: ${choices.length}`
+        + (auction.titleEn !== undefined ? `\n${this.tr('Titolo pubblico in inglese')}: ${archiveTitleEn ?? '—'}` : '');
+      if (!(await confirmed(prompt))) return;
+      if (!unchanged()) throw new Error('review_changed');
+      try {
+        this.archiveSyncProgress = this.tr('Caricamento della copertina…');
+        const main = await this.online.uploadCover(artwork.id, tenant, coverDigest);
+        this.archiveSyncProgress = this.tr('Caricamento delle fotografie…');
+        const gallery = await this.online.uploadGallery(artwork.id, choices, tenant, main);
+        const freshPhotos = await api.listArtworkGallery(artwork.id);
+        if (!unchanged() || auctionGalleryFingerprint(ids, freshPhotos) !== fingerprint) throw new Error('review_changed');
+        this.archiveSyncProgress = this.tr('Verifica dell’aggiornamento online…');
+        const body = archiveGalleryEditBody(auction.version, main, gallery, titleEn);
+        const result = await this.online.changeAuction(auction.auctionId, 'gallery/edit', body);
+        await this.finishChange(result, auction.auctionId);
+        if (this.publishedPanelOpen && this.selected?.auctionId === auction.auctionId) await this.loadPublishedGallery(this.selected);
+        this.notice = this.tr('Asta aggiornata dall’archivio.');
+      } finally {
+        this.archiveSyncProgress = '';
+      }
+    });
+  }
 
   private clearPublishedGallery():void {
     this.publishedGeneration++; this.publishedOriginal=null; this.publishedImages=[]; this.publishedPreviews={};
@@ -694,7 +829,10 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
     if (this.online.status.signedIn) await this.run(async () => { await this.online.loadTenants(); await this.loadAuctions(); });
   }
 
-  ngOnDestroy(): void { if (this.detailTimer) clearInterval(this.detailTimer); }
+  ngOnDestroy(): void {
+    if (this.detailTimer) clearInterval(this.detailTimer);
+    void this.selectGalleryArtwork('');
+  }
 
   private message(error: unknown): string {
     const code = error instanceof Error ? error.message : typeof error === 'string' ? error : 'unknown';
@@ -724,7 +862,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
     try { await this.online.signOut(); }
     catch (error) { this.error=this.message(error); return; }
     this.publishedPanelOpen=false; this.clearPublishedGallery();
-    this.galleryArtworkId=''; this.galleryChoices=[]; this.referenceArtworkId='';
+    void this.selectGalleryArtwork(''); this.referenceArtworkId='';
     this.auctions = []; this.selected = null; this.bids = []; this.cancelling = null; this.loaded = false;
     this.participants = []; this.terms = null; this.policy = null;
     this.editing = null;
@@ -743,7 +881,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   async pickTenant(id: string): Promise<void> {
     this.resetPage();
     this.publishedPanelOpen=false; this.clearPublishedGallery();
-    this.galleryArtworkId=''; this.galleryChoices=[]; this.referenceArtworkId='';
+    void this.selectGalleryArtwork(''); this.referenceArtworkId='';
     this.online.tenantId = id; this.selected = null; this.bids = []; this.cancelling = null; this.editing = null;
     await this.run(() => this.loadAuctions());
   }
@@ -762,7 +900,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
 
   private async loadBids(auction: AuctionSummary): Promise<void> {
     const changed=this.selected?.auctionId!==auction.auctionId;
-    if (changed) { this.clearPublishedGallery(); this.galleryArtworkId=''; this.galleryChoices=[]; this.referenceArtworkId=''; }
+    if (changed) { this.clearPublishedGallery(); void this.selectGalleryArtwork(''); this.referenceArtworkId=''; }
     this.selected = auction;
     if (changed && this.publishedPanelOpen) void this.loadPublishedGallery(auction);
     this.bids = await this.online.manager.loadBids(auction.auctionId);
@@ -790,9 +928,14 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
     this.publishedPanelOpen=false; this.clearPublishedGallery();
     this.selected = null; this.bids = []; this.cancelling = null; this.participants = []; this.terms = null; this.policy = null;
     this.editing = null;
-    this.galleryArtworkId = ''; this.galleryChoices=[];
+    void this.selectGalleryArtwork('');
     this.referenceArtworkId = '';
     this.copyMessage = ''; this.policyError = '';
+  }
+
+  returnToRegistry(): void {
+    this.closeDetail();
+    requestAnimationFrame(() => this.registerHeading?.nativeElement.focus());
   }
 
   async refreshDetail(): Promise<void> { await this.run(() => this.loadAuctions()); }
@@ -836,6 +979,19 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
       throw new Error('change_unconfirmed');
     if (this.online.pendingChange?.kind === 'fictional-test' && current.fictionalTestDeclared !== true)
       throw new Error('change_unconfirmed');
+    if (this.online.pendingChange?.kind === 'gallery/edit') {
+      const expected = JSON.parse(this.online.pendingChange.body) as ReturnType<typeof archiveGalleryEditBody>;
+      const gallery = await this.online.publishedGallery(auctionId);
+      if (gallery.version !== current.version) throw new Error('change_unconfirmed');
+      if (JSON.stringify(gallery.images) !== JSON.stringify([expected.main, ...expected.gallery])
+          || (expected.titleEn !== undefined && expected.titleEn !== current.titleEn)) {
+        if (current.version > result.version) {
+          this.online.confirmChange();
+          throw new Error('stale_auction');
+        }
+        throw new Error('change_unconfirmed');
+      }
+    }
     this.online.confirmChange();
     this.editing = null;
     this.notice = this.tr('Operazione confermata dal server.');
@@ -1085,8 +1241,14 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   }
 
   publicAddress(auction: AuctionSummary, lang: 'it' | 'en'): string {
+    if (auction.test || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(auction.slug)) return '';
     if (auction.personalSite) return `https://${auction.personalSite.host}/${lang}/${lang === 'it' ? 'aste' : 'auctions'}?auction=${encodeURIComponent(auction.slug)}`;
-    const path = `/${lang}/${lang === 'it' ? 'aste' : 'auctions'}/${auction.slug}`;
+    return this.reperticaLink(auction, lang);
+  }
+
+  reperticaLink(auction: AuctionSummary, lang: 'it' | 'en'): string {
+    if (auction.test || auction.personalSite?.alsoRepertica === false || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(auction.slug)) return '';
+    const path = `/${lang}/${lang === 'it' ? 'aste' : 'auctions'}/${encodeURIComponent(auction.slug)}`;
     return this.online.status.development ? path : PUBLIC_ORIGIN + path;
   }
 
@@ -1132,6 +1294,8 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   }
 
   async open(auction: AuctionSummary): Promise<void> {
+    this.detailSection = 'overview';
+    this.gallerySearch = '';
     this.historicDetail=null;this.cancelling = null; this.copyMessage = ''; this.participants = []; this.terms = null;
     await this.run(() => this.loadBids(auction));
   }

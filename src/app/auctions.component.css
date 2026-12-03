@@ -1,0 +1,222 @@
+:host {
+  display: block;
+  min-width: 0;
+  --auction-text: #25382f;
+  --auction-muted: #566a5f;
+  --auction-accent: #264f3d;
+  --auction-line: #dce5dc;
+  --auction-soft: #f2f6f1;
+  --auction-surface: #fff;
+  --auction-danger: #8c3232;
+  --auction-radius: 16px;
+}
+
+.auctions {
+  display: grid;
+  gap: 20px;
+  max-width: 1200px;
+  color: var(--auction-text);
+}
+
+.auctions [hidden] { display: none; }
+.auctions-toolbar, .auctions-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.auctions-toolbar {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--auction-line);
+}
+
+.auctions-nav {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--auction-line);
+  border-radius: 12px;
+  background: #eaf0e8;
+}
+
+.auctions-nav button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--auction-muted);
+}
+
+.auctions-nav button[aria-pressed='true'] {
+  border-color: var(--auction-line);
+  background: var(--auction-surface);
+  color: var(--auction-accent);
+  box-shadow: 0 1px 3px #18362812;
+}
+
+.auctions-count {
+  min-width: 1.55em;
+  padding-inline: 5px;
+  border-radius: 6px;
+  background: #dfeadf;
+  color: var(--auction-accent);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.auctions-card {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+  padding: clamp(16px, 3vw, 28px);
+  border: 1px solid var(--auction-line);
+  border-radius: var(--auction-radius);
+  background: var(--auction-surface);
+  box-shadow: 0 2px 6px #203b2e09;
+}
+
+.auctions-card h3 {
+  margin: 0;
+  font: 400 clamp(22px, 2.5vw, 28px) / 1.2 Georgia, serif;
+  letter-spacing: -.025em;
+}
+
+.auctions-card h4 { margin: 0; font-size: 15px; }
+.auctions-pending { border-color: #dfcdaa; background: #fdfaf2; }
+.auctions-muted { margin: 0; color: var(--auction-muted); font-size: 13px; line-height: 1.55; }
+
+.auctions-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.auctions-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 13px 0;
+  border-top: 1px solid var(--auction-line);
+}
+.auctions-list strong { overflow-wrap: anywhere; }
+.auctions-list small { display: block; margin-top: 4px; color: var(--auction-muted); }
+.auctions-list li > div:last-child { display: flex; gap: 8px; flex-wrap: wrap; }
+.auctions-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #f3ead4;
+  color: #705520;
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.auctions-empty {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: clamp(26px, 6vw, 56px) 18px;
+  border: 1px dashed var(--auction-line);
+  border-radius: 12px;
+  background: var(--auction-soft);
+  color: var(--auction-muted);
+  text-align: center;
+}
+.auctions-empty p { max-width: 38ch; margin: 0; font-size: 14px; }
+.auctions-empty-icon {
+  width: 30px;
+  height: 30px;
+  background: var(--auction-accent);
+  mask: url('/assets/icons/actions/edit.svg') center / contain no-repeat;
+}
+
+.auctions-editor {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  align-items: start;
+  gap: 20px;
+}
+.auctions-form label { display: grid; gap: 6px; font-size: 13px; font-weight: 600; }
+.auctions-form small { color: var(--auction-muted); font-weight: 400; line-height: 1.45; }
+.auctions-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.auctions-alert, .auctions-feedback {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.auctions-alert { background: #fbecec; color: var(--auction-danger); }
+.auctions-feedback { background: var(--auction-soft); color: var(--auction-accent); }
+.auctions-payment {
+  display: grid;
+  min-width: 0;
+  gap: 13px;
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--auction-line);
+  border-radius: 12px;
+}
+.auctions-payment legend { padding: 0 6px; font-size: 14px; font-weight: 700; }
+.auctions-form .auctions-choice {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 10px;
+  border: 1px solid var(--auction-line);
+  border-radius: 8px;
+}
+.auctions-choice:has(input:checked) { border-color: #92ae9b; background: var(--auction-soft); }
+.auctions-form .auctions-choice input { width: auto; margin: 3px 0 0; accent-color: var(--auction-accent); }
+.auctions-choice span { display: grid; gap: 3px; }
+.auctions-payment code { background: var(--auction-soft); border-radius: 4px; padding: 1px 4px; }
+
+.auctions-editor-actions {
+  justify-content: flex-end;
+  border-top: 1px solid var(--auction-line);
+  padding-top: 16px;
+}
+.auctions-review {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--auction-line);
+  border-radius: 12px;
+  background: var(--auction-soft);
+}
+.auctions-review button { justify-self: start; }
+.auctions-review table { border-collapse: collapse; font-size: 13px; }
+.auctions-review th { text-align: left; padding: 6px 12px 6px 0; color: var(--auction-muted); vertical-align: top; }
+.auctions-review td { padding: 6px 0; overflow-wrap: anywhere; }
+.auctions-review td.auctions-text { white-space: pre-wrap; }
+.auctions-review ul { margin: 0; padding-left: 18px; font-size: 13px; color: var(--auction-muted); }
+
+button {
+  min-height: 36px;
+  padding: 7px 13px;
+  border: 1px solid var(--auction-line);
+  border-radius: 8px;
+  background: var(--auction-surface);
+  color: var(--auction-text);
+  font-size: 13px;
+  font-weight: 650;
+}
+button:hover:enabled { border-color: #8fab98; }
+button.primary { background: var(--auction-accent); color: #fff; border-color: var(--auction-accent); }
+button.primary:hover:enabled { background: #173c2c; border-color: #173c2c; }
+button.danger { color: var(--auction-danger); border-color: #e9cccc; }
+.auctions-form input:not([type='checkbox'], [type='radio']), .auctions-form select, .auctions-form textarea {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid #c9d6cb;
+  border-radius: 8px;
+  background: var(--auction-surface);
+  color: var(--auction-text);
+  font-size: 14px;
+}
+.auctions-form textarea { resize: vertical; }
+
+@media (max-width: 650px) {
+  .auctions-two { grid-template-columns: 1fr; }
+}

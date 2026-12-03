@@ -1,5 +1,10 @@
 # Note di rilascio
 
+## 0.1.19 · 3 dicembre 2026
+
+- Dalla pubblicazione di un’asta collegata, puoi rivedere la copertina, scegliere le foto dall’archivio e aggiornare insieme il titolo inglese sui canali pubblici.
+- La sezione Aste ha un elenco ricercabile, filtri per stato, bozze dedicate e schede per offerte, pubblicazione e gestione.
+
 ## 0.1.18 · 3 dicembre 2026
 
 - Gestisci la copertina e le fotografie pubblicate nelle aste compatibili, mantenendo le offerte e il risultato dell'asta.

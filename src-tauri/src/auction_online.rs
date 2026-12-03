@@ -29,6 +29,7 @@ const CLIENT_ID: &str = "repertica-desktop-auctions";
 const CALLBACK_PATH: &str = "/repertica/oauth/callback";
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const IMAGE_UPLOAD_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_RESPONSE: usize = 262_144;
 const MAX_BODY: usize = 8_192;
 const MAX_TOKEN_SECONDS: u64 = 900;
@@ -601,7 +602,7 @@ pub(crate) async fn send_api(client: &reqwest::Client, endpoints: &Endpoints, be
 
 /// The artwork's main image from the local archive, re-encoded on this computer so that only pixels leave it:
 /// JPEG, longest side at most 2400 px, without EXIF/GPS or other metadata. The original stays in the archive.
-pub(crate) fn artwork_image_for_upload(db: &crate::db::Database, artwork_id: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn artwork_image_for_upload(db: &crate::db::Database, artwork_id: &str, expected: Option<&str>) -> Result<Vec<u8>, String> {
     if !local_artwork_key(artwork_id) {
         return Err("artwork_not_found".into());
     }
@@ -614,11 +615,14 @@ pub(crate) fn artwork_image_for_upload(db: &crate::db::Database, artwork_id: &st
         }
     };
     let relative = relative.filter(|p| !p.is_empty()).ok_or_else(|| "artwork_image_missing".to_string())?;
-    reencode_archive_image(db, &relative)
+    reencode_archive_image(db, &relative, expected)
 }
 
-fn reencode_archive_image(db: &crate::db::Database, relative: &str) -> Result<Vec<u8>, String> {
+fn reencode_archive_image(db: &crate::db::Database, relative: &str, expected: Option<&str>) -> Result<Vec<u8>, String> {
     let original = crate::media::read_media_file(&db.directory, &relative).map_err(|_| "artwork_image_missing".to_string())?;
+    if expected.is_some_and(|digest| format!("{:x}", Sha256::digest(&original)) != digest) {
+        return Err("review_changed".into());
+    }
     let encoded = crate::imaging::export(&original, false, 90, Some(IMAGE_MAX_SIDE), Some(IMAGE_MAX_SIDE))
         .map_err(|_| "artwork_image_invalid".to_string())?;
     if encoded.bytes.len() > MAX_IMAGE_UPLOAD {
@@ -635,11 +639,7 @@ pub(crate) fn gallery_image_for_upload(db: &crate::db::Database, artwork_id: &st
         conn.query_row("SELECT image_path FROM artwork_images WHERE id=?1 AND artwork_id=?2", [image_id,artwork_id], |row| row.get(0))
             .map_err(|error| match error { rusqlite::Error::QueryReturnedNoRows => "artwork_image_missing".to_string(), _ => "archive_unavailable".to_string() })?
     };
-    let original = crate::media::read_media_file(&db.directory, &relative).map_err(|_| "artwork_image_missing".to_string())?;
-    if format!("{:x}", Sha256::digest(&original)) != expected { return Err("review_changed".into()); }
-    let encoded = crate::imaging::export(&original, false, 90, Some(IMAGE_MAX_SIDE), Some(IMAGE_MAX_SIDE)).map_err(|_| "artwork_image_invalid".to_string())?;
-    if encoded.bytes.len() > MAX_IMAGE_UPLOAD { return Err("artwork_image_too_large".into()); }
-    Ok(encoded.bytes)
+    reencode_archive_image(db, &relative, Some(expected))
 }
 
 /// Uploads one image to the artist's private staging area (POST /api/artist/images).
@@ -648,6 +648,7 @@ pub(crate) async fn send_image(client: &reqwest::Client, endpoints: &Endpoints, 
         return Err("artwork_image_too_large".into());
     }
     let response = client.post(format!("{}/api/artist/images", endpoints.auctions))
+        .timeout(IMAGE_UPLOAD_TIMEOUT)
         .header("Content-Type", "image/jpeg")
         .header("Accept", "application/json")
         .header("Authorization", format!("Bearer {bearer}"))
@@ -737,12 +738,12 @@ fn management_url(endpoints: &Endpoints) -> String { format!("{}/manage/", endpo
 /// Uploads the main image of one archive artwork for an auction; the answer carries the staged image id.
 #[tauri::command]
 pub async fn auction_upload_artwork_image(session: tauri::State<'_, AuctionSession>, db: tauri::State<'_, crate::db::Database>,
-    artwork_id: String) -> Result<ApiResponse, String> {
+    artwork_id: String, expected_digest: Option<String>) -> Result<ApiResponse, String> {
     let endpoints = Endpoints::current().ok_or_else(|| "auctions_not_available".to_string())?;
     let Some(bearer) = refresh_if_needed(&session,&endpoints).await else {
         return Ok(ApiResponse { status: 401, body: serde_json::json!({ "error": "sign_in_required" }) });
     };
-    let jpeg = artwork_image_for_upload(&db, &artwork_id)?;
+    let jpeg = artwork_image_for_upload(&db, &artwork_id, expected_digest.as_deref())?;
     let client = http_client(&endpoints)?;
     let response = send_image(&client, &endpoints, &bearer, jpeg).await?;
     if response.status == 401 {
@@ -1214,18 +1215,20 @@ mod tests {
         std::fs::write(dir.path().join("archive").join("media").join("opera.jpg"), &original).unwrap();
         db.conn.lock().unwrap().execute("INSERT INTO artworks(id,code,title,image_path,created_at,updated_at)
             VALUES('art-1','A-1','Opera','media/opera.jpg','t','t')", []).unwrap();
-        let sent = artwork_image_for_upload(&db, "art-1").unwrap();
+        let sent = artwork_image_for_upload(&db, "art-1", None).unwrap();
         let decoded = image::load_from_memory(&sent).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (2400, 1200), "longest side 2400 px");
         assert!(!sent.windows(10).any(|w| w == b"GPS-SECRET"), "no metadata leaves the computer");
         assert_eq!(std::fs::read(dir.path().join("archive").join("media").join("opera.jpg")).unwrap(), original, "the original is untouched");
-        assert_eq!(artwork_image_for_upload(&db, "missing").unwrap_err(), "artwork_not_found");
-        assert_eq!(artwork_image_for_upload(&db, "../art-1").unwrap_err(), "artwork_not_found");
+        assert_eq!(artwork_image_for_upload(&db, "missing", None).unwrap_err(), "artwork_not_found");
+        assert_eq!(artwork_image_for_upload(&db, "../art-1", None).unwrap_err(), "artwork_not_found");
         db.conn.lock().unwrap().execute("INSERT INTO artworks(id,code,title,created_at,updated_at)
             VALUES('art-2','A-2','Senza foto','t','t')", []).unwrap();
-        assert_eq!(artwork_image_for_upload(&db, "art-2").unwrap_err(), "artwork_image_missing");
+        assert_eq!(artwork_image_for_upload(&db, "art-2", None).unwrap_err(), "artwork_image_missing");
         db.conn.lock().unwrap().execute("INSERT INTO artwork_images(id,artwork_id,image_path,created_at) VALUES('photo-1','art-1','media/opera.jpg','t')", []).unwrap();
         let digest = format!("{:x}", Sha256::digest(&original));
+        assert_eq!(artwork_image_for_upload(&db, "art-1", Some(&digest)).unwrap(), sent);
+        assert_eq!(artwork_image_for_upload(&db, "art-1", Some(&"0".repeat(64))).unwrap_err(), "review_changed");
         let gallery = gallery_image_for_upload(&db, "art-1", "photo-1", &digest).unwrap();
         assert!(!gallery.windows(10).any(|w| w == b"GPS-SECRET"));
         assert_eq!(gallery_image_for_upload(&db, "art-1", "photo-1", &"0".repeat(64)).unwrap_err(), "review_changed");
@@ -1235,7 +1238,7 @@ mod tests {
         db.conn.lock().unwrap().execute("INSERT INTO artworks(id,code,title,image_path,created_at,updated_at) VALUES('legacy:17','A-17','Opera','media/opera.jpg','t','t')", []).unwrap();
         std::fs::write(dir.path().join("archive").join("media").join("legacy.jpg"), &original).unwrap();
         db.conn.lock().unwrap().execute("INSERT INTO artwork_images(id,artwork_id,image_path,created_at) VALUES('photo-legacy','legacy:17','media/legacy.jpg','t')", []).unwrap();
-        assert!(artwork_image_for_upload(&db, "legacy:17").is_ok());
+        assert!(artwork_image_for_upload(&db, "legacy:17", None).is_ok());
         assert!(gallery_image_for_upload(&db, "legacy:17", "photo-legacy", &digest).is_ok());
         assert_eq!(gallery_image_for_upload(&db, "legacy:18", "photo-legacy", &digest).unwrap_err(), "artwork_image_missing");
         std::fs::write(dir.path().join("archive").join("media").join("legacy-detail.jpg"), &original).unwrap();
@@ -1245,11 +1248,11 @@ mod tests {
         assert_eq!(gallery_image_for_upload(&db, "art-1", "foto:particolare-é", &digest).unwrap_err(), "artwork_image_missing");
         assert_eq!(gallery_image_for_upload(&db, "legacy:17", "foto:particolare-é", &"0".repeat(64)).unwrap_err(), "review_changed");
         assert_eq!(gallery_image_for_upload(&db, "legacy:17", "foto:\0id", &digest).unwrap_err(), "artwork_image_missing");
-        assert_eq!(artwork_image_for_upload(&db, "legacy:\0id").unwrap_err(), "artwork_not_found");
+        assert_eq!(artwork_image_for_upload(&db, "legacy:\0id", None).unwrap_err(), "artwork_not_found");
     }
 
     #[test]
-    fn image_upload_posts_the_jpeg_bytes_with_the_bearer() {
+    fn image_upload_posts_the_jpeg_bytes_with_the_bearer_and_a_longer_timeout() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = thread::spawn(move || {
@@ -1267,12 +1270,14 @@ mod tests {
                 }
                 if read == 0 { break; }
             }
+            thread::sleep(Duration::from_millis(75));
             let body = format!("{{\"imageId\":\"{}\",\"width\":4,\"height\":3}}", "a".repeat(64));
             stream.write_all(format!("HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
             request
         });
         let endpoints = Endpoints { studio: format!("http://127.0.0.1:{port}"), auctions: format!("http://127.0.0.1:{port}") };
-        let client = http_client(&endpoints).unwrap();
+        crypto_provider();
+        let client = reqwest::Client::builder().timeout(Duration::from_millis(25)).build().unwrap();
         let jpeg = vec![0xFF, 0xD8, 0xFF, 0x00, 0x01, 0x02, 0xFF, 0xD9];
         let response = tauri::async_runtime::block_on(send_image(&client, &endpoints, "aaa.bbb.ccc", jpeg.clone())).unwrap();
         assert_eq!(response.status, 201);

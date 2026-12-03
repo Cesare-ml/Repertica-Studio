@@ -80,8 +80,10 @@ export function createNativeConnection(invoke: Invoke) {
     },
     /** Uploads the main image of an archive artwork, re-encoded natively without metadata (staged on the server
      * for 24 hours). A native error (string) is thrown as is: no image, invalid image, network. */
-    async uploadArtworkImage(artworkId: string): Promise<{ status: number; imageId: string | null; error: string | null }> {
-      return parseUpload(await invoke('auction_upload_artwork_image', { artworkId }));
+    async uploadArtworkImage(artworkId: string, expectedDigest?: string): Promise<{ status: number; imageId: string | null; error: string | null }> {
+      return parseUpload(await invoke('auction_upload_artwork_image', {
+        artworkId, ...(expectedDigest ? { expectedDigest } : {}),
+      }));
     },
     /** Native archive resolves the UUID and, only when present, its Online mapping. */
     async artworkIdentity(artworkId:string):Promise<{localId:string;onlineId:string|null}> {

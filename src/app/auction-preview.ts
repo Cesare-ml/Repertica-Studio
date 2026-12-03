@@ -101,7 +101,20 @@ export function publicArtworkFrom(artwork: { year?: string | null; technique?: s
 
 /** What goes with the publication besides the draft: the staged main image and the public artwork details. */
 export const MAX_AUCTION_GALLERY = 20;
-export interface PublicationMedia { readonly mainImageId: string; readonly galleryImageIds?: readonly string[]; readonly artwork: PublicArtwork | null }
+export interface PublicationMedia {
+  readonly mainImageId: string;
+  readonly galleryImageIds?: readonly string[];
+  readonly artwork: PublicArtwork | null;
+  readonly titleEn?: string | null;
+}
+
+export function publicAuctionTitleEn(value: string | null | undefined): string | null {
+  const title = value?.trim() || null;
+  if (title && (title.length > 160 || /[\u0000-\u001f\u007f\ud800-\udfff]/u.test(title))) {
+    throw new Error('invalid_english_title');
+  }
+  return title;
+}
 
 export interface PreparedPreview {
   readonly artworkId: string;
@@ -192,6 +205,7 @@ export function preparePreview(draft: AuctionDraft, tenantId: string, idempotenc
       || media.galleryImageIds.some(id => !/^[a-f0-9]{64}$/.test(id))
       || new Set([media.mainImageId, ...media.galleryImageIds]).size !== media.galleryImageIds.length + 1)) throw new Error('image_required');
   const artwork = media?.artwork ? Object.fromEntries(Object.entries(media.artwork).filter(([, v]) => v !== null)) : null;
+  const titleEn = publicAuctionTitleEn(media?.titleEn);
   const auctionId = `auc-${idempotencyKey}`;
   // Explicit allowlist: never spread the draft or the artwork into a network payload.
   // In this endpoint the server expects epoch milliseconds (UTC) and cents; currency is always EUR.
@@ -199,7 +213,7 @@ export function preparePreview(draft: AuctionDraft, tenantId: string, idempotenc
   const body = JSON.stringify({
     auction: { id: auctionId, tenantId, startsAt: start, endsAt: end,
       startingAmount, incrementAmount: cents(draft.minimumIncrementAmount), ...(reserve === null ? {} : { reserveAmount: reserve }) },
-    details: { title: draft.title.trim(), description: draft.description.trim() },
+    details: { title: draft.title.trim(), description: draft.description.trim(), ...(titleEn ? { titleEn } : {}) },
     ...(identity ? {localArtworkId:identity.localId,...(identity.onlineId ? {studioArtworkId:identity.onlineId} : {})} : {}),
     terms,
     ...(personalSite ? { personalSite: { site: personalSite.slug, alsoRepertica: personalSite.alsoRepertica } } : {}),
@@ -217,13 +231,16 @@ export interface ReviewRow { readonly field: string; readonly value: string }
  * The tenant is a placeholder (assigned by the server after sign-in) and is not listed.
  * Nothing is persisted or transmitted. Throws the validation error code of preparePreview.
  */
-export function reviewRows(draft: AuctionDraft, now: number = Date.now(), artwork: PublicArtwork | null = null): ReviewRow[] {
+export function reviewRows(draft: AuctionDraft, now: number = Date.now(), artwork: PublicArtwork | null = null,
+  archiveTitleEn?: string | null): ReviewRow[] {
   const prepared = preparePreview(draft, 'review-offline', 'review-offline-0123456789', now);
+  const titleEn = publicAuctionTitleEn(archiveTitleEn);
   const body = JSON.parse(prepared.body) as { auction: Record<string, number | string>; details: Record<string, string>;
     terms: { artistEmail: string; winner: { mode: WinnerMode; subject?: string; body?: string }; payment: { windowHours: number; ifUnpaid: IfUnpaid }; test?: boolean } };
   // Exactly the fields of the request; tenant and generated id are assigned at sign-in / send time.
   return [
     { field: 'title', value: body.details['title'] },
+    ...(titleEn ? [{ field: 'titleEn', value: titleEn }] : []),
     { field: 'description', value: body.details['description'] },
     { field: 'startsAt', value: new Date(body.auction['startsAt'] as number).toISOString() },
     { field: 'endsAt', value: new Date(body.auction['endsAt'] as number).toISOString() },

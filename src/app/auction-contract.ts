@@ -39,6 +39,8 @@ export interface AuctionSummary {
   readonly personalSite?: { readonly host: string; readonly alsoRepertica: boolean };
   readonly slug: string;
   readonly title: string;
+  /** Omitted by servers that predate bilingual auction titles. */
+  readonly titleEn?: string | null;
   readonly description: string;
   readonly closedWithoutAward: boolean;
   readonly closedAt: string | null;
@@ -142,6 +144,7 @@ export function parseAuction(input: unknown): AuctionSummary {
     typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : fail());
   return Object.freeze({
     auctionId: id(o['auctionId']), tenantId: id(o['tenantId']), slug: text(o['slug'], 100), title: text(o['title'], 160),
+    ...(o['titleEn'] !== undefined ? { titleEn: nullable(o['titleEn'], v => text(v, 160)) } : {}),
     description: o['description'] === undefined ? '' : text(o['description'], 1500, 0),
     closedWithoutAward: o['closedWithoutAward'] === undefined ? false : bool(o['closedWithoutAward']),
     closedAt: o['closedAt'] === undefined ? null : utcInstant(o['closedAt']),

@@ -26,3 +26,12 @@ export function auctionGallerySelection(artwork: Artwork, images: readonly Galle
 export function auctionGalleryFingerprint(ids: readonly string[], images: readonly GalleryImage[]): string {
   return JSON.stringify(ids.map(id => { const photo=images.find(image=>image.id===id); if (!photo) throw new Error('review_changed'); return [id,photo.image_path]; }));
 }
+
+/** Hash the same local bytes we display, so native upload can reject a changed file. */
+export async function auctionImageDigest(data: string): Promise<string> {
+  const base64 = data.split(',')[1];
+  if (!base64) throw new Error('artwork_image_missing');
+  const raw = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
+  const hash = await crypto.subtle.digest('SHA-256', raw);
+  return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('');
+}
