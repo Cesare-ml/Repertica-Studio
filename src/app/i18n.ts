@@ -5,6 +5,15 @@
  */
 export type AppLanguage = 'it' | 'en' | 'es' | 'fr' | 'de';
 const EN: Record<string,string> = {
+  'Rimuovi dalla lista delle richieste': 'Remove from request list',
+  'La richiesta potrebbe essere già stata applicata, anche se non hai ricevuto conferma. Può riguardare un altro profilo. Rimuoverla dalla lista non annulla né ripete l’operazione. Aggiorna i dati dell’asta con il profilo corretto prima di riprovare. Vuoi continuare?': 'The request may already have been applied even though you received no confirmation. It may belong to another profile. Removing it from the list neither cancels nor repeats it. Refresh the auction using the correct profile before trying again. Continue?',
+  'Richiesta rimossa dalla lista; esito non verificato. Aggiorna i dati dell’asta con il profilo corretto.': 'Request removed from the list; outcome not verified. Refresh the auction using the correct profile.',
+  'Questa asta di prova non è disponibile per il tuo account. Aggiorna i dati.': 'This test auction is unavailable to your account. Refresh the data.',
+  'Dichiara prova fittizia': 'Declare fictional test',
+  'Usa questa scelta solo se la prova non rappresenta alcuna opera reale. Le offerte e le email possono funzionare davvero.': 'Use this only if the test does not represent any real artwork. Bids and emails can still work for real.',
+  'La dichiarazione è definitiva. Se la prova rappresenta un’opera reale, collega invece la relativa scheda.': 'This declaration is final. If the test represents a real artwork, link its record instead.',
+  'Confermi che questa prova è interamente fittizia e non rappresenta alcuna opera reale? La dichiarazione è definitiva.': 'Do you confirm that this test is entirely fictional and represents no real artwork? This declaration is final.',
+  'Prova fittizia dichiarata.': 'Fictional test declared.',
   'L’opera non è disponibile per questo periodo. Chiedi al responsabile delle prove o al proprietario di verificare.': 'The artwork is unavailable for this period. Ask the test administrator or owner to check.',
   'Collega alle rispettive opere le aste attive non ancora collegate nello stesso periodo. Se non vedi una prova, chiedi al responsabile delle prove o al proprietario di riconciliarla.': 'Link any unlinked active auctions in the same period to their artworks. If you cannot see a test, ask the test administrator or owner to reconcile it.',
   'Per una prova senza scheda opera serve dichiarare esplicitamente che è interamente fittizia.': 'A test without an artwork record requires an explicit declaration that it is entirely fictional.',
@@ -1400,6 +1409,15 @@ const EN: Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Early twentieth-century floral style: vines, flowers and the artwork under an arch.",
 };
 const ES:Record<string,string> = {
+  'Rimuovi dalla lista delle richieste': 'Quitar de la lista de solicitudes',
+  'La richiesta potrebbe essere già stata applicata, anche se non hai ricevuto conferma. Può riguardare un altro profilo. Rimuoverla dalla lista non annulla né ripete l’operazione. Aggiorna i dati dell’asta con il profilo corretto prima di riprovare. Vuoi continuare?': 'Es posible que la solicitud ya se haya aplicado aunque no hayas recibido confirmación. Puede pertenecer a otro perfil. Quitarla de la lista no cancela ni repite la operación. Actualiza la subasta con el perfil correcto antes de volver a intentarlo. ¿Continuar?',
+  'Richiesta rimossa dalla lista; esito non verificato. Aggiorna i dati dell’asta con il profilo corretto.': 'Solicitud quitada de la lista; resultado sin verificar. Actualiza la subasta con el perfil correcto.',
+  'Questa asta di prova non è disponibile per il tuo account. Aggiorna i dati.': 'Esta subasta de prueba no está disponible para tu cuenta. Actualiza los datos.',
+  'Dichiara prova fittizia': 'Declarar prueba ficticia',
+  'Usa questa scelta solo se la prova non rappresenta alcuna opera reale. Le offerte e le email possono funzionare davvero.': 'Usa esta opción solo si la prueba no representa ninguna obra real. Las pujas y los correos pueden funcionar de verdad.',
+  'La dichiarazione è definitiva. Se la prova rappresenta un’opera reale, collega invece la relativa scheda.': 'La declaración es definitiva. Si la prueba representa una obra real, vincula su ficha.',
+  'Confermi che questa prova è interamente fittizia e non rappresenta alcuna opera reale? La dichiarazione è definitiva.': '¿Confirmas que esta prueba es completamente ficticia y no representa ninguna obra real? La declaración es definitiva.',
+  'Prova fittizia dichiarata.': 'Prueba ficticia declarada.',
   'L’opera non è disponibile per questo periodo. Chiedi al responsabile delle prove o al proprietario di verificare.': 'La obra no está disponible para este periodo. Pide al responsable de las pruebas o al propietario que lo compruebe.',
   'Collega alle rispettive opere le aste attive non ancora collegate nello stesso periodo. Se non vedi una prova, chiedi al responsabile delle prove o al proprietario di riconciliarla.': 'Vincula las subastas activas sin vincular del mismo periodo a sus obras. Si no ves una prueba, pide al responsable de las pruebas o al propietario que la concilie.',
   'Per una prova senza scheda opera serve dichiarare esplicitamente che è interamente fittizia.': 'Una prueba sin ficha de obra requiere declarar expresamente que es completamente ficticia.',
@@ -2349,6 +2367,15 @@ const ES:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Estilo floral de principios del siglo XX: tallos, flores y la obra bajo un arco.",
 };
 const FR:Record<string,string> = {
+  'Rimuovi dalla lista delle richieste': 'Retirer de la liste des demandes',
+  'La richiesta potrebbe essere già stata applicata, anche se non hai ricevuto conferma. Può riguardare un altro profilo. Rimuoverla dalla lista non annulla né ripete l’operazione. Aggiorna i dati dell’asta con il profilo corretto prima di riprovare. Vuoi continuare?': 'La demande a peut-être déjà été appliquée sans confirmation reçue. Elle peut concerner un autre profil. La retirer de la liste n’annule ni ne répète l’opération. Actualisez la vente avec le bon profil avant de réessayer. Continuer ?',
+  'Richiesta rimossa dalla lista; esito non verificato. Aggiorna i dati dell’asta con il profilo corretto.': 'Demande retirée de la liste ; résultat non vérifié. Actualisez la vente avec le bon profil.',
+  'Questa asta di prova non è disponibile per il tuo account. Aggiorna i dati.': 'Cette vente de test n’est pas disponible pour votre compte. Actualisez les données.',
+  'Dichiara prova fittizia': 'Déclarer un test fictif',
+  'Usa questa scelta solo se la prova non rappresenta alcuna opera reale. Le offerte e le email possono funzionare davvero.': 'Utilisez ce choix uniquement si le test ne représente aucune œuvre réelle. Les enchères et les e-mails peuvent réellement fonctionner.',
+  'La dichiarazione è definitiva. Se la prova rappresenta un’opera reale, collega invece la relativa scheda.': 'La déclaration est définitive. Si le test représente une œuvre réelle, associez plutôt sa fiche.',
+  'Confermi che questa prova è interamente fittizia e non rappresenta alcuna opera reale? La dichiarazione è definitiva.': 'Confirmez-vous que ce test est entièrement fictif et ne représente aucune œuvre réelle ? La déclaration est définitive.',
+  'Prova fittizia dichiarata.': 'Test fictif déclaré.',
   'L’opera non è disponibile per questo periodo. Chiedi al responsabile delle prove o al proprietario di verificare.': 'L’œuvre n’est pas disponible pour cette période. Demandez au responsable des tests ou au propriétaire de vérifier.',
   'Collega alle rispettive opere le aste attive non ancora collegate nello stesso periodo. Se non vedi una prova, chiedi al responsabile delle prove o al proprietario di riconciliarla.': 'Associez les enchères actives non liées de la même période à leurs œuvres. Si vous ne voyez pas un test, demandez au responsable des tests ou au propriétaire de le rapprocher.',
   'Per una prova senza scheda opera serve dichiarare esplicitamente che è interamente fittizia.': 'Un test sans fiche d’œuvre exige une déclaration explicite indiquant qu’il est entièrement fictif.',
@@ -3301,6 +3328,15 @@ const FR:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Style floral du début du XXe siècle : rinceaux, fleurs et œuvre sous une arche.",
 };
 const DE:Record<string,string> = {
+  'Rimuovi dalla lista delle richieste': 'Aus der Anfragenliste entfernen',
+  'La richiesta potrebbe essere già stata applicata, anche se non hai ricevuto conferma. Può riguardare un altro profilo. Rimuoverla dalla lista non annulla né ripete l’operazione. Aggiorna i dati dell’asta con il profilo corretto prima di riprovare. Vuoi continuare?': 'Die Anfrage wurde möglicherweise bereits ausgeführt, obwohl keine Bestätigung eingegangen ist. Sie kann ein anderes Profil betreffen. Das Entfernen aus der Liste storniert oder wiederholt den Vorgang nicht. Aktualisieren Sie die Auktion mit dem richtigen Profil, bevor Sie es erneut versuchen. Fortfahren?',
+  'Richiesta rimossa dalla lista; esito non verificato. Aggiorna i dati dell’asta con il profilo corretto.': 'Anfrage aus der Liste entfernt; Ergebnis ungeprüft. Aktualisieren Sie die Auktion mit dem richtigen Profil.',
+  'Questa asta di prova non è disponibile per il tuo account. Aggiorna i dati.': 'Diese Testauktion ist für Ihr Konto nicht verfügbar. Aktualisieren Sie die Daten.',
+  'Dichiara prova fittizia': 'Fiktiven Test erklären',
+  'Usa questa scelta solo se la prova non rappresenta alcuna opera reale. Le offerte e le email possono funzionare davvero.': 'Wählen Sie dies nur, wenn der Test kein reales Werk darstellt. Gebote und E-Mails können tatsächlich funktionieren.',
+  'La dichiarazione è definitiva. Se la prova rappresenta un’opera reale, collega invece la relativa scheda.': 'Die Erklärung ist endgültig. Wenn der Test ein reales Werk darstellt, ordnen Sie stattdessen den Werkdatensatz zu.',
+  'Confermi che questa prova è interamente fittizia e non rappresenta alcuna opera reale? La dichiarazione è definitiva.': 'Bestätigen Sie, dass dieser Test vollständig fiktiv ist und kein reales Werk darstellt? Die Erklärung ist endgültig.',
+  'Prova fittizia dichiarata.': 'Fiktiver Test erklärt.',
   'L’opera non è disponibile per questo periodo. Chiedi al responsabile delle prove o al proprietario di verificare.': 'Das Werk ist für diesen Zeitraum nicht verfügbar. Bitten Sie die für Tests verantwortliche Person oder den Eigentümer um Prüfung.',
   'Collega alle rispettive opere le aste attive non ancora collegate nello stesso periodo. Se non vedi una prova, chiedi al responsabile delle prove o al proprietario di riconciliarla.': 'Ordnen Sie aktive, noch nicht zugeordnete Auktionen im selben Zeitraum ihren Werken zu. Wenn Sie einen Test nicht sehen, bitten Sie die für Tests verantwortliche Person oder den Eigentümer um Zuordnung.',
   'Per una prova senza scheda opera serve dichiarare esplicitamente che è interamente fittizia.': 'Für einen Test ohne Werkdatensatz muss ausdrücklich erklärt werden, dass er vollständig fiktiv ist.',

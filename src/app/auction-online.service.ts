@@ -16,7 +16,7 @@ import { createNativeConnection, parseTestCapability, type ConnectionStatus, typ
 import { MAX_AUCTION_GALLERY, publicationChannel, preparePreview, publicArtworkFrom, type AuctionDestination, type AuctionDraft } from './auction-preview';
 import { dropPublication, loadPublications, newIdempotencyKey, recordPublication, type KeyValueStore,
   type PendingPublication } from './auction-publications';
-import { clearAuctionChange, readAuctionChange, saveAuctionChange, type PendingAuctionChange } from './auction-change-journal';
+import { archiveUncertainAuctionChange, clearAuctionChange, readAuctionChange, saveAuctionChange, type PendingAuctionChange } from './auction-change-journal';
 import type { SiteCertificate } from './models';
 
 const OFFLINE: ConnectionStatus = { available: false, signedIn: false, expiresInSeconds: null, development: false, signingIn: false };
@@ -265,7 +265,8 @@ export class AuctionOnlineService {
 
   async changeAuction(auctionId: string, kind: PendingAuctionChange['kind'], body: object): Promise<{ status:number; error:string|null; version:number|null }> {
     const store = this.store;
-    if (!store || !this.tenantId || !this.canPublish || (!['gallery','artwork-reference'].includes(kind) && !this.selectedTenant?.personalSite)) throw new Error('storage_unavailable');
+    if (!store || !this.tenantId || !this.canPublish || (!['gallery','artwork-reference','fictional-test'].includes(kind) && !this.selectedTenant?.personalSite)) throw new Error('storage_unavailable');
+    if (kind === 'fictional-test' && this.testCapability !== true) throw new Error('test_auction_not_authorized');
     if (this.pendingChange) throw new Error('change_pending');
     const entry:PendingAuctionChange = { tenantId:this.tenantId, auctionId, kind, key:newIdempotencyKey(), body:JSON.stringify(body) };
     saveAuctionChange(store, entry);
@@ -276,7 +277,8 @@ export class AuctionOnlineService {
   async retryChange(): Promise<{ status:number; error:string|null; version:number|null }> {
     const entry = this.pendingChange, store = this.store;
     if (!entry || !store) throw new Error('storage_unavailable');
-    if (entry.tenantId !== this.tenantId || !this.canPublish || (!['gallery','artwork-reference'].includes(entry.kind) && !this.selectedTenant?.personalSite)) throw new Error('tenant_changed');
+    if (entry.kind === 'fictional-test' && !(await this.refreshTestCapability())) throw new Error('test_auction_not_authorized');
+    if (entry.tenantId !== this.tenantId || !this.canPublish || (!['gallery','artwork-reference','fictional-test'].includes(entry.kind) && !this.selectedTenant?.personalSite)) throw new Error('tenant_changed');
     const response = await this.native.port({ method:'POST', path:`/api/artist/auctions/${entry.auctionId}/${entry.kind}`,
       headers:{ 'Content-Type':'application/json', Accept:'application/json', 'Idempotency-Key':entry.key }, body:entry.body });
     const value = response.body && typeof response.body === 'object' && !Array.isArray(response.body)
@@ -297,6 +299,13 @@ export class AuctionOnlineService {
   confirmChange(): void {
     const store=this.store; if (!store) throw new Error('storage_unavailable');
     clearAuctionChange(store); this.pendingChange=null;
+  }
+
+  archiveUncertainChange(entry:PendingAuctionChange):void {
+    const store=this.store;
+    if (!store || this.pendingChange!==entry) throw new Error('change_pending');
+    archiveUncertainAuctionChange(store,entry);
+    this.pendingChange=null;
   }
 
   private async send(entry: Omit<PendingPublication, 'operation'> & { operation: PendingPublication['operation'] | null }): Promise<OperationOutcome> {

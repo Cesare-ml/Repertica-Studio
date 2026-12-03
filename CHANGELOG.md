@@ -3,6 +3,7 @@
 ## 0.1.16 · 3 dicembre 2026
 
 - Spiega come risolvere i conflitti e collegare le aste precedenti alle opere, senza mostrare dati di aste private.
+- Per le aste di prova autorizzate, permette di collegare un’opera reale oppure dichiarare esplicitamente che la prova non rappresenta alcuna opera reale.
 
 ## 0.1.15 · 3 dicembre 2026
 
