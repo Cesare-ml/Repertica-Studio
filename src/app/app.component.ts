@@ -99,7 +99,11 @@ export class AppComponent implements OnInit {
     return imported ? this.tr(imported) : this.tr(statusLabels[artwork.status]);
   }
   appVersion = '0.1.0';
-  readonly settingsTabs = SETTINGS_TABS;
+  get settingsTabs(): readonly SettingsTabInfo[] { return SETTINGS_TABS.filter(tab => tab.id !== 'ai' || this.ai.ready); }
+  welcome = true;
+  accountChecking = true;
+  accountBusy = false;
+  accountError = '';
   settingsTab: SettingsTab = 'profile';
   /** Figures from the background mail check; the badge in the menu shows the unread total. */
   mailSync: MailSyncState | null = null;
@@ -354,6 +358,19 @@ export class AppComponent implements OnInit {
       this.languageChoice = stored.ui_language ?? 'system';
       this.applyLanguage(chooseLanguage(stored.ui_language ?? system ?? navigator.language));
       this.initialized = true;
+      this.auctionOnline.sessionChanges.subscribe(() => {
+        if (!this.ai.ready) this.clearExperimentalUi();
+        this.change.detectChanges();
+        void this.ai.refresh().then(() => {
+          if (!this.ai.ready) this.clearExperimentalUi();
+          this.change.detectChanges();
+        });
+      });
+      // Restore a saved session, but do not require a network account to use the archive.
+      try { await this.auctionOnline.refreshStatus(); } catch { /* Offline remains available. */ }
+      this.welcome = !this.auctionOnline.status.signedIn;
+      this.accountChecking = false;
+      this.change.detectChanges();
       this.showGuide = !this.guideDismissed();
       try { this.codePolicy = await api.getArchiveCodePolicy(); } catch { /* keep defaults */ }
       await this.loadAllocationPlan();
@@ -369,20 +386,59 @@ export class AppComponent implements OnInit {
       void listen<MailSyncState>('mail-status', event => this.onMailStatus(event.payload)).catch(() => undefined);
       void api.mailSyncState().then(state => this.onMailStatus({ ...state, fresh: [] })).catch(() => undefined);
       await this.refresh();
-      this.auctionOnline.initialize();
-      // The AI buttons appear only for an account the service accepts.
+      if (!this.welcome) this.auctionOnline.initialize();
       void this.ai.refresh().then(() => this.change.detectChanges());
       void this.startUpdates();
     } catch (error) {
       this.errorMessage = this.error(error);
+      this.accountChecking = false;
+      this.welcome = false;
       this.loading = false;
+    }
+  }
+  private clearExperimentalUi(): void {
+    this.aiArtwork = null;
+    if (this.settingsTab === 'ai') this.settingsTab = 'profile';
+    this.mcpSetup = null; this.mcpClients = [];
+    if (!this.auctionOnline.canPublishSiteCertificates) this.publishCertificateOnSite = false;
+  }
+  async signInAccount(): Promise<void> {
+    if (this.accountBusy || this.accountChecking) return;
+    this.accountBusy = true; this.accountError = '';
+    this.change.detectChanges();
+    try {
+      await this.auctionOnline.signIn();
+      if (this.auctionOnline.status.signedIn) {
+        this.welcome = false;
+        this.auctionOnline.initialize();
+        await this.ai.refresh();
+      }
+    } catch (error) {
+      this.accountError = this.error(error);
+      if (this.auctionOnline.status.signedIn) {
+        this.welcome = false;
+        this.auctionOnline.initialize();
+      }
+    } finally { this.accountBusy = false; this.change.detectChanges(); }
+  }
+  async useOffline(): Promise<void> {
+    if (this.accountChecking || this.accountBusy) return;
+    this.accountBusy = true;
+    try { await this.auctionOnline.signOut(); }
+    catch { /* The service has already hidden online capabilities. Local data remains usable. */ }
+    finally {
+      this.clearExperimentalUi();
+      this.welcome = false; this.accountBusy = false; this.accountError = '';
+      this.auctionOnline.initialize();
+      this.change.detectChanges();
     }
   }
   settingsTabInfo(id: SettingsTab): SettingsTabInfo { return SETTINGS_TABS.find(t => t.id === id) ?? SETTINGS_TABS[0]; }
   /** Open the Settings page on a given category. */
   goToSettings(tab: SettingsTab): void {
-    this.settingsTab = tab;
+    this.settingsTab = tab === 'ai' && !this.ai.ready ? 'profile' : tab;
     this.navigate('settings');
+    if (this.settingsTab === 'ai') void this.loadMcpSetup();
   }
   // ---------------------------------------------------------------- mail
   badge(count: number): string { return badgeText(count); }
@@ -493,7 +549,7 @@ export class AppComponent implements OnInit {
       this.artworkOrder = 'recent';
     }
     if (section === 'collectors') this.expandedCollectorId = null;
-    if (section === 'settings' && this.initialized) void this.loadMcpSetup();
+    if (section === 'settings' && this.initialized && this.ai.ready && this.settingsTab === 'ai') void this.loadMcpSetup();
   }
   private guideDismissed(): boolean {
     try { return localStorage.getItem(this.guideKey) === 'done'; } catch { return false; }
@@ -508,8 +564,11 @@ export class AppComponent implements OnInit {
     this.showGuide = true;
   }
   async loadMcpSetup(): Promise<void> {
+    if (!this.ai.ready) return;
+    const revision = this.auctionOnline.sessionRevision;
     try {
       const [setup, clients] = await Promise.all([api.mcpSetupInfo(), api.mcpClientsStatus()]);
+      if (!this.ai.ready || revision !== this.auctionOnline.sessionRevision) return;
       this.mcpSetup = setup;
       // Installed assistants first.
       this.mcpClients = [...clients].sort((a, b) => Number(b.appFound) - Number(a.appFound));
@@ -528,14 +587,14 @@ export class AppComponent implements OnInit {
     this.mcpClients = this.mcpClients.map(c => c.id === updated.id ? updated : c);
   }
   async connectClient(client: McpClientStatus): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || !this.ai.ready) return;
     if (!(await confirmed(this.tr('Verrà aggiunto Repertica Studio alla configurazione di') + ' ' + client.name + '. ' + this.tr('Il file modificato è:') + '\n\n' + client.configPath +
         '\n\n' + this.tr('Una copia del file originale viene conservata accanto ad esso. Continuare?')))) return;
     await this.run(async () => { this.replaceClient(await api.mcpClientConfigure(client.id)); },
       this.tr('Collegamento completato: riavvia l’assistente'));
   }
   async disconnectClient(client: McpClientStatus): Promise<void> {
-    if (this.busy) return;
+    if (this.busy || !this.ai.ready) return;
     await this.run(async () => { this.replaceClient(await api.mcpClientRemove(client.id)); },
       this.tr('Collegamento rimosso: riavvia l’assistente'));
   }
@@ -1001,7 +1060,7 @@ export class AppComponent implements OnInit {
     if(!(await confirmed(this.tr('Elimina') + ': '+e.description+'?')))return;
     await this.run(()=>api.deleteExpense(e.id),this.tr('Elimina'));
   }
-  openAi(artwork: Artwork): void { this.aiArtwork = artwork; }
+  openAi(artwork: Artwork): void { if (this.ai.ready) this.aiArtwork = artwork; }
   /** The assistant saved texts: read the archive again and keep it on the same artwork. */
   async aiSaved(): Promise<void> {
     const id = this.aiArtwork?.id;
@@ -2113,7 +2172,7 @@ export class AppComponent implements OnInit {
     if (this.busy) return null;
     this.busy = true; this.errorMessage = '';
     try {
-      if(this.publishCertificateOnSite&&!this.auctionOnline.canPublishSiteCertificates)throw new Error(this.tr('Accedi al profilo artista per collegare il certificato al sito.'));
+      if (!this.auctionOnline.canPublishSiteCertificates) this.publishCertificateOnSite = false;
       const c = await api.issueCertificate({...this.certificateDraft,site_tenant_id:this.publishCertificateOnSite?this.auctionOnline.tenantId:null});
       await this.auctionOnline.loadLocalSiteCertificates();
       if(this.publishCertificateOnSite)void this.auctionOnline.syncSiteCertificates();
@@ -2126,6 +2185,7 @@ export class AppComponent implements OnInit {
     } finally { this.busy = false; this.change.detectChanges(); }
   }
   async publishExistingCertificate(c:Certificate):Promise<void> {
+    if (!this.auctionOnline.canPublishSiteCertificates) return;
     try { await this.auctionOnline.queueSiteCertificate(c.id); this.notice=this.tr('Certificato preparato per la verifica sul sito.'); }
     catch { this.errorMessage=this.tr('Impossibile preparare il certificato per il sito.'); }
     this.change.detectChanges();
@@ -2160,11 +2220,13 @@ export class AppComponent implements OnInit {
     finally {this.busy=false;this.change.detectChanges();}
   }
   async openSiteCertificate(c:Certificate):Promise<void> {
+    if (!this.auctionOnline.canPublishSiteCertificates) return;
     try { await invoke('site_certificate_open',{certificateId:c.id}); }
     catch { this.errorMessage=this.tr('Impossibile aprire la verifica sul sito.'); }
     this.change.detectChanges();
   }
   async retrySiteCertificates():Promise<void> {
+    if (!this.auctionOnline.canPublishSiteCertificates) return;
     await this.auctionOnline.syncSiteCertificates();
     const pending=this.auctionOnline.siteCertificates.some(c=>c.tenantId===this.auctionOnline.tenantId&&c.state==='pending');
     this.notice=(this.auctionOnline.siteCertificateError||pending) ? this.tr('Pubblicazione non ancora confermata: riprova quando il servizio è disponibile.') : this.tr('Verifica delle pubblicazioni completata.');
