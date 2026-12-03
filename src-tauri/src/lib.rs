@@ -39,6 +39,9 @@ mod studio_download;
 mod auction_bid_cache;
 mod auction_device_session;
 mod site_certificates;
+// Internal foundation until an authenticated publication transport is available.
+#[allow(dead_code)]
+mod site_catalog;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
