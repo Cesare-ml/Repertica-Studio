@@ -149,10 +149,11 @@ fn check_batch_owner(body: &[u8], owner: &str) -> Result<(), String> {
 async fn get_catalog(client: &reqwest::Client, session: &AuctionSession, revision: u64,
     bearer: &str, path: &str, ids: Option<&str>) -> Result<Vec<u8>, String> {
     if !session.is_current(revision) { return Err("sign_in_required".into()); }
-    let mut request = client.get(format!("{}{path}", auction_online::STUDIO_ORIGIN))
-        .bearer_auth(bearer).header("Accept", "application/json");
-    if let Some(ids) = ids { request = request.query(&[("ids", ids)]); }
-    let mut reply = request.send().await.map_err(|_| "network_unavailable")?;
+    let mut url = reqwest::Url::parse(&format!("{}{path}", auction_online::STUDIO_ORIGIN))
+        .map_err(|_| "invalid_catalog_request")?;
+    if let Some(ids) = ids { url.query_pairs_mut().append_pair("ids", ids); }
+    let mut reply = client.get(url).bearer_auth(bearer).header("Accept", "application/json")
+        .send().await.map_err(|_| "network_unavailable")?;
     if reply.status() != reqwest::StatusCode::OK
         || !reply.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.split(';').next().is_some_and(|v| v.trim().eq_ignore_ascii_case("application/json"))) {
