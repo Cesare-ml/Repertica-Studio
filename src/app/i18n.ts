@@ -5,6 +5,10 @@
  */
 export type AppLanguage = 'it' | 'en' | 'es' | 'fr' | 'de';
 const EN: Record<string,string> = {
+  "Accedi o registrati": "Sign in or register",
+  "Utilizza offline": "Use offline",
+  "Verifica della sessione…": "Checking session…",
+  "Il tuo archivio artistico, anche senza Internet.": "Your artist archive, even without Internet.",
   "Assistente IA": "AI assistant",
   "IA": "AI",
   "Analisi, poesie e traduzioni con IA": "Analysis, poems and translations with AI",
@@ -1412,6 +1416,10 @@ const EN: Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Early twentieth-century floral style: vines, flowers and the artwork under an arch.",
 };
 const ES:Record<string,string> = {
+  "Accedi o registrati": "Iniciar sesión o registrarse",
+  "Utilizza offline": "Usar sin conexión",
+  "Verifica della sessione…": "Verificando la sesión…",
+  "Il tuo archivio artistico, anche senza Internet.": "Tu archivo artístico, incluso sin Internet.",
   "Assistente IA": "Asistente IA",
   "IA": "IA",
   "Analisi, poesie e traduzioni con IA": "Análisis, poemas y traducciones con IA",
@@ -2373,6 +2381,10 @@ const ES:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Estilo floral de principios del siglo XX: tallos, flores y la obra bajo un arco.",
 };
 const FR:Record<string,string> = {
+  "Accedi o registrati": "Se connecter ou s’inscrire",
+  "Utilizza offline": "Utiliser hors ligne",
+  "Verifica della sessione…": "Vérification de la session…",
+  "Il tuo archivio artistico, anche senza Internet.": "Vos archives artistiques, même sans Internet.",
   "Assistente IA": "Assistant IA",
   "IA": "IA",
   "Analisi, poesie e traduzioni con IA": "Analyses, poèmes et traductions avec l’IA",
@@ -3337,6 +3349,10 @@ const FR:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Style floral du début du XXe siècle : rinceaux, fleurs et œuvre sous une arche.",
 };
 const DE:Record<string,string> = {
+  "Accedi o registrati": "Anmelden oder registrieren",
+  "Utilizza offline": "Offline verwenden",
+  "Verifica della sessione…": "Sitzung wird geprüft…",
+  "Il tuo archivio artistico, anche senza Internet.": "Dein Kunstarchiv, auch ohne Internet.",
   "Assistente IA": "KI-Assistent",
   "IA": "KI",
   "Analisi, poesie e traduzioni con IA": "Analysen, Gedichte und Übersetzungen mit KI",

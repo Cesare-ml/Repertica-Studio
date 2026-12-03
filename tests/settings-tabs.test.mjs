@@ -23,7 +23,7 @@ function settingsMarkup() {
 test('the settings are grouped in seven categories, each with its own cards', () => {
   const markup = settingsMarkup();
   for (const [id, headings] of Object.entries(TABS)) {
-    const from = markup.indexOf(`*ngIf="settingsTab === '${id}'"`);
+    const from = markup.indexOf(id === 'ai' ? `*ngIf="settingsTab === 'ai' && ai.ready"` : `*ngIf="settingsTab === '${id}'"`);
     assert.ok(from > 0, `tab ${id}`);
     const next = markup.indexOf('class="settings-tab"', from + 10);
     const body = markup.slice(from, next > 0 ? next : undefined);
@@ -57,4 +57,32 @@ test('the page has an accessible category list and other screens open the right 
   const ts = get('src/app/app.component.ts');
   for (const id of Object.keys(TABS)) assert.ok(ts.includes(`id: '${id}'`), id);
   assert.match(ts, /goToSettings\(tab: SettingsTab\)/);
+});
+
+test('experimental UI is structurally removed instead of disabled', () => {
+  const markup = get('src/app/app.component.html');
+  const root = get('src/app/app.component.ts');
+  const ai = get('src/app/ai-studio.service.ts');
+  const auctions = get('src/app/auctions.component.ts');
+  assert.match(root, /SETTINGS_TABS\.filter\(tab => tab\.id !== 'ai' \|\| this\.ai\.ready\)/);
+  assert.match(markup, /settingsTab === 'ai' && ai\.ready/);
+  assert.match(markup, /ai\.ready && aiArtwork as permittedArtwork/);
+  assert.match(ai, /this\.online\.status\.signedIn && this\.checkedRevision === this\.online\.sessionRevision/);
+  assert.match(auctions, /\*ngIf="online\.canPublishPersonalSite && editing\.test !== true"/);
+  assert.match(auctions, /\*ngIf="online\.status\.signedIn && online\.testCapability === true"/);
+  // The localized rejection message belongs to the error map, not the visible controls.
+  // Preserve it for denied/stale requests while checking the actual Angular template.
+  const templateStart = auctions.indexOf('template: `');
+  const templateEnd = auctions.indexOf('styles: [`', templateStart);
+  assert.ok(templateStart >= 0 && templateEnd > templateStart);
+  const auctionTemplate = auctions.slice(templateStart, templateEnd);
+  assert.doesNotMatch(auctionTemplate, /Il tuo account non è abilitato alle aste di prova/);
+  assert.match(auctionTemplate, /<fieldset[^>]*\*ngIf="online\.status\.signedIn && online\.testCapability === true">[\s\S]*?name="auction-test"[\s\S]*?<\/fieldset>/);
+  assert.match(auctions, /if \(!this\.editing \|\| \(test && \(!this\.online\.status\.signedIn \|\| this\.online\.testCapability !== true\)\)\) return;/);
+});
+test('local archive is accessible independently of session restoration', () => {
+  const html = get('src/app/app.component.html');
+  assert.match(html, /class="welcome-screen" \*ngIf="welcome"/);
+  assert.match(html, /class="shell" \*ngIf="!welcome"/);
+  assert.match(html, /\(click\)="useOffline\(\)" \[disabled\]="accountBusy"/);
 });

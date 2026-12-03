@@ -88,6 +88,11 @@ pub struct AuctionSession {
 }
 
 impl AuctionSession {
+    pub(crate) fn revision(&self) -> u64 { self.generation.load(Ordering::SeqCst) }
+    pub(crate) fn is_current(&self, revision: u64) -> bool {
+        self.revision() == revision && self.bearer().is_some() && self.revision() == revision
+    }
+
     fn bearer(&self) -> Option<String> {
         let mut guard = self.token.lock().ok()?;
         match guard.as_ref() {

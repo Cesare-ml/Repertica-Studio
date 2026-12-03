@@ -566,7 +566,8 @@ pub struct McpSetup {
 
 /// Information shown in Settings so the user can register this server in an MCP client.
 #[tauri::command]
-pub fn mcp_setup_info(db: State<'_, Database>) -> Result<McpSetup, String> {
+pub async fn mcp_setup_info(session: State<'_, crate::auction_online::AuctionSession>, db: State<'_, Database>) -> Result<McpSetup, String> {
+    crate::ai_studio::require_ai_access(&session).await?;
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     Ok(McpSetup {
         command: display_path(&executable),

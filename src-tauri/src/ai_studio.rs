@@ -499,10 +499,22 @@ fn export_record(db: &Database, run_id: &str, destination: &std::path::Path) -> 
 #[derive(Serialize)]
 pub struct Status { state: &'static str, status: Option<Value> }
 
+/// All experimental native operations require a fresh, affirmative grant for this session.
+pub(crate) async fn require_ai_access(session: &AuctionSession) -> Result<(), String> {
+    let revision = session.revision();
+    let (status, body) = send(session, "GET", "/v1/status", None).await?;
+    if !session.is_current(revision) { return Err("sign_in_required".into()); }
+    if status != 200 || body.get("enabled").and_then(Value::as_bool) != Some(true) {
+        return Err("ai_not_enabled".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn ai_status(session: tauri::State<'_, AuctionSession>) -> Result<Status, String> {
+    let revision = session.revision();
     let state = match send(&session, "GET", "/v1/status", None).await {
-        Ok((200, body)) if body.get("enabled").and_then(Value::as_bool) == Some(true) => return Ok(Status { state: "ready", status: Some(body) }),
+        Ok((200, body)) if session.is_current(revision) && body.get("enabled").and_then(Value::as_bool) == Some(true) => return Ok(Status { state: "ready", status: Some(body) }),
         Ok((401, _)) => "signed_out",
         Ok((403, _)) => "not_enabled",
         _ => "unavailable",
@@ -535,12 +547,14 @@ fn artwork_ai(db: &Database, artwork_id: &str) -> Result<ArtworkAi, String> {
 }
 
 #[tauri::command]
-pub fn ai_artwork(db: tauri::State<'_, Database>, artwork_id: String) -> Result<ArtworkAi, String> {
+pub async fn ai_artwork(session: tauri::State<'_, AuctionSession>, db: tauri::State<'_, Database>, artwork_id: String) -> Result<ArtworkAi, String> {
+    require_ai_access(&session).await?;
     artwork_ai(&db, &artwork_id)
 }
 
 #[tauri::command]
 pub async fn ai_start(session: tauri::State<'_, AuctionSession>, db: tauri::State<'_, Database>, input: StartInput) -> Result<Run, String> {
+    require_ai_access(&session).await?;
     let request_id = Uuid::new_v4().to_string();
     let body = build_request(&db, &input, &request_id)?;
     create_run(&*db.conn.lock().map_err(err)?, &request_id, &input)?;
@@ -563,6 +577,7 @@ pub async fn ai_start(session: tauri::State<'_, AuctionSession>, db: tauri::Stat
 
 #[tauri::command]
 pub async fn ai_refresh(session: tauri::State<'_, AuctionSession>, db: tauri::State<'_, Database>, run_id: String) -> Result<Run, String> {
+    require_ai_access(&session).await?;
     let run = run_by_id(&*db.conn.lock().map_err(err)?, &run_id)?;
     if !["sending", "uncertain", "queued", "running"].contains(&run.status.as_str()) { return Ok(run); }
     let job_id = match run.job_id.clone() {
@@ -595,12 +610,14 @@ pub async fn ai_refresh(session: tauri::State<'_, AuctionSession>, db: tauri::St
 }
 
 #[tauri::command]
-pub fn ai_apply(db: tauri::State<'_, Database>, run_id: String, input: ApplyInput) -> Result<Run, String> {
+pub async fn ai_apply(session: tauri::State<'_, AuctionSession>, db: tauri::State<'_, Database>, run_id: String, input: ApplyInput) -> Result<Run, String> {
+    require_ai_access(&session).await?;
     apply_run(&db, &run_id, &input)
 }
 
 #[tauri::command]
-pub fn ai_discard(db: tauri::State<'_, Database>, run_id: String) -> Result<Run, String> {
+pub async fn ai_discard(session: tauri::State<'_, AuctionSession>, db: tauri::State<'_, Database>, run_id: String) -> Result<Run, String> {
+    require_ai_access(&session).await?;
     let conn = db.conn.lock().map_err(err)?;
     conn.execute("UPDATE artwork_ai_runs SET review='discarded',updated_at=?2 WHERE id=?1 AND review='pending'",
         params![run_id, Utc::now().to_rfc3339()]).map_err(err)?;
@@ -609,8 +626,9 @@ pub fn ai_discard(db: tauri::State<'_, Database>, run_id: String) -> Result<Run,
 
 /// Direct correction of a subtitle and poetic text, without any AI call.
 #[tauri::command]
-pub fn ai_save_text(db: tauri::State<'_, Database>, artwork_id: String, language: String, subtitle: Option<String>, poetic_text: Option<String>)
+pub async fn ai_save_text(session: tauri::State<'_, AuctionSession>, db: tauri::State<'_, Database>, artwork_id: String, language: String, subtitle: Option<String>, poetic_text: Option<String>)
     -> Result<(), String> {
+    require_ai_access(&session).await?;
     if !language_code(&language) { return Err("invalid_language".into()); }
     let subtitle = bounded(&subtitle, 400)?;
     let poem = bounded(&poetic_text, 8000)?;
@@ -622,7 +640,8 @@ pub fn ai_save_text(db: tauri::State<'_, Database>, artwork_id: String, language
 }
 
 #[tauri::command]
-pub fn ai_export_analysis(db: tauri::State<'_, Database>, run_id: String, destination: String) -> Result<(), String> {
+pub async fn ai_export_analysis(session: tauri::State<'_, AuctionSession>, db: tauri::State<'_, Database>, run_id: String, destination: String) -> Result<(), String> {
+    require_ai_access(&session).await?;
     export_record(&db, &run_id, std::path::Path::new(&destination))
 }
 

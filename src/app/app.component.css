@@ -447,3 +447,13 @@ td.money{color:#234f3c;font-weight:700;font-variant-numeric:tabular-nums}
 .pick{width:38px;padding-right:0;text-align:center}
 .pick input{width:16px;height:16px;cursor:pointer;accent-color:#37574a}
 .bulk-bar{display:flex;align-items:center;gap:12px;margin:0 0 12px;padding:10px 16px;background:#f3f4f0;border:1px solid #e5e8e1;border-radius:10px;font-size:13px}
+
+/* Account welcome: optional online services, local archive always available. */
+.welcome-screen{min-height:100vh;position:relative;display:grid;place-items:center;padding:32px 32px 90px;background:linear-gradient(135deg,#e4ece3,#f8f8f5 65%);box-sizing:border-box}
+.welcome-card{max-width:480px;width:100%;text-align:center;display:grid;justify-items:center;gap:18px;padding:40px 26px}
+.welcome-card h1{font-size:clamp(28px,4vw,40px)}
+.welcome-card p{color:#536b5b;margin:0;font-size:14px}
+.welcome-card p[role="alert"]{color:#8a463b}
+.welcome-card button{min-width:180px}
+.welcome-offline{position:absolute;bottom:30px;right:32px}
+@media print{.welcome-screen{display:none!important}}
