@@ -5,6 +5,12 @@
  */
 export type AppLanguage = 'it' | 'en' | 'es' | 'fr' | 'de';
 const EN: Record<string,string> = {
+  'Asta creata con successo': 'Auction created successfully',
+  'Asta di prova creata con successo': 'Test auction created successfully',
+  'Copia link': 'Copy link',
+  'Copia link del sito personale': 'Copy personal website link',
+  'Copia link di Repertica Auctions': 'Copy Repertica Auctions link',
+  'Link di condivisione non disponibile.': 'Sharing link unavailable.',
   'Accedi per gestire le pubblicazioni e consultare le offerte.': 'Sign in to manage listings and view bids.',
   'Puoi continuare a lavorare sulle bozze locali.': 'You can still work on your local drafts.',
   'Cerca per titolo': 'Search by title',
@@ -1450,6 +1456,12 @@ const EN: Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Early twentieth-century floral style: vines, flowers and the artwork under an arch.",
 };
 const ES:Record<string,string> = {
+  'Asta creata con successo': 'Subasta creada correctamente',
+  'Asta di prova creata con successo': 'Subasta de prueba creada correctamente',
+  'Copia link': 'Copiar enlace',
+  'Copia link del sito personale': 'Copiar enlace del sitio personal',
+  'Copia link di Repertica Auctions': 'Copiar enlace de Repertica Auctions',
+  'Link di condivisione non disponibile.': 'Enlace para compartir no disponible.',
   "Assistente IA": "Asistente IA",
   "IA": "IA",
   "Analisi, poesie e traduzioni con IA": "Análisis, poemas y traducciones con IA",
@@ -2411,6 +2423,12 @@ const ES:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Estilo floral de principios del siglo XX: tallos, flores y la obra bajo un arco.",
 };
 const FR:Record<string,string> = {
+  'Asta creata con successo': 'Enchère créée avec succès',
+  'Asta di prova creata con successo': 'Enchère de test créée avec succès',
+  'Copia link': 'Copier le lien',
+  'Copia link del sito personale': 'Copier le lien du site personnel',
+  'Copia link di Repertica Auctions': 'Copier le lien de Repertica Auctions',
+  'Link di condivisione non disponibile.': 'Lien de partage indisponible.',
   "Assistente IA": "Assistant IA",
   "IA": "IA",
   "Analisi, poesie e traduzioni con IA": "Analyses, poèmes et traductions avec l’IA",
@@ -3375,6 +3393,12 @@ const FR:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Style floral du début du XXe siècle : rinceaux, fleurs et œuvre sous une arche.",
 };
 const DE:Record<string,string> = {
+  'Asta creata con successo': 'Auktion erfolgreich erstellt',
+  'Asta di prova creata con successo': 'Testauktion erfolgreich erstellt',
+  'Copia link': 'Link kopieren',
+  'Copia link del sito personale': 'Link der persönlichen Website kopieren',
+  'Copia link di Repertica Auctions': 'Link von Repertica Auctions kopieren',
+  'Link di condivisione non disponibile.': 'Link zum Teilen nicht verfügbar.',
   "Assistente IA": "KI-Assistent",
   "IA": "KI",
   "Analisi, poesie e traduzioni con IA": "Analysen, Gedichte und Übersetzungen mit KI",

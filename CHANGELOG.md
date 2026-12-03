@@ -1,5 +1,9 @@
 # Note di rilascio
 
+## 0.1.20 · 3 dicembre 2026
+
+- Dopo la creazione, Studio mostra la conferma e permette di copiare il link a ciascuna destinazione pubblicata.
+
 ## 0.1.19 · 3 dicembre 2026
 
 - Dalla pubblicazione di un’asta collegata, puoi rivedere la copertina, scegliere le foto dall’archivio e aggiornare insieme il titolo inglese sui canali pubblici.

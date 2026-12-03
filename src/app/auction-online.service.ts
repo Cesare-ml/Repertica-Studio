@@ -12,7 +12,7 @@ import { parseTenants, type ArtistTenant, type AuctionSummary } from './auction-
 import { clearAuctionCache, readAuctionCache, saveAuctionCache, type AuctionCache } from './auction-cache';
 import { parseBidSnapshot, type BidSnapshot } from './auction-bid-snapshot';
 import { createArtistV1Transport } from './auction-http-transport';
-import { createAuctionManager, type AuctionManager, type OperationOutcome } from './auction-manager';
+import { createAuctionManager, type AuctionManager, type PublicationOutcome } from './auction-manager';
 import { createNativeConnection, parseTestCapability, type ConnectionStatus, type NativeConnection } from './auction-native';
 import { MAX_AUCTION_GALLERY, publicationChannel, preparePreview, publicArtworkFrom, type AuctionDestination, type AuctionDraft } from './auction-preview';
 import { dropPublication, loadPublications, newIdempotencyKey, recordPublication, type KeyValueStore,
@@ -219,7 +219,7 @@ export class AuctionOnlineService {
    */
   async publish(draft: AuctionDraft, title: string, artwork: Parameters<typeof publicArtworkFrom>[0],
     target: { destination: AuctionDestination; siteSlug: string | null }, galleryIds: readonly GalleryChoice[] = [],
-    titleEn: string | null = null): Promise<OperationOutcome> {
+    titleEn: string | null = null): Promise<PublicationOutcome> {
     const tenantId = this.tenantId;
     if (!this.canPublish || !tenantId) throw new Error('tenant_not_selected');
     if (draft.test === true && !(await this.refreshTestCapability())) throw new Error('test_auction_not_authorized');
@@ -275,7 +275,7 @@ export class AuctionOnlineService {
     return identity;
   }
 
-  async retryPublication(entry: PendingPublication): Promise<OperationOutcome> {
+  async retryPublication(entry: PendingPublication): Promise<PublicationOutcome> {
     if (entry.tenantId !== this.tenantId) throw new Error('tenant_changed');
     // A refusal is final for this request: the artist corrects the draft and publishes anew.
     if (entry.operation.state === 'rejected') throw new Error('not_retryable');
@@ -328,7 +328,7 @@ export class AuctionOnlineService {
     clearAuctionChange(store); this.pendingChange=null;
   }
 
-  private async send(entry: Omit<PendingPublication, 'operation'> & { operation: PendingPublication['operation'] | null }): Promise<OperationOutcome> {
+  private async send(entry: Omit<PendingPublication, 'operation'> & { operation: PendingPublication['operation'] | null }): Promise<PublicationOutcome> {
     const store = this.store;
     if (!store) throw new Error('storage_unavailable');
     // Journal before sending: if the app stops now, the next attempt reuses the same identity.

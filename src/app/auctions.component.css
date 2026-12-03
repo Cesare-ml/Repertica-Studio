@@ -86,6 +86,23 @@
 
 .auctions-card h4 { margin: 0; font-size: 15px; }
 .auctions-pending { border-color: #dfcdaa; background: #fdfaf2; }
+.auctions-receipt { border-color: #92ae9b; background: var(--auction-soft); }
+.auctions-receipt-title { margin: 6px 0 0; overflow-wrap: anywhere; }
+.auctions-receipt-links, .auctions-receipt-link label { display: grid; gap: 8px; min-width: 0; }
+.auctions-receipt-link { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.auctions-receipt-link label { flex: 1 1 260px; color: var(--auction-muted); font-weight: 650; font-size: 13px; }
+.auctions-receipt-link input {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 1px solid #c9d6cb;
+  border-radius: 8px;
+  background: var(--auction-surface);
+  color: var(--auction-text);
+  font: inherit;
+}
+.receipt-browser { justify-self: start; }
 .auctions-muted { margin: 0; color: var(--auction-muted); font-size: 13px; line-height: 1.55; }
 
 .auctions-list { display: grid; margin: 0; padding: 0; list-style: none; }

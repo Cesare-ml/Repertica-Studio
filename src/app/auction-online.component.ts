@@ -10,6 +10,7 @@ import { CANCEL_REASONS, leadingConsistency, type AuctionBid, type AuctionPartic
   type AuctionTermsView, type CancelReason, type EmailPolicy, type PaymentView, type ArtistProfile } from './auction-contract';
 import { winnerMailDraft, type WinnerMailDraft } from './auction-winner-mail';
 import { AuctionOnlineService } from './auction-online.service';
+import { auctionPublicLinks, PUBLIC_AUCTIONS_ORIGIN } from './auction-public-links';
 import type { BidSnapshot } from './auction-bid-snapshot';
 import { confirmed } from './confirm-dialog';
 import type { Operation } from './auction-operations';
@@ -91,7 +92,6 @@ const ERROR_LABELS: Record<string, string> = {
   award_changed: 'Il vincitore è cambiato: aggiorna i dati dell’asta e riprova.',
 };
 /** Public address of the auction pages (the service the Desktop is connected to). */
-const PUBLIC_ORIGIN = 'https://auctions.repertica.com';
 interface EditingAuction {
   original: AuctionSummary; title:string; description:string; startsLocal:string; endsLocal:string;
   originalStartsLocal:string; originalEndsLocal:string; starting:string; increment:string; reserve:string;
@@ -1129,7 +1129,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   pageName = ''; pagePublished = false; pageSlug = ''; pageLoading = false; pageError = '';
   private pageVersion = 0;
   private resetPage(): void { this.pageVersion++; this.pageForm = null; this.pageName = ''; this.pageSlug = ''; this.pagePublished = false; this.pageError = ''; this.pageLoading = false; }
-  get publicPageAddress(): string { const path = `/${this.language === 'en' ? 'en/artists' : 'it/artisti'}/${this.pageSlug}`; return this.online.status.development ? path : PUBLIC_ORIGIN + path; }
+  get publicPageAddress(): string { const path = `/${this.language === 'en' ? 'en/artists' : 'it/artisti'}/${this.pageSlug}`; return this.online.status.development ? path : PUBLIC_AUCTIONS_ORIGIN + path; }
   onPageToggle(event: Event): void {
     if ((event.target as HTMLDetailsElement).open && !this.pageForm && !this.pageLoading) void this.loadPage();
   }
@@ -1241,15 +1241,11 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   }
 
   publicAddress(auction: AuctionSummary, lang: 'it' | 'en'): string {
-    if (auction.test || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(auction.slug)) return '';
-    if (auction.personalSite) return `https://${auction.personalSite.host}/${lang}/${lang === 'it' ? 'aste' : 'auctions'}?auction=${encodeURIComponent(auction.slug)}`;
-    return this.reperticaLink(auction, lang);
+    return auctionPublicLinks(auction, lang, this.online.status.development)[0]?.url ?? '';
   }
 
   reperticaLink(auction: AuctionSummary, lang: 'it' | 'en'): string {
-    if (auction.test || auction.personalSite?.alsoRepertica === false || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(auction.slug)) return '';
-    const path = `/${lang}/${lang === 'it' ? 'aste' : 'auctions'}/${encodeURIComponent(auction.slug)}`;
-    return this.online.status.development ? path : PUBLIC_ORIGIN + path;
+    return auctionPublicLinks(auction, lang, this.online.status.development).find(link => link.channel === 'repertica')?.url ?? '';
   }
 
   blockReason(reason: string): string {

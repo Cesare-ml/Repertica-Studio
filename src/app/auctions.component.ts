@@ -4,6 +4,8 @@ import { Component, ElementRef, EventEmitter, Input, OnChanges, OnInit, Output, 
 import { FormsModule } from '@angular/forms';
 import { AuctionOnlineComponent } from './auction-online.component';
 import { AuctionOnlineService } from './auction-online.service';
+import type { AuctionSummary } from './auction-contract';
+import { auctionPublicLinks, type AuctionPublicLink } from './auction-public-links';
 import type { WinnerMailDraft } from './auction-winner-mail';
 import { confirmed } from './confirm-dialog';
 import type { PendingPublication } from './auction-publications';
@@ -73,6 +75,38 @@ const ERRORS: Record<string, string> = {
     </nav>
     <button type="button" class="primary" *ngIf="!editing" (click)="startNew()" [disabled]="!available.length">{{ tr('+ Nuova bozza') }}</button>
   </div>
+
+  <section class="auctions-card auctions-receipt" aria-labelledby="publication-receipt" *ngIf="confirmedPublication as auction">
+    <div class="auctions-row">
+      <div>
+        <h3 id="publication-receipt" #receiptHeading tabindex="-1">
+          {{ tr(auction.test ? 'Asta di prova creata con successo' : 'Asta creata con successo') }}
+        </h3>
+        <p class="auctions-receipt-title">{{ auction.title }}</p>
+      </div>
+      <button type="button" (click)="dismissPublicationReceipt()">{{ tr('Chiudi') }}</button>
+    </div>
+    <ng-container *ngIf="auction.test; else publicReceipt">
+      <p class="auctions-muted">{{ tr('Nel browser accedi con lo stesso account, apri questa asta e scegli Apri la tua asta di prova. Il collegamento diretto richiede una sessione privata.') }}</p>
+      <button type="button" class="receipt-browser" (click)="openTestManagement()">{{ tr('Apri la gestione delle aste nel browser') }}</button>
+    </ng-container>
+    <ng-template #publicReceipt>
+      <div class="auctions-receipt-links">
+        <div class="auctions-receipt-link" *ngFor="let link of publicationLinks(auction); trackBy: publicationLinkChannel">
+          <label>
+            <span>{{ link.channel === 'personal' ? auction.personalSite?.host : 'Repertica Auctions' }}</span>
+            <input #linkField type="text" readonly [value]="link.url" (focus)="linkField.select()">
+          </label>
+          <button type="button" class="primary" (click)="copyPublicationLink(linkField)"
+            [attr.aria-label]="tr(link.channel === 'personal' ? 'Copia link del sito personale' : 'Copia link di Repertica Auctions')">
+            {{ tr('Copia link') }}
+          </button>
+        </div>
+      </div>
+      <p class="auctions-muted" *ngIf="!publicationLinks(auction).length">{{ tr('Link di condivisione non disponibile.') }}</p>
+    </ng-template>
+    <p class="auctions-muted" role="status" *ngIf="receiptMessage">{{ receiptMessage }}</p>
+  </section>
 
   <div class="auctions-card auctions-pending" aria-labelledby="auctions-pending" role="region" *ngIf="online.publications.length">
     <h3 id="auctions-pending">{{ tr('Pubblicazioni da confermare') }}</h3>
@@ -257,10 +291,17 @@ export class AuctionsComponent implements OnInit, OnChanges {
   @ViewChild('draftHeading') set draftHeading(heading: ElementRef<HTMLElement> | undefined) {
     if (heading) requestAnimationFrame(() => heading.nativeElement.focus());
   }
+  @ViewChild('receiptHeading') set receiptHeading(heading: ElementRef<HTMLElement> | undefined) {
+    if (heading) requestAnimationFrame(() => {
+      if (heading.nativeElement.isConnected) heading.nativeElement.focus();
+    });
+  }
   publishing = false;
   reviewing = false;
   publishMessage = '';
+  receiptMessage = '';
   view: 'registry' | 'drafts' = 'registry';
+  private publicationReceipt: AuctionSummary | null = null;
 
   constructor(readonly online: AuctionOnlineService) {}
 
@@ -293,6 +334,42 @@ export class AuctionsComponent implements OnInit, OnChanges {
   error = '';
 
   tr(label: string): string { return translate(label, this.language); }
+
+  get confirmedPublication(): AuctionSummary | null {
+    return this.online.status.signedIn && this.publicationReceipt?.tenantId === this.online.tenantId
+      ? this.publicationReceipt : null;
+  }
+
+  publicationLinks(auction: AuctionSummary): AuctionPublicLink[] {
+    return auctionPublicLinks(auction, this.language === 'it' ? 'it' : 'en', this.online.status.development);
+  }
+
+  publicationLinkChannel(_index: number, link: AuctionPublicLink): string { return link.channel; }
+
+  dismissPublicationReceipt(): void {
+    this.publicationReceipt = null;
+    this.receiptMessage = '';
+  }
+
+  async copyPublicationLink(field: HTMLInputElement): Promise<void> {
+    const receipt = this.confirmedPublication;
+    if (!receipt || !field.value) return;
+    try {
+      await navigator.clipboard.writeText(field.value);
+      if (this.confirmedPublication === receipt) this.receiptMessage = this.tr('Copiato negli appunti.');
+    } catch {
+      if (this.confirmedPublication !== receipt) return;
+      field.focus();
+      field.select();
+      this.receiptMessage = this.tr('Non è stato possibile copiare: seleziona il testo e copialo a mano.');
+    }
+  }
+
+  async openTestManagement(): Promise<void> {
+    try { await this.online.openManagement(); }
+    catch { this.receiptMessage = this.tr('Impossibile aprire il browser di sistema.'); }
+  }
+
   private get store(): KeyValueStore | null {
     try { return typeof localStorage === 'undefined' ? null : localStorage; } catch { return null; }
   }
@@ -351,6 +428,7 @@ export class AuctionsComponent implements OnInit, OnChanges {
   }
   edit(d: LocalAuctionDraft): void { this.publishMessage = ''; this.begin({ ...d }); }
   private begin(draft: AuctionDraft): void {
+    this.dismissPublicationReceipt();
     this.view = 'drafts';
     this.galleryChoices = []; this.editing = { ...draft };
     this.startsLocal = utcToLocalInput(draft.startsAt);
@@ -457,7 +535,9 @@ export class AuctionsComponent implements OnInit, OnChanges {
   refusal(reason: string): string { return publicationRefusal(reason, this.language); }
 
   /** Once the server shows the auction, the local draft is closed: publishing it again would only be refused. */
-  private async published(artworkId: string): Promise<void> {
+  private async published(artworkId: string, auction: AuctionSummary | null): Promise<void> {
+    this.publicationReceipt = auction;
+    this.receiptMessage = '';
     const store = this.store;
     if (store) { try { this.drafts = removeDraft(store, artworkId); } catch { /* the draft simply stays */ } }
     if (this.editing?.artworkId === artworkId) { this.editing = null; this.reviewed = false; }
@@ -494,10 +574,10 @@ export class AuctionsComponent implements OnInit, OnChanges {
           || JSON.stringify(this.galleryChoices)!==JSON.stringify(this.reviewedGallery)
           || auctionGalleryFingerprint(this.reviewedGallery.map(choice=>choice.id),photos)!==this.reviewedGalleryFingerprint
           || !unchanged()) throw new Error('review_changed');
-      const { operation, needsSignIn } = await this.online.publish(draft, draft.title.trim(),
+      const { operation, auction, needsSignIn } = await this.online.publish(draft, draft.title.trim(),
         artwork, { destination: this.reviewedDestination!, siteSlug: this.reviewedSite }, this.reviewedGallery, this.reviewedTitleEn);
-      if (operation.state === 'confirmed') await this.published(draft.artworkId);
-      this.publishMessage = needsSignIn ? this.tr('Sessione scaduta: accedi di nuovo.') : this.outcomeMessage(operation.state, operation.reason);
+      if (operation.state === 'confirmed') await this.published(draft.artworkId, auction);
+      this.publishMessage = needsSignIn ? this.tr('Sessione scaduta: accedi di nuovo.') : auction ? '' : this.outcomeMessage(operation.state, operation.reason);
     } catch (e) {
       // Native errors arrive as strings (no image, network), service errors as Error codes.
       const code = typeof e === 'string' ? e : e instanceof Error ? e.message : '';
@@ -509,9 +589,9 @@ export class AuctionsComponent implements OnInit, OnChanges {
   async retryPublication(entry: PendingPublication): Promise<void> {
     this.publishing = true;
     try {
-      const { operation } = await this.online.retryPublication(entry);
-      if (operation.state === 'confirmed') await this.published(entry.artworkId);
-      this.publishMessage = this.outcomeMessage(operation.state, operation.reason);
+      const { operation, auction } = await this.online.retryPublication(entry);
+      if (operation.state === 'confirmed') await this.published(entry.artworkId, auction);
+      this.publishMessage = auction ? '' : this.outcomeMessage(operation.state, operation.reason);
     } catch { this.publishMessage = this.tr('Riprova non riuscita: controlla il profilo artista selezionato e la connessione.'); }
     finally { this.publishing = false; }
   }

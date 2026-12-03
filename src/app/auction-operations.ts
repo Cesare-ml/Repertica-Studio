@@ -46,10 +46,26 @@ export function retry(op: Operation): Operation {
   return Object.freeze({ ...op, state: 'in_flight' as const, attempts: op.attempts + 1 });
 }
 
-export function confirmPublication(op: Operation, serverAuctions: readonly AuctionSummary[]): Operation {
+/** Match the server record used to confirm and display a publication. */
+export function publicationConfirmation(op: Operation, serverAuctions: readonly AuctionSummary[]):
+  { operation: Operation; auction: AuctionSummary | null } {
   if (op.kind !== 'publish') throw new Error('wrong_kind');
-  if (serverAuctions.some(a => a.auctionId === op.target || a.slug === op.target)) return Object.freeze({ ...op, state: 'confirmed' as const });
-  return op.state === 'rejected' ? op : Object.freeze({ ...op, state: 'pending_confirmation' as const });
+  const pending = { operation: op.state === 'rejected' ? op : Object.freeze({ ...op, state: 'pending_confirmation' as const }), auction: null };
+  let request: { auction?: { id?: string; tenantId?: string }; slug?: string; tenantId?: string; details?: { slug?: string } } | null;
+  try { request = JSON.parse(op.body); } catch { return pending; }
+  const postedId = request?.auction?.id;
+  const requestedSlug = request?.slug ?? request?.details?.slug;
+  const tenantId = request?.auction?.tenantId ?? request?.tenantId;
+  // Only legacy requests that explicitly contained a slug may confirm by slug.
+  const auction = serverAuctions.find(summary =>
+    (!tenantId || summary.tenantId === tenantId) &&
+    (postedId ? postedId === op.target && summary.auctionId === postedId
+      : requestedSlug === op.target && summary.slug === requestedSlug));
+  return auction ? { operation: Object.freeze({ ...op, state: 'confirmed' as const }), auction } : pending;
+}
+
+export function confirmPublication(op: Operation, serverAuctions: readonly AuctionSummary[]): Operation {
+  return publicationConfirmation(op, serverAuctions).operation;
 }
 
 export function confirmCancellation(op: Operation, serverBids: readonly AuctionBid[], answer: CancelResult | null): Operation {
