@@ -11,8 +11,13 @@ async function get(url, accept) {
   return res;
 }
 const api = `https://api.github.com/repos/${repo}`;
-const release = await (await get(`${api}/releases/tags/${tag}`,'application/vnd.github+json')).json();
-if (!release.draft || release.prerelease || release.tag_name !== tag) throw Error('Release is not the expected draft');
+// The by-tag endpoint serves published releases only; look for the draft in
+// the authenticated release listing without ever changing it.
+const releases = await (await get(`${api}/releases?per_page=100`,'application/vnd.github+json')).json();
+if (!Array.isArray(releases)) throw Error('Invalid release listing');
+const matches = releases.filter(r=>r.tag_name===tag);
+if (matches.length!==1 || !matches[0].draft || matches[0].prerelease) throw Error('Expected draft not visible to read-only token');
+const release=matches[0];
 const byName = new Map(release.assets.map(a=>[a.name,a]));
 if (byName.size !== release.assets.length) throw Error('Duplicate asset names');
 async function asset(name) {
