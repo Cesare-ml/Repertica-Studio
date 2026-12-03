@@ -70,7 +70,15 @@ test('experimental UI is structurally removed instead of disabled', () => {
   assert.match(ai, /this\.online\.status\.signedIn && this\.checkedRevision === this\.online\.sessionRevision/);
   assert.match(auctions, /\*ngIf="online\.canPublishPersonalSite && editing\.test !== true"/);
   assert.match(auctions, /\*ngIf="online\.status\.signedIn && online\.testCapability === true"/);
-  assert.doesNotMatch(auctions, /Il tuo account non è abilitato alle aste di prova/);
+  // The localized rejection message belongs to the error map, not the visible controls.
+  // Preserve it for denied/stale requests while checking the actual Angular template.
+  const templateStart = auctions.indexOf('template: `');
+  const templateEnd = auctions.indexOf('styles: [`', templateStart);
+  assert.ok(templateStart >= 0 && templateEnd > templateStart);
+  const auctionTemplate = auctions.slice(templateStart, templateEnd);
+  assert.doesNotMatch(auctionTemplate, /Il tuo account non è abilitato alle aste di prova/);
+  assert.match(auctionTemplate, /<fieldset[^>]*\*ngIf="online\.status\.signedIn && online\.testCapability === true">[\s\S]*?name="auction-test"[\s\S]*?<\/fieldset>/);
+  assert.match(auctions, /if \(!this\.editing \|\| \(test && \(!this\.online\.status\.signedIn \|\| this\.online\.testCapability !== true\)\)\) return;/);
 });
 test('local archive is accessible independently of session restoration', () => {
   const html = get('src/app/app.component.html');
