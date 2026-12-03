@@ -39,8 +39,6 @@ mod studio_download;
 mod auction_bid_cache;
 mod auction_device_session;
 mod site_certificates;
-// Internal foundation until an authenticated publication transport is available.
-#[allow(dead_code)]
 mod site_catalog;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -66,6 +64,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             studio_download::download_studio_artworks,
             studio_download::auction_artwork_identity,
+            site_catalog::site_catalog_snapshot,
             business_mail::mail_list_accounts,
             business_mail::mail_save_account,
             business_mail::mail_remove_account,
