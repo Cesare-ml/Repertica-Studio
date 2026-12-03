@@ -1,7 +1,9 @@
 import { AuctionGallerySelectorComponent, type GalleryChoice } from './auction-gallery-selector.component';
+import { galleryEditBody, requireGallerySession, type PublishedGallery, type GallerySession } from './auction-published-gallery';
 import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, Input, OnDestroy, OnInit, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import type { Subscription } from 'rxjs';
 import { invoke } from '@tauri-apps/api/core';
 import { AuctionHistoryComponent, type HistoricAuction } from './auction-history.component';
 import { CANCEL_REASONS, leadingConsistency, type AuctionBid, type AuctionParticipant, type AuctionState, type AuctionSummary,
@@ -53,7 +55,7 @@ const ERROR_LABELS: Record<string, string> = {
   not_found: 'Il blocco non esiste più: aggiorna l’elenco.',
   invalid_request: 'Richiesta non valida.',
   stale_auction: 'L’asta è cambiata nel frattempo: aggiorna i dati e riprova.',
-  bids_restrict_edit: 'Sono già presenti offerte: puoi modificare solo descrizione e scadenza.',
+  bids_restrict_edit: 'Sono già state ricevute offerte: questa modifica non è consentita. Puoi comunque aggiungere fotografie.',
   invalid_schedule: 'Controlla apertura e chiusura: la chiusura deve essere futura e la durata non superiore a 7 giorni.',
   invalid_auction: 'Controlla gli importi indicati.',
   invalid_public_details: 'Controlla titolo e descrizione.',
@@ -63,7 +65,10 @@ const ERROR_LABELS: Record<string, string> = {
   tenant_changed: 'Seleziona il profilo usato per la richiesta in sospeso.',
   review_changed: 'Le fotografie o i dati sono cambiati: rivedi prima di pubblicare.',
   gallery_capacity_reached: 'Puoi pubblicare al massimo 20 fotografie aggiuntive per asta.',
-  linked_media_gallery_unavailable: 'Per questa asta con contenuti collegati a Studio Online serve prima verificare le autorizzazioni delle immagini.',
+  account_binding_unavailable: 'Questa vecchia richiesta è conservata, ma non identifica l’account originario. Verifica prima l’asta online.',
+  account_binding_mismatch: 'Accedi con l’account che ha avviato la modifica: la richiesta rimane conservata.',
+  legacy_gallery_requires_reconciliation: 'Per questa asta precedente, le immagini non possono ancora essere modificate: serve prima verificare la pubblicazione originale.',
+  linked_media_gallery_unavailable: 'Per questa asta con immagini collegate a Studio Online la modifica non è ancora disponibile: devono essere rispettate le autorizzazioni delle immagini.',
   image_upload_failed: 'Caricamento della fotografia non riuscito: riprova.',
   image_not_found: 'La fotografia caricata è scaduta: riprova.',
   artwork_image_missing: 'Non trovo una fotografia dell’opera selezionata.',
@@ -183,7 +188,9 @@ interface StudioAuction {
     <div class="online-note" *ngIf="online.pendingChange">
       <p>{{ tr('Una modifica o chiusura è in attesa di conferma. Riprova: verrà inviata la stessa richiesta.') }}</p>
       <p *ngIf="online.pendingChange.kind === 'fictional-test'">{{ tr('L’esito non è ancora verificato: usa l’account e il profilo originali per riprovare. Se il permesso per le prove è stato revocato, chiedi al gestore di ripristinarlo. La richiesta rimane conservata.') }}</p>
-      <button type="button" (click)="retryPendingChange()" [disabled]="busy || online.pendingChange.tenantId !== online.tenantId">{{ tr('Verifica e riprova') }}</button>
+      <p *ngIf="isUnboundGalleryChange()">{{ tr('Questa vecchia richiesta non identifica l’account originario. Controlla prima online se la modifica è stata applicata.') }}</p>
+      <button type="button" (click)="retryPendingChange()" [disabled]="busy || online.pendingChange.tenantId !== online.tenantId || isUnboundGalleryChange()">{{ tr('Verifica e riprova') }}</button>
+      <button type="button" *ngIf="isUnboundGalleryChange()" (click)="discardUnboundGalleryChange()" [disabled]="busy">{{ tr('Rimuovi richiesta locale') }}</button>
     </div>
     <p class="online-muted" *ngIf="online.tenants.length === 0">{{ tr('Il tuo account non gestisce ancora profili artista abilitati alle aste.') }}</p>
     <details class="od-page" *ngIf="online.tenants.length" (toggle)="onPageToggle($event)">
@@ -252,6 +259,25 @@ interface StudioAuction {
         </label>
         <rp-auction-gallery-selector [artwork]="galleryArtwork" [language]="language" [disabled]="busy" (choices)="galleryChoices = $event"></rp-auction-gallery-selector>
         <button type="button" (click)="addGallery(a)" [disabled]="busy || !galleryArtworkId || !galleryChoices.length || !!online.pendingChange">{{ tr('Aggiungi fotografie') }}</button>
+      </details>
+      <details class="online-edit" *ngIf="online.canPublish && a.state !== 'cancelled'" [open]="publishedPanelOpen" (toggle)="onPublishedGalleryToggle($event, a)">
+        <summary>{{ tr('Gestisci le fotografie pubblicate') }}</summary>
+        <p>{{ tr('Scegli la copertina e le fotografie da mantenere online. Le modifiche non cambiano le offerte. Per una nuova foto, aggiungila prima alla galleria qui sopra.') }}</p>
+        <p class="online-note" *ngIf="a.bidCount + a.cancelledBidCount > 0">{{ tr('Questa asta ha ricevuto offerte: puoi aggiungere fotografie, ma non sostituire la copertina o rimuovere quelle già pubblicate.') }}</p>
+        <p *ngIf="publishedLoading">{{ tr('Caricamento delle fotografie…') }}</p>
+        <p role="alert" *ngIf="publishedError">{{ publishedError }}</p>
+        <div class="published-photos" *ngIf="publishedOriginal && !publishedLoading">
+          <div class="published-photo" *ngFor="let image of publishedImages; let i = index">
+            <img *ngIf="publishedPreviews[image]" [src]="publishedPreviews[image]" [alt]="a.title + ' ' + (i + 1)">
+            <strong *ngIf="i === 0">{{ tr('Copertina') }}</strong>
+            <button type="button" *ngIf="i !== 0" (click)="publishedMakeCover(image)" [disabled]="busy || !!online.pendingChange || a.bidCount + a.cancelledBidCount > 0">{{ tr('Imposta come copertina') }}</button>
+            <button type="button" *ngIf="i !== 0" (click)="publishedRemove(image)" [disabled]="busy || !!online.pendingChange || a.bidCount + a.cancelledBidCount > 0">{{ tr('Togli dalla pubblicazione') }}</button>
+          </div>
+        </div>
+        <div class="online-actions" *ngIf="publishedOriginal && !publishedLoading">
+          <button type="button" (click)="loadPublishedGallery(a)" [disabled]="busy">{{ tr('Annulla modifiche') }}</button>
+          <button type="button" class="primary" (click)="savePublishedGallery(a)" [disabled]="busy || !!online.pendingChange || !publishedDirty">{{ tr('Salva fotografie online') }}</button>
+        </div>
       </details>
       <p class="online-note" *ngIf="a.closedWithoutAward">{{ tr('Asta chiusa anticipatamente senza aggiudicazione.') }} <span *ngIf="a.closedAt">{{ when(a.closedAt, 'medium') }}</span></p>
       <form class="online-edit" *ngIf="editing as e" (ngSubmit)="saveEdit()">
@@ -461,6 +487,7 @@ interface StudioAuction {
 .online-table tr.cancelled td{color:#8a8f8d}.online-table tr.cancelled td.amount{text-decoration:line-through}
 .online-table small{display:block;color:#657b6e}
 .online-detail{border-top:1px solid #edf0ee;padding-top:10px;display:grid;gap:8px}
+.published-photos{display:flex;flex-wrap:wrap;gap:14px}.published-photo{display:grid;align-content:start;gap:7px;width:150px}.published-photo img{width:150px;height:130px;object-fit:contain;background:#f4f4f1}
 .online-detail dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin:0}
 .online-detail dt{font-size:11px;color:#657b6e;text-transform:uppercase}.online-detail dd{margin:0;font-size:14px}
 .online-detail dd small{display:block;color:#657b6e;font-size:11px}
@@ -562,6 +589,77 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   galleryArtworkId = '';
   galleryChoices: GalleryChoice[] = [];
   get galleryArtwork():Artwork|null { return this.artworks.find(a=>a.id===this.galleryArtworkId) ?? null; }
+  publishedOriginal:(PublishedGallery & {nativeRevision:number;accountBinding:string})|null = null;
+  publishedImages:string[] = [];
+  publishedPreviews:Record<string,string> = {};
+  publishedLoading = false;
+  publishedError = '';
+  private publishedGeneration = 0;
+  publishedPanelOpen = false;
+  private observedSessionRevision = -1;
+  private sessionSubscription?: Subscription;
+  get publishedDirty():boolean { return !!this.publishedOriginal && JSON.stringify(this.publishedImages) !== JSON.stringify(this.publishedOriginal.images); }
+
+  private clearPublishedGallery():void {
+    this.publishedGeneration++; this.publishedOriginal=null; this.publishedImages=[]; this.publishedPreviews={};
+    this.publishedLoading=false; this.publishedError='';
+  }
+
+  onPublishedGalleryToggle(event:Event, auction:AuctionSummary):void {
+    if (this.selected?.auctionId !== auction.auctionId || this.online.tenantId !== auction.tenantId) return;
+    this.publishedPanelOpen=(event.target as HTMLDetailsElement).open;
+    if (this.publishedPanelOpen) void this.loadPublishedGallery(auction);
+    else this.clearPublishedGallery();
+  }
+
+  async loadPublishedGallery(auction:AuctionSummary):Promise<void> {
+    const generation = ++this.publishedGeneration, tenant=auction.tenantId;
+    this.publishedOriginal=null; this.publishedImages=[]; this.publishedPreviews={}; this.publishedError=''; this.publishedLoading=true;
+    try {
+      const gallery=await this.online.publishedGallery(auction.auctionId);
+      if (this.online.tenantId !== tenant || this.selected?.auctionId !== auction.auctionId || generation !== this.publishedGeneration) return;
+      if (gallery.version !== this.selected.version) throw new Error('stale_auction');
+      const previews:Record<string,string>={};
+      // Fetch sequentially to bound memory and pressure on the authenticated endpoint.
+      for (const id of gallery.images) {
+        previews[id]=await this.online.publishedImage(auction.auctionId,id,gallery.nativeRevision,gallery.accountBinding);
+        if (this.online.tenantId !== tenant || this.selected?.auctionId !== auction.auctionId || generation !== this.publishedGeneration) return;
+      }
+      this.publishedOriginal=gallery; this.publishedImages=[...gallery.images]; this.publishedPreviews=previews;
+    } catch (error) { if (generation === this.publishedGeneration) this.publishedError=this.message(error); }
+    finally { if (generation === this.publishedGeneration) this.publishedLoading=false; }
+  }
+
+  publishedMakeCover(id:string):void {
+    if (!this.publishedImages.includes(id)) return;
+    this.publishedImages=[id,...this.publishedImages.filter(image=>image!==id)];
+  }
+  publishedRemove(id:string):void {
+    if (this.publishedImages[0]===id) return;
+    this.publishedImages=this.publishedImages.filter(image=>image!==id);
+  }
+
+  async savePublishedGallery(auction:AuctionSummary):Promise<void> {
+    const gallery=this.publishedOriginal, images=[...this.publishedImages], tenant=this.online.tenantId;
+    const session={ revision:this.online.sessionRevision, tenantId:tenant };
+    if (!gallery || !this.publishedDirty || !tenant || tenant!==auction.tenantId || this.online.pendingChange || auction.bidCount + auction.cancelledBidCount > 0) return;
+    try {
+      const body=galleryEditBody(gallery,auction.auctionId,images[0],images.slice(1));
+      const removed=gallery.images.length-images.length;
+      const prompt=this.tr('Confermi le modifiche alle fotografie online? Le offerte e il risultato dell’asta non cambiano.')
+        + `\n${auction.title} · ${this.tr('Fotografie rimosse')}: ${removed}`;
+      if (!(await confirmed(prompt))) return;
+      requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.canPublish);
+      if (this.online.tenantId!==tenant || this.selected?.auctionId!==auction.auctionId || this.selected.version!==gallery.version
+          || this.publishedOriginal!==gallery || JSON.stringify(this.publishedImages)!==JSON.stringify(images)) throw new Error('stale_auction');
+      await this.run(async()=>{
+        const result=await this.online.changeAuction(auction.auctionId,'gallery/edit',body,gallery.nativeRevision,gallery.accountBinding);
+        await this.finishChange(result,auction.auctionId,'gallery/edit',session);
+        if (this.selected?.auctionId===auction.auctionId) await this.loadPublishedGallery(this.selected);
+        this.notice=this.tr('Fotografie online aggiornate.');
+      });
+    } catch (error) { this.error=this.message(error); }
+  }
   bids: AuctionBid[] = [];
   loaded = false;
   busy = false;
@@ -595,6 +693,13 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   }
 
   async ngOnInit(): Promise<void> {
+    this.observedSessionRevision=this.online.sessionRevision;
+    this.sessionSubscription=this.online.sessionChanges.subscribe(()=>{
+      if (this.observedSessionRevision===this.online.sessionRevision) return;
+      this.observedSessionRevision=this.online.sessionRevision;
+      this.publishedPanelOpen=false; this.clearPublishedGallery();
+      this.auctions=[]; this.selected=null; this.bids=[]; this.participants=[]; this.terms=null; this.policy=null; this.loaded=false;
+    });
     try {this.studioAuctions=await invoke<StudioAuction[]>('list_studio_auctions');}
     catch {this.error=this.tr('Impossibile leggere lo storico aste importato.');}
     this.detailTimer = setInterval(() => {
@@ -605,7 +710,10 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
     if (this.online.status.signedIn) await this.run(async () => { await this.online.loadTenants(); await this.loadAuctions(); });
   }
 
-  ngOnDestroy(): void { if (this.detailTimer) clearInterval(this.detailTimer); }
+  ngOnDestroy(): void {
+    if (this.detailTimer) clearInterval(this.detailTimer);
+    this.sessionSubscription?.unsubscribe(); this.publishedPanelOpen=false; this.clearPublishedGallery();
+  }
 
   private message(error: unknown): string {
     const code = error instanceof Error ? error.message : typeof error === 'string' ? error : 'unknown';
@@ -634,6 +742,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   async signOut(): Promise<void> {
     try { await this.online.signOut(); }
     catch (error) { this.error=this.message(error); return; }
+    this.publishedPanelOpen=false; this.clearPublishedGallery();
     this.galleryArtworkId=''; this.galleryChoices=[]; this.referenceArtworkId='';
     this.auctions = []; this.selected = null; this.bids = []; this.cancelling = null; this.loaded = false;
     this.participants = []; this.terms = null; this.policy = null;
@@ -652,6 +761,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
 
   async pickTenant(id: string): Promise<void> {
     this.resetPage();
+    this.publishedPanelOpen=false; this.clearPublishedGallery();
     this.galleryArtworkId=''; this.galleryChoices=[]; this.referenceArtworkId='';
     this.online.tenantId = id; this.selected = null; this.bids = []; this.cancelling = null; this.editing = null;
     await this.run(() => this.loadAuctions());
@@ -661,27 +771,41 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
 
   private async loadAuctions(): Promise<void> {
     if (!this.online.tenantId) { this.auctions = []; this.loaded = true; return; }
-    this.auctions = await this.online.loadAuctions();
+    const session={revision:this.online.sessionRevision,tenantId:this.online.tenantId};
+    const auctions=await this.online.loadAuctions();
+    requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.status.signedIn);
+    this.auctions = auctions;
     this.loaded = true;
     const keep = this.selected && this.auctions.find(a => a.auctionId === this.selected!.auctionId);
     if (keep) await this.loadBids(keep); else { this.selected = null; this.bids = []; }
+    requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.status.signedIn);
     this.paymentRefreshRequired = false;
     this.notice = this.tr('Aggiornato dal server alle') + ' ' + new Date().toLocaleTimeString(this.language);
   }
 
   private async loadBids(auction: AuctionSummary): Promise<void> {
-    if (this.selected?.auctionId!==auction.auctionId) { this.galleryArtworkId=''; this.galleryChoices=[]; this.referenceArtworkId=''; }
+    const session={revision:this.online.sessionRevision,tenantId:this.online.tenantId};
+    if (session.tenantId!==auction.tenantId || !this.online.status.signedIn) throw new Error('tenant_changed');
+    const changed=this.selected?.auctionId!==auction.auctionId;
+    if (changed) { this.clearPublishedGallery(); this.galleryArtworkId=''; this.galleryChoices=[]; this.referenceArtworkId=''; }
     this.selected = auction;
-    this.bids = await this.online.manager.loadBids(auction.auctionId);
+    if (changed && this.publishedPanelOpen) void this.loadPublishedGallery(auction);
+    const bids=await this.online.manager.loadBids(auction.auctionId);
+    requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.status.signedIn);
+    if (this.selected?.auctionId!==auction.auctionId) throw new Error('tenant_changed');
+    this.bids = bids;
     this.consistency = leadingConsistency(auction, this.bids);
     this.loadedAt = new Date().toISOString();
-    await this.loadExtras(auction);
+    await this.loadExtras(auction,session);
   }
 
   /** Participants, terms and the e-mail blocks: a failure here never hides the bids, it is shown in its own section. */
-  private async loadExtras(auction: AuctionSummary): Promise<void> {
+  private async loadExtras(auction: AuctionSummary, session:GallerySession = {revision:this.online.sessionRevision,tenantId:this.online.tenantId}): Promise<void> {
+    requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.status.signedIn);
+    if (session.tenantId !== auction.tenantId) throw new Error('tenant_changed');
     const id = auction.auctionId, manager = this.online.manager;
     const [people, terms, policy] = await Promise.allSettled([manager.loadParticipants(id), manager.loadTerms(id), manager.loadEmailPolicy()]);
+    requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.status.signedIn);
     if (this.selected?.auctionId !== id) return; // the artist moved to another auction meanwhile
     if (people.status === 'fulfilled') { this.participants = people.value.participants; this.contactsAvailable = people.value.contactsAvailable; this.participantsError = ''; }
     else { this.participants = []; this.contactsAvailable = true; this.participantsError = this.message(people.reason); }
@@ -694,6 +818,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   }
 
   closeDetail(): void {
+    this.publishedPanelOpen=false; this.clearPublishedGallery();
     this.selected = null; this.bids = []; this.cancelling = null; this.participants = []; this.terms = null; this.policy = null;
     this.editing = null;
     this.galleryArtworkId = ''; this.galleryChoices=[];
@@ -729,13 +854,20 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
       isClosed:a.state === 'awarded' || a.state === 'not_awarded' };
   }
 
-  private async finishChange(result: { status:number; error:string|null; version:number|null }, auctionId:string, kind?:string): Promise<void> {
+  private async finishChange(result: { status:number; error:string|null; version:number|null }, auctionId:string, kind?:string, expectedSession?:GallerySession): Promise<void> {
+    const session=expectedSession ?? {revision:this.online.sessionRevision,tenantId:this.online.tenantId};
+    requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.canPublish);
     if (result.status !== 200 && result.status !== 201) {
       if (result.status === 401) { await this.online.refreshStatus(); throw new Error('sign_in_required'); }
       if (result.status === 404 && kind === 'fictional-test') throw new Error('test_auction_unavailable');
       throw new Error(result.error ?? 'service_unavailable');
     }
+    const pending=this.online.pendingChange;
+    if (!pending || pending.auctionId!==auctionId || pending.tenantId!==session.tenantId) throw new Error('change_unconfirmed');
+    requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.canPublish);
     await this.loadAuctions();
+    requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.canPublish);
+    if (this.online.pendingChange!==pending) throw new Error('change_unconfirmed');
     const current = this.auctions.find(a => a.auctionId === auctionId);
     if (!current || result.version === null || current.version < result.version) throw new Error('change_unconfirmed');
     if (this.online.pendingChange?.kind === 'artwork-reference' && current.artworkReferenceBound !== true)
@@ -776,7 +908,21 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
 
   async retryPendingChange(): Promise<void> {
     const entry=this.online.pendingChange; if (!entry) return;
-    await this.run(async () => { const result=await this.online.retryChange(); await this.finishChange(result,entry.auctionId,entry.kind); });
+    const session={revision:this.online.sessionRevision,tenantId:this.online.tenantId};
+    await this.run(async () => { const result=await this.online.retryChange(); await this.finishChange(result,entry.auctionId,entry.kind,session); });
+  }
+
+  isUnboundGalleryChange():boolean {
+    const entry=this.online.pendingChange;
+    return !!entry && (entry.kind==='gallery' || entry.kind==='gallery/edit') && !entry.accountBinding;
+  }
+
+  async discardUnboundGalleryChange():Promise<void> {
+    const entry=this.online.pendingChange; if (!entry || !this.isUnboundGalleryChange()) return;
+    const prompt=this.tr('Hai verificato l’asta online? Rimuovere questa richiesta elimina solo il promemoria locale: non annulla né modifica ciò che il server potrebbe aver già applicato.');
+    if (!(await confirmed(prompt))) return;
+    try { this.online.discardUnboundGalleryChange(entry); this.notice=this.tr('Richiesta locale rimossa.'); }
+    catch (error) { this.error=this.message(error); }
   }
 
   async referenceArtwork(auction:AuctionSummary):Promise<void> {
@@ -823,26 +969,32 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   async addGallery(auction:AuctionSummary):Promise<void> {
     const artwork=this.artworks.find(work=>work.id===this.galleryArtworkId), tenant=this.online.tenantId;
     if (!artwork || !tenant || tenant!==auction.tenantId || !this.online.canPublish || this.online.pendingChange) return;
+    const session={revision:this.online.sessionRevision,tenantId:tenant};
     this.error='';
     try {
+      const context=await this.online.gallerySessionContext(tenant,session.revision);
+      requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.canPublish);
       const photos=await api.listArtworkGallery(artwork.id), available=auctionGallerySelection(artwork,photos), choices=this.galleryChoices.map(choice=>({...choice})), ids=choices.map(choice=>choice.id);
       if(ids.some(id=>!available.includes(id))) throw new Error('review_changed');
       if (!ids.length) { this.error=this.tr('Non ci sono fotografie aggiuntive nell’opera selezionata.'); return; }
       const fingerprint=auctionGalleryFingerprint(ids,photos), cover=artwork.image_path;
       const prompt=this.tr('Aggiungere le fotografie secondarie dell’opera selezionata all’asta? Le immagini già pubblicate e le offerte rimangono invariate.') + `\n${auction.title} · ${artwork.code} · ${artwork.title} (${ids.length})`;
       if (!(await confirmed(prompt))) return;
+      requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.canPublish);
       const current=this.artworks.find(work=>work.id===artwork.id), fresh=await api.listArtworkGallery(artwork.id);
+      requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.canPublish);
       if (!current || current.image_path!==cover || this.galleryArtworkId!==artwork.id || this.online.tenantId!==tenant
           || this.selected?.auctionId!==auction.auctionId || this.selected.version!==auction.version
           || ids.some(id=>!auctionGallerySelection(current,fresh).includes(id))
           || JSON.stringify(this.galleryChoices)!==JSON.stringify(choices)
           || auctionGalleryFingerprint(ids,fresh)!==fingerprint) throw new Error('stale_auction');
       await this.run(async()=>{
-        const uploaded=await this.online.uploadGallery(artwork.id,choices,tenant);
+        const uploaded=await this.online.uploadGallery(artwork.id,choices,tenant,undefined,context);
+        requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.canPublish);
         if (this.online.tenantId!==tenant || this.galleryArtworkId!==artwork.id || JSON.stringify(this.galleryChoices)!==JSON.stringify(choices)
             || this.selected?.auctionId!==auction.auctionId || this.selected.version!==auction.version) throw new Error('stale_auction');
-        const result=await this.online.changeAuction(auction.auctionId,'gallery',{expectedVersion:auction.version,gallery:uploaded});
-        await this.finishChange(result,auction.auctionId);
+        const result=await this.online.changeAuction(auction.auctionId,'gallery',{expectedVersion:auction.version,gallery:uploaded},context.nativeRevision,context.accountBinding);
+        await this.finishChange(result,auction.auctionId,'gallery',session);
         this.notice=this.tr('Fotografie sincronizzate con l’asta.');
       });
     } catch (error) { this.error=this.message(error); }

@@ -15,6 +15,10 @@ export interface HttpRequest {
   readonly path: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly body?: string;
+  /** Required for gallery reads/edits to bind queued native commands to the initiating session. */
+  readonly expectedSessionRevision?: number;
+  /** Stable opaque account binding; no access token is exposed to the webview. */
+  readonly expectedAccountBinding?: string;
 }
 export interface HttpResponse { readonly status: number; readonly body: unknown }
 export type HttpPort = (request: HttpRequest) => Promise<HttpResponse>;
