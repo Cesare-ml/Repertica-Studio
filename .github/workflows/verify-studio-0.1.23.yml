@@ -1,0 +1,28 @@
+name: Verify Studio 0.1.23 draft
+on:
+  push:
+    branches: ['codex/verify-studio-0.1.23']
+permissions:
+  # GitHub hides draft releases without push access. The verifier performs GET only.
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify Windows package signatures
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPERTICA_UPDATER_PUBLIC_KEY: ${{ vars.REPERTICA_UPDATER_PUBLIC_KEY }}
+        run: node scripts/verify-draft-0.1.23.mjs --windows-only
+      - name: Verify draft, signed update feed and all payloads
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPERTICA_UPDATER_PUBLIC_KEY: ${{ vars.REPERTICA_UPDATER_PUBLIC_KEY }}
+        run: node scripts/verify-draft-0.1.23.mjs
