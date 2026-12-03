@@ -101,6 +101,7 @@ export class AppComponent implements OnInit {
   appVersion = '0.1.0';
   get settingsTabs(): readonly SettingsTabInfo[] { return SETTINGS_TABS.filter(tab => tab.id !== 'ai' || this.ai.ready); }
   welcome = true;
+  private offlineChosen = false;
   accountChecking = true;
   accountBusy = false;
   accountError = '';
@@ -367,10 +368,12 @@ export class AppComponent implements OnInit {
         });
       });
       // Restore a saved session, but do not require a network account to use the archive.
-      try { await this.auctionOnline.refreshStatus(); } catch { /* Offline remains available. */ }
-      this.welcome = !this.auctionOnline.status.signedIn;
-      this.accountChecking = false;
-      this.change.detectChanges();
+      void this.auctionOnline.refreshStatus().catch(() => undefined).finally(() => {
+        if (!this.offlineChosen) this.welcome = !this.auctionOnline.status.signedIn;
+        this.accountChecking = false;
+        if (!this.welcome) this.auctionOnline.initialize();
+        this.change.detectChanges();
+      });
       this.showGuide = !this.guideDismissed();
       try { this.codePolicy = await api.getArchiveCodePolicy(); } catch { /* keep defaults */ }
       await this.loadAllocationPlan();
@@ -405,6 +408,7 @@ export class AppComponent implements OnInit {
   async signInAccount(): Promise<void> {
     if (this.accountBusy || this.accountChecking) return;
     this.accountBusy = true; this.accountError = '';
+    this.offlineChosen = false;
     this.change.detectChanges();
     try {
       await this.auctionOnline.signIn();
@@ -422,23 +426,22 @@ export class AppComponent implements OnInit {
     } finally { this.accountBusy = false; this.change.detectChanges(); }
   }
   async useOffline(): Promise<void> {
-    if (this.accountChecking || this.accountBusy) return;
-    this.accountBusy = true;
-    try { await this.auctionOnline.signOut(); }
-    catch { /* The service has already hidden online capabilities. Local data remains usable. */ }
-    finally {
-      this.clearExperimentalUi();
-      this.welcome = false; this.accountBusy = false; this.accountError = '';
-      this.auctionOnline.initialize();
-      this.change.detectChanges();
-    }
+    if (this.accountBusy) return;
+    this.accountBusy = true; this.offlineChosen = true;
+    this.welcome = false; this.accountChecking = false; this.accountError = '';
+    const signOut = this.auctionOnline.signOut();
+    this.clearExperimentalUi();
+    this.auctionOnline.initialize();
+    this.change.detectChanges();
+    try { await signOut; }
+    catch { /* Online capabilities are already hidden. Local data remains usable. */ }
+    finally { this.accountBusy = false; this.change.detectChanges(); }
   }
   settingsTabInfo(id: SettingsTab): SettingsTabInfo { return SETTINGS_TABS.find(t => t.id === id) ?? SETTINGS_TABS[0]; }
   /** Open the Settings page on a given category. */
   goToSettings(tab: SettingsTab): void {
     this.settingsTab = tab === 'ai' && !this.ai.ready ? 'profile' : tab;
     this.navigate('settings');
-    if (this.settingsTab === 'ai') void this.loadMcpSetup();
   }
   // ---------------------------------------------------------------- mail
   badge(count: number): string { return badgeText(count); }
@@ -2172,7 +2175,7 @@ export class AppComponent implements OnInit {
     if (this.busy) return null;
     this.busy = true; this.errorMessage = '';
     try {
-      if (!this.auctionOnline.canPublishSiteCertificates) this.publishCertificateOnSite = false;
+      if(this.publishCertificateOnSite&&!this.auctionOnline.canPublishSiteCertificates)throw new Error(this.tr('Accedi al profilo artista per collegare il certificato al sito.'));
       const c = await api.issueCertificate({...this.certificateDraft,site_tenant_id:this.publishCertificateOnSite?this.auctionOnline.tenantId:null});
       await this.auctionOnline.loadLocalSiteCertificates();
       if(this.publishCertificateOnSite)void this.auctionOnline.syncSiteCertificates();
