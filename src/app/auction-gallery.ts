@@ -1,5 +1,11 @@
 import type { Artwork, GalleryImage } from './models';
 
+/** Local database keys are not URLs or paths; legacy archives may use any bounded text key. */
+export function isLocalGalleryImageId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && !/\p{Cc}/u.test(value)
+    && new TextEncoder().encode(value).length <= 1024;
+}
+
 /** Freeze the local gallery reviewed by the artist; never send filesystem paths. */
 export function auctionGallerySelection(artwork: Artwork, images: readonly GalleryImage[]): string[] {
   if (!artwork?.id || !Array.isArray(images)) throw new Error('invalid_response');
@@ -8,7 +14,7 @@ export function auctionGallerySelection(artwork: Artwork, images: readonly Galle
   const ids = new Set<string>();
   const selected: string[] = [];
   for (const image of images) {
-    if (!image || image.artwork_id !== artwork.id || typeof image.id !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(image.id)
+    if (!image || image.artwork_id !== artwork.id || !isLocalGalleryImageId(image.id)
         || typeof image.image_path !== 'string' || !image.image_path) throw new Error('invalid_response');
     if (paths.has(image.image_path) || ids.has(image.id)) continue;
     paths.add(image.image_path); ids.add(image.id); selected.push(image.id);

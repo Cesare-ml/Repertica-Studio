@@ -1,4 +1,5 @@
 import type { GalleryChoice } from './auction-gallery-selector.component';
+import { isLocalGalleryImageId } from './auction-gallery';
 /**
  * Shared state of the optional Auctions connection: sign-in status, selected artist profile, the operation
  * manager over the native transport, and the journal of unconfirmed publications.
@@ -224,8 +225,9 @@ export class AuctionOnlineService {
 
   /** Stage exactly the local gallery chosen for review, excluding duplicate image bytes. */
   async uploadGallery(artworkId:string, ids:readonly GalleryChoice[], tenantId:string, mainId?:string):Promise<string[]> {
-    if (!Array.isArray(ids) || ids.length > MAX_AUCTION_GALLERY || new Set(ids.map(item=>item.id)).size !== ids.length
-        || ids.some(item => !item || !/^[A-Za-z0-9_-]{1,100}$/.test(item.id) || !/^[a-f0-9]{64}$/.test(item.digest))) throw new Error('gallery_capacity_reached');
+    if (!Array.isArray(ids) || ids.length > MAX_AUCTION_GALLERY
+        || ids.some(item => !item || !isLocalGalleryImageId(item.id) || !/^[a-f0-9]{64}$/.test(item.digest))
+        || new Set(ids.map(item=>item.id)).size !== ids.length) throw new Error('gallery_capacity_reached');
     const seen = new Set(mainId ? [mainId] : []), result:string[]=[];
     for (const id of ids) {
       if (!this.canPublish || this.tenantId !== tenantId) throw new Error('tenant_changed');

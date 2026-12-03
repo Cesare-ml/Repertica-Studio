@@ -625,7 +625,7 @@ fn reencode_archive_image(db: &crate::db::Database, relative: &str) -> Result<Ve
 
 /// A secondary image must belong to the selected artwork; callers never supply paths.
 pub(crate) fn gallery_image_for_upload(db: &crate::db::Database, artwork_id: &str, image_id: &str, expected: &str) -> Result<Vec<u8>, String> {
-    if !local_artwork_key(artwork_id) || !identifier(image_id) { return Err("artwork_image_missing".into()); }
+    if !local_artwork_key(artwork_id) || !local_artwork_key(image_id) { return Err("artwork_image_missing".into()); }
     let relative: String = {
         let conn = db.conn.lock().map_err(|_| "archive_unavailable".to_string())?;
         conn.query_row("SELECT image_path FROM artwork_images WHERE id=?1 AND artwork_id=?2", [image_id,artwork_id], |row| row.get(0))
@@ -1198,6 +1198,13 @@ mod tests {
         assert!(artwork_image_for_upload(&db, "legacy:17").is_ok());
         assert!(gallery_image_for_upload(&db, "legacy:17", "photo-legacy", &digest).is_ok());
         assert_eq!(gallery_image_for_upload(&db, "legacy:18", "photo-legacy", &digest).unwrap_err(), "artwork_image_missing");
+        std::fs::write(dir.path().join("archive").join("media").join("legacy-detail.jpg"), &original).unwrap();
+        db.conn.lock().unwrap().execute("INSERT INTO artwork_images(id,artwork_id,image_path,created_at) VALUES('foto:particolare-é','legacy:17','media/legacy-detail.jpg','t')", []).unwrap();
+        let legacy_gallery = gallery_image_for_upload(&db, "legacy:17", "foto:particolare-é", &digest).unwrap();
+        assert!(!legacy_gallery.windows(10).any(|w| w == b"GPS-SECRET"));
+        assert_eq!(gallery_image_for_upload(&db, "art-1", "foto:particolare-é", &digest).unwrap_err(), "artwork_image_missing");
+        assert_eq!(gallery_image_for_upload(&db, "legacy:17", "foto:particolare-é", &"0".repeat(64)).unwrap_err(), "review_changed");
+        assert_eq!(gallery_image_for_upload(&db, "legacy:17", "foto:\0id", &digest).unwrap_err(), "artwork_image_missing");
         assert_eq!(artwork_image_for_upload(&db, "legacy:\0id").unwrap_err(), "artwork_not_found");
     }
 
