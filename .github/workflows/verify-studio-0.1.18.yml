@@ -16,7 +16,12 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Verify draft, signed update feed and payloads
+      - name: Verify Windows package signatures
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPERTICA_UPDATER_PUBLIC_KEY: ${{ vars.REPERTICA_UPDATER_PUBLIC_KEY }}
+        run: node scripts/verify-draft-0.1.18.mjs --windows-only
+      - name: Verify draft, signed update feed and all payloads
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPERTICA_UPDATER_PUBLIC_KEY: ${{ vars.REPERTICA_UPDATER_PUBLIC_KEY }}

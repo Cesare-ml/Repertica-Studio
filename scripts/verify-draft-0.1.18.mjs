@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { schemaManifest, verifySchemaSignature } from './update-schema-manifest.mjs';
 
 const repo = 'Cesare-ml/Repertica-Studio', tag = 'v0.1.18', version = '0.1.18';
+const windowsOnly = process.argv[2] === '--windows-only';
 const token = process.env.GITHUB_TOKEN, publicKey = process.env.REPERTICA_UPDATER_PUBLIC_KEY;
 if (!token || !publicKey) throw Error('Verification configuration unavailable');
 const headers = { Authorization:`Bearer ${token}`, 'X-GitHub-Api-Version':'2022-11-28', 'User-Agent':'repertica-draft-verification' };
@@ -29,9 +30,11 @@ async function asset(name) {
   return b;
 }
 const feed=JSON.parse((await asset('latest.json')).toString('utf8'));
-if (feed.version!==version || feed.repertica_schema_version!==30 ||
-    !verifySchemaSignature(publicKey,feed.repertica_schema_signature,schemaManifest(feed,30))) throw Error('Invalid signed feed/schema');
-console.log('Signed update feed verified; schema=30');
+if (feed.version!==version) throw Error('Unexpected feed version');
+if (!windowsOnly) {
+  if (feed.repertica_schema_version!==30 || !verifySchemaSignature(publicKey,feed.repertica_schema_signature,schemaManifest(feed,30))) throw Error('Invalid signed feed/schema');
+  console.log('Signed update feed verified; schema=30');
+} else console.log('Checking Windows artifacts only; full feed attestation remains pending.');
 const expected={
   'windows-x86_64':`Repertica.Studio_${version}_x64_en-US.msi`,
   'windows-x86_64-msi':`Repertica.Studio_${version}_x64_en-US.msi`,
@@ -41,9 +44,10 @@ const expected={
   'darwin-x86_64':'Repertica.Studio_x64.app.tar.gz',
   'darwin-x86_64-app':'Repertica.Studio_x64.app.tar.gz'
 };
-if (Object.keys(feed.platforms).sort().join('|')!==Object.keys(expected).sort().join('|')) throw Error('Unexpected platform list');
+if (!windowsOnly && Object.keys(feed.platforms).sort().join('|')!==Object.keys(expected).sort().join('|')) throw Error('Unexpected platform list');
 const verified = new Map();
 for (const [platform,name] of Object.entries(expected)) {
+  if (windowsOnly && !platform.startsWith('windows-')) continue;
   const p=feed.platforms[platform], u=new URL(p.url);
   if (u.origin!=='https://github.com' || u.pathname!==`/${repo}/releases/download/${tag}/${name}` || u.search || u.hash) throw Error(`Invalid package URL: ${platform}`);
   if (!verified.has(name)) {
@@ -54,7 +58,7 @@ for (const [platform,name] of Object.entries(expected)) {
     console.log(`Verified ${name} sha256:${verified.get(name).sha}`);
   } else if (p.signature.trim()!==verified.get(name).sig) throw Error(`Inconsistent signature: ${platform}`);
 }
-for (const name of [`Repertica.Studio_${version}_aarch64.dmg`,`Repertica.Studio_${version}_x64.dmg`]) {
+for (const name of windowsOnly ? [] : [`Repertica.Studio_${version}_aarch64.dmg`,`Repertica.Studio_${version}_x64.dmg`]) {
   const b=await asset(name);
   console.log(`Digest verified ${name} sha256:${createHash('sha256').update(b).digest('hex')}`);
 }
