@@ -11,7 +11,7 @@ test('no cloud or Sites dependency in runtime', () => {
   assert.doesNotMatch(cargo, /sqlx|postgres|aws-sdk/);
   // The archive is local. Network actions need the artist's request or, for AI and Auctions, a Repertica sign-in.
   const sources = readdirSync(new URL('../src-tauri/src/', import.meta.url)).filter(file => file.endsWith('.rs'));
-  for (const file of sources.filter(file => !['ai_studio.rs', 'auction_online.rs', 'studio_download.rs'].includes(file))) {
+  for (const file of sources.filter(file => !['ai_studio.rs', 'auction_online.rs', 'studio_download.rs', 'site_catalog.rs'].includes(file))) {
     assert.doesNotMatch(get('src-tauri/src/' + file), /reqwest|rustls/, file);
   }
   // AI: only the /ai path of the Studio origin (loopback in debug builds), never OpenAI and never a key.
@@ -21,6 +21,15 @@ test('no cloud or Sites dependency in runtime', () => {
   assert.match(ai, /reqwest::redirect::Policy::none\(\)/);
   assert.match(ai, /\.https_only\(base\.starts_with\("https:\/\/"\)\)/);
   assert.doesNotMatch(ai, /openai\.com|OPENAI|sk-/);
+  // Private catalog: reuse the existing fixed HTTPS client and permit only the two read paths.
+  const siteCatalog = get('src-tauri/src/site_catalog.rs');
+  assert.match(siteCatalog, /auction_online::http_client\(&endpoints\)/);
+  assert.match(siteCatalog, /endpoints\.studio != auction_online::STUDIO_ORIGIN/);
+  assert.match(siteCatalog, /const CAPABILITY_PATH: &str = "\/api\/artist-site\/desktop\/repertica-capability";/);
+  assert.match(siteCatalog, /const STATES_PATH: &str = "\/api\/artist-site\/desktop\/repertica-artwork-states";/);
+  assert.match(siteCatalog, /client\.get\(url\)\.bearer_auth\(bearer\)/);
+  assert.match(siteCatalog, /session\.is_current\(revision\)/);
+  assert.doesNotMatch(siteCatalog, /\.post\(|\.put\(|\.patch\(|\.delete\(|\.redirect\(|https?:\/\//);
   const downloader = get('src-tauri/src/studio_download.rs');
   assert.match(downloader, /const STUDIO: &str = "https:\/\/studio\.repertica\.com\/api";/);
   assert.match(downloader, /\.https_only\(true\)/);

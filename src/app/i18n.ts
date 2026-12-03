@@ -5,6 +5,12 @@
  */
 export type AppLanguage = 'it' | 'en' | 'es' | 'fr' | 'de';
 const EN: Record<string,string> = {
+  "Sito artista": "Artist website",
+  "La selezione non conferma la pubblicazione online.": "Selection does not confirm live publication.",
+  "Selezionata per il sito": "Selected for website",
+  "Selezionata: foto mancante": "Selected: photo missing",
+  "Non selezionata per il sito": "Not selected for website",
+  "Stato sito sconosciuto": "Website status unknown",
   "Accedi o registrati": "Sign in or register",
   "Utilizza offline": "Use offline",
   "Verifica della sessione…": "Checking session…",
@@ -1416,6 +1422,12 @@ const EN: Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Early twentieth-century floral style: vines, flowers and the artwork under an arch.",
 };
 const ES:Record<string,string> = {
+  "Sito artista": "Sitio del artista",
+  "La selezione non conferma la pubblicazione online.": "La selección no confirma la publicación en línea.",
+  "Selezionata per il sito": "Seleccionada para el sitio",
+  "Selezionata: foto mancante": "Seleccionada: falta foto",
+  "Non selezionata per il sito": "No seleccionada para el sitio",
+  "Stato sito sconosciuto": "Estado del sitio desconocido",
   "Accedi o registrati": "Iniciar sesión o registrarse",
   "Utilizza offline": "Usar sin conexión",
   "Verifica della sessione…": "Verificando la sesión…",
@@ -2381,6 +2393,12 @@ const ES:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Estilo floral de principios del siglo XX: tallos, flores y la obra bajo un arco.",
 };
 const FR:Record<string,string> = {
+  "Sito artista": "Site de l’artiste",
+  "La selezione non conferma la pubblicazione online.": "La sélection ne confirme pas la publication en ligne.",
+  "Selezionata per il sito": "Sélectionnée pour le site",
+  "Selezionata: foto mancante": "Sélectionnée : photo manquante",
+  "Non selezionata per il sito": "Non sélectionnée pour le site",
+  "Stato sito sconosciuto": "État du site inconnu",
   "Accedi o registrati": "Se connecter ou s’inscrire",
   "Utilizza offline": "Utiliser hors ligne",
   "Verifica della sessione…": "Vérification de la session…",
@@ -3349,6 +3367,12 @@ const FR:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Style floral du début du XXe siècle : rinceaux, fleurs et œuvre sous une arche.",
 };
 const DE:Record<string,string> = {
+  "Sito artista": "Künstlerwebsite",
+  "La selezione non conferma la pubblicazione online.": "Die Auswahl bestätigt keine Online-Veröffentlichung.",
+  "Selezionata per il sito": "Für die Website ausgewählt",
+  "Selezionata: foto mancante": "Ausgewählt: Foto fehlt",
+  "Non selezionata per il sito": "Nicht für die Website ausgewählt",
+  "Stato sito sconosciuto": "Website-Status unbekannt",
   "Accedi o registrati": "Anmelden oder registrieren",
   "Utilizza offline": "Offline verwenden",
   "Verifica della sessione…": "Sitzung wird geprüft…",
