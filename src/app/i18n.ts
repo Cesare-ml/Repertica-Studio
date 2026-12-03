@@ -5,6 +5,18 @@
  */
 export type AppLanguage = 'it' | 'en' | 'es' | 'fr' | 'de';
 const EN: Record<string,string> = {
+  'Per questa asta precedente, le immagini non possono ancora essere modificate: serve prima verificare la pubblicazione originale.': 'The images for this earlier auction cannot yet be changed: its original publication must first be verified.',
+  'Gestisci le fotografie pubblicate': 'Manage published photos',
+  'Scegli la copertina e le fotografie da mantenere online. Le modifiche non cambiano le offerte. Per una nuova foto, aggiungila prima alla galleria qui sopra.': 'Choose the cover and photos to keep online. Your changes do not affect bids. To use a new photo, add it to the gallery above first.',
+  'Questa asta ha ricevuto offerte: puoi aggiungere fotografie, ma non sostituire la copertina o rimuovere quelle già pubblicate.': 'This auction has received bids: you may add photos, but cannot replace the cover or remove published photos.',
+  'Sono già state ricevute offerte: questa modifica non è consentita. Puoi comunque aggiungere fotografie.': 'Bids have already been received, so this change is unavailable. You can still add photos.',
+  'Per questa asta con immagini collegate a Studio Online la modifica non è ancora disponibile: devono essere rispettate le autorizzazioni delle immagini.': 'Editing is not yet available for this auction with images linked to Studio Online: image permissions must be respected.',
+  'Caricamento delle fotografie…': 'Loading photos…',
+  'Togli dalla pubblicazione': 'Remove from publication',
+  'Salva fotografie online': 'Save photos online',
+  'Confermi le modifiche alle fotografie online? Le offerte e il risultato dell’asta non cambiano.': 'Confirm the changes to the online photos? The bids and auction outcome will not change.',
+  'Fotografie rimosse': 'Photos removed',
+  'Fotografie online aggiornate.': 'Online photos updated.',
   "Assistente IA": "AI assistant",
   "IA": "AI",
   "Analisi, poesie e traduzioni con IA": "Analysis, poems and translations with AI",

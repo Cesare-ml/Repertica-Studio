@@ -547,6 +547,8 @@ pub(crate) fn allowed_request(method: &str, target: &str) -> bool {
         ("POST", ["profile"], None) => true,
         ("POST", ["auctions", id, "edit"], None) => identifier(id),
         ("POST", ["auctions", id, "gallery"], None) => identifier(id),
+        ("GET", ["auctions", id, "gallery"], None) => identifier(id),
+        ("POST", ["auctions", id, "gallery", "edit"], None) => identifier(id),
         ("POST", ["auctions", id, "artwork-reference"], None) => identifier(id),
         ("POST", ["auctions", id, "fictional-test"], None) => identifier(id),
         ("POST", ["auctions", id, "close-without-award"], None) => identifier(id),
@@ -761,6 +763,34 @@ pub async fn auction_upload_gallery_image(session: tauri::State<'_, AuctionSessi
     send_image(&client, &endpoints, &bearer, jpeg).await
 }
 
+/// Authenticated preview of an image already attached to this artist's auction.
+/// The webview never supplies an origin or sees a token, including for private test auctions.
+#[tauri::command]
+pub async fn auction_published_image(session: tauri::State<'_, AuctionSession>, auction_id: String,
+    image_id: String) -> Result<String, String> {
+    if !identifier(&auction_id) || image_id.len() != 64 || !image_id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err("request_not_allowed".into());
+    }
+    let endpoints = Endpoints::current().ok_or_else(|| "auctions_not_available".to_string())?;
+    let bearer = refresh_if_needed(&session, &endpoints).await.ok_or_else(|| "sign_in_required".to_string())?;
+    let client = http_client(&endpoints)?;
+    let mut response = client.get(format!("{}/api/artist/auctions/{}/gallery/{}", endpoints.auctions, auction_id, image_id))
+        .header("Authorization", format!("Bearer {bearer}"))
+        .header("Accept", "image/webp").send().await.map_err(|_| "network_unavailable".to_string())?;
+    if response.status().as_u16() == 401 { session.forget(); return Err("sign_in_required".into()); }
+    if !response.status().is_success() || !response.headers().get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(';').next() == Some("image/webp")) {
+        return Err("invalid_response".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "network_unavailable".to_string())? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_IMAGE_UPLOAD { return Err("invalid_response".into()); }
+        bytes.extend_from_slice(&chunk);
+    }
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" { return Err("invalid_response".into()); }
+    Ok(format!("data:image/webp;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
 #[tauri::command]
 pub async fn auction_api_request(session: tauri::State<'_, AuctionSession>, method: String, path: String,
     body: Option<String>, idempotency_key: Option<String>) -> Result<ApiResponse, String> {
@@ -846,6 +876,7 @@ mod tests {
             ("POST", "/api/artist/auctions/lot-1/payment"), ("POST", "/api/artist/auctions/lot-1/removal"),
             ("GET", "/api/artist/profile?tenantId=artist-a"), ("POST", "/api/artist/profile"),
             ("POST", "/api/artist/auctions/lot-1/edit"), ("POST", "/api/artist/auctions/lot-1/close-without-award"),
+            ("GET", "/api/artist/auctions/lot-1/gallery"), ("POST", "/api/artist/auctions/lot-1/gallery/edit"),
             ("POST", "/api/artist/auctions/lot-1/artwork-reference"),
             ("POST", "/api/artist/auctions/lot-1/fictional-test"),
             ("POST", "/api/artist/auctions/lot-1/bids/0a52304b-27e4-4744-9c16-46976bae9284/cancellation")] {
@@ -859,6 +890,7 @@ mod tests {
             ("GET", "//evil.test/api/artist/tenants"), ("GET", "/api/artist/auctions/a%2Fb"),
             ("GET", "/api/artist/auctions/a/participants?x=1"), ("POST", "/api/artist/auctions/a/participants"),
             ("GET", "/api/artist/auctions/a/edit"), ("POST", "/api/artist/auctions/a/edit?x=1"),
+            ("GET", "/api/artist/auctions/a/gallery/edit"), ("POST", "/api/artist/auctions/a/gallery/edit?x=1"),
             ("GET", "/api/artist/auctions/a/artwork-reference"), ("POST", "/api/artist/auctions/a/artwork-reference?x=1"),
             ("POST", "/api/artist/auctions/a%2Fb/artwork-reference"),
             ("GET", "/api/artist/auctions/a/fictional-test"), ("POST", "/api/artist/auctions/a/fictional-test?x=1"),

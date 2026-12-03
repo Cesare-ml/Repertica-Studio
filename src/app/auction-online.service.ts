@@ -1,4 +1,5 @@
 import type { GalleryChoice } from './auction-gallery-selector.component';
+import { parsePublishedGallery, type PublishedGallery } from './auction-published-gallery';
 import { isLocalGalleryImageId } from './auction-gallery';
 /**
  * Shared state of the optional Auctions connection: sign-in status, selected artist profile, the operation
@@ -100,6 +101,24 @@ export class AuctionOnlineService {
   }
 
   async openManagement(): Promise<void> { await this.native.openManagement(); }
+
+  async publishedGallery(auctionId:string):Promise<PublishedGallery> {
+    const tenant = this.tenantId;
+    if (!tenant || !this.canPublish) throw new Error('sign_in_required');
+    const response = await this.native.port({method:'GET',path:`/api/artist/auctions/${auctionId}/gallery`,headers:{Accept:'application/json'}});
+    if (response.status === 401) throw new Error('sign_in_required');
+    if (response.status !== 200 || tenant !== this.tenantId || !this.canPublish) throw new Error('service_unavailable');
+    return parsePublishedGallery(response.body,auctionId);
+  }
+
+  async publishedImage(auctionId:string,imageId:string):Promise<string> {
+    const tenant = this.tenantId;
+    if (!tenant || !this.canPublish) throw new Error('sign_in_required');
+    const value = await invoke<unknown>('auction_published_image',{auctionId,imageId});
+    if (tenant !== this.tenantId || !this.canPublish || typeof value !== 'string'
+        || !/^data:image\/webp;base64,[A-Za-z0-9+/]+=*$/.test(value)) throw new Error('invalid_response');
+    return value;
+  }
 
   async refreshTestCapability(): Promise<boolean> {
     this.testCapability = null;
@@ -265,7 +284,7 @@ export class AuctionOnlineService {
 
   async changeAuction(auctionId: string, kind: PendingAuctionChange['kind'], body: object): Promise<{ status:number; error:string|null; version:number|null }> {
     const store = this.store;
-    if (!store || !this.tenantId || !this.canPublish || (!['gallery','artwork-reference','fictional-test'].includes(kind) && !this.selectedTenant?.personalSite)) throw new Error('storage_unavailable');
+    if (!store || !this.tenantId || !this.canPublish || (!['gallery','gallery/edit','artwork-reference','fictional-test'].includes(kind) && !this.selectedTenant?.personalSite)) throw new Error('storage_unavailable');
     if (kind === 'fictional-test' && this.testCapability !== true) throw new Error('test_auction_not_authorized');
     if (this.pendingChange) throw new Error('change_pending');
     const entry:PendingAuctionChange = { tenantId:this.tenantId, auctionId, kind, key:newIdempotencyKey(), body:JSON.stringify(body) };
@@ -278,7 +297,7 @@ export class AuctionOnlineService {
     const entry = this.pendingChange, store = this.store;
     if (!entry || !store) throw new Error('storage_unavailable');
     if (entry.kind === 'fictional-test' && !(await this.refreshTestCapability())) throw new Error('test_auction_not_authorized');
-    if (entry.tenantId !== this.tenantId || !this.canPublish || (!['gallery','artwork-reference','fictional-test'].includes(entry.kind) && !this.selectedTenant?.personalSite)) throw new Error('tenant_changed');
+    if (entry.tenantId !== this.tenantId || !this.canPublish || (!['gallery','gallery/edit','artwork-reference','fictional-test'].includes(entry.kind) && !this.selectedTenant?.personalSite)) throw new Error('tenant_changed');
     const response = await this.native.port({ method:'POST', path:`/api/artist/auctions/${entry.auctionId}/${entry.kind}`,
       headers:{ 'Content-Type':'application/json', Accept:'application/json', 'Idempotency-Key':entry.key }, body:entry.body });
     const value = response.body && typeof response.body === 'object' && !Array.isArray(response.body)

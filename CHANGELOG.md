@@ -1,5 +1,11 @@
 # Note di rilascio
 
+## 0.1.18 · 3 dicembre 2026
+
+- Gestisci la copertina e le fotografie pubblicate nelle aste compatibili, mantenendo le offerte e il risultato dell'asta.
+- Le aste con offerte ricevute consentono l'aggiunta di fotografie; la sostituzione o rimozione rimangono limitate per tutelare gli offerenti.
+- Le immagini collegate a Studio Online richiedono un percorso di autorizzazione dedicato e non sono ancora modificabili con questo comando.
+
 ## 0.1.17 · 3 dicembre 2026
 
 - Funzioni IA in prova, per gli account abilitati: analisi curatoriale dell’opera, testi poetici e traduzioni, elaborati da Repertica con le API di OpenAI. Ogni risultato va controllato e approvato prima di essere salvato nell’archivio.
