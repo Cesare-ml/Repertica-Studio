@@ -56,6 +56,7 @@ pub(crate) fn batches(links: &[CatalogLink]) -> impl Iterator<Item = &[CatalogLi
 struct CatalogResponse {
     enabled: bool,
     source: String,
+    live_observed_at: Option<String>,
     artworks: Vec<RemoteArtwork>,
 }
 
@@ -66,6 +67,7 @@ struct RemoteArtwork {
     selected_for_site: bool,
     has_main_image: bool,
     revision: Option<String>,
+    live_present: Option<bool>,
 }
 
 /// Catalog intent is not proof of a live deployment. Missing records are
@@ -74,8 +76,8 @@ struct RemoteArtwork {
 #[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub(crate) enum CatalogState {
     Unknown,
-    NotSelected { revision: Option<String> },
-    Selected { has_main_image: bool, revision: Option<String> },
+    NotSelected { revision: Option<String>, live_present: Option<bool>, live_observed_at: Option<String> },
+    Selected { has_main_image: bool, revision: Option<String>, live_present: Option<bool>, live_observed_at: Option<String> },
 }
 
 pub(crate) fn reconcile_batch(
@@ -89,6 +91,8 @@ pub(crate) fn reconcile_batch(
     if !response.enabled || response.source != "catalog" {
         return Err("catalog_not_authorized".into());
     }
+    // Presence is an observation of the public catalog, not proof of metadata parity.
+    let observed = response.live_observed_at.filter(|value| value.len() <= 40 && chrono::DateTime::parse_from_rfc3339(value).is_ok());
     let mut by_source = BTreeMap::new();
     let mut states = BTreeMap::new();
     for link in links {
@@ -107,10 +111,12 @@ pub(crate) fn reconcile_batch(
         {
             return Err("invalid_catalog_response".into());
         }
+        let live_present = row.live_present.filter(|_| observed.is_some());
+        let live_observed_at = observed.clone().filter(|_| live_present.is_some());
         let state = if row.selected_for_site {
-            CatalogState::Selected { has_main_image: row.has_main_image, revision: row.revision }
+            CatalogState::Selected { has_main_image: row.has_main_image, revision: row.revision, live_present, live_observed_at }
         } else {
-            CatalogState::NotSelected { revision: row.revision }
+            CatalogState::NotSelected { revision: row.revision, live_present, live_observed_at }
         };
         states.insert((*local).to_owned(), state);
     }
@@ -268,7 +274,7 @@ mod tests {
     fn selected_is_not_live_and_missing_is_unknown() {
         let links = links_for_owner(&archive(), "42").unwrap();
         let states = reconcile_batch(&links, &response(json!([row("9", true)]))).unwrap();
-        assert_eq!(states["mine"], CatalogState::Selected { has_main_image:false, revision:Some("2026-12-03 12:00:00.123456".into()) });
+        assert_eq!(states["mine"], CatalogState::Selected { has_main_image:false, revision:Some("2026-12-03 12:00:00.123456".into()), live_present:None, live_observed_at:None });
         assert_eq!(reconcile_batch(&links, &response(json!([]))).unwrap()["mine"], CatalogState::Unknown);
         assert!(matches!(reconcile_batch(&links,&response(json!([row("9",false)]))).unwrap()["mine"], CatalogState::NotSelected { .. }));
     }
@@ -280,6 +286,26 @@ mod tests {
         assert!(reconcile_batch(&links, &response(json!([row("9",true),row("9",false)]))).is_err());
         assert!(reconcile_batch(&links, br#"{"enabled":false}"#).is_err());
         assert!(reconcile_batch(&links, br#"{"enabled":true,"source":"live","artworks":[]}"#).is_err());
+    }
+
+    #[test]
+    fn public_presence_is_independent_of_selection_and_requires_observation_time() {
+        let links = links_for_owner(&archive(), "42").unwrap();
+        let body = |selected: bool, present: bool, observed: serde_json::Value| serde_json::to_vec(&json!({
+            "enabled":true, "source":"catalog", "liveObservedAt":observed,
+            "artworks":[{"sourceId":"9","selectedForSite":selected,"hasMainImage":true,"revision":null,"livePresent":present}]
+        })).unwrap();
+        let states = reconcile_batch(&links, &body(false,true,json!("2026-12-03T12:00:00.000Z"))).unwrap();
+        assert_eq!(states["mine"], CatalogState::NotSelected { revision:None,live_present:Some(true),live_observed_at:Some("2026-12-03T12:00:00.000Z".into()) });
+        assert!(matches!(reconcile_batch(&links,&body(true,false,json!("2026-12-03T12:00:00Z"))).unwrap()["mine"],
+            CatalogState::Selected {live_present:Some(false),..}));
+        for timestamp in [json!(null),json!("invalid")] {
+            assert!(matches!(reconcile_batch(&links,&body(true,true,timestamp)).unwrap()["mine"],
+                CatalogState::Selected {live_present:None,live_observed_at:None,..}));
+        }
+        let serialized = serde_json::to_value(&states["mine"]).unwrap();
+        assert_eq!(serialized["livePresent"],true);
+        assert_eq!(serialized["liveObservedAt"],"2026-12-03T12:00:00.000Z");
     }
 
     #[test]
