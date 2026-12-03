@@ -240,6 +240,14 @@ export class AuctionOnlineService {
     return result;
   }
 
+  /** Resolve locally; caller must still check that the reviewed auction and artwork are unchanged. */
+  async artworkIdentityForReference(artworkId:string, tenantId:string):Promise<{localId:string;onlineId:string|null}> {
+    if (!this.canPublish || this.tenantId !== tenantId) throw new Error('tenant_changed');
+    const identity = await this.native.artworkIdentity(artworkId);
+    if (!this.canPublish || this.tenantId !== tenantId) throw new Error('tenant_changed');
+    return identity;
+  }
+
   async retryPublication(entry: PendingPublication): Promise<OperationOutcome> {
     if (entry.tenantId !== this.tenantId) throw new Error('tenant_changed');
     // A refusal is final for this request: the artist corrects the draft and publishes anew.
@@ -257,7 +265,7 @@ export class AuctionOnlineService {
 
   async changeAuction(auctionId: string, kind: PendingAuctionChange['kind'], body: object): Promise<{ status:number; error:string|null; version:number|null }> {
     const store = this.store;
-    if (!store || !this.tenantId || !this.canPublish || (kind !== 'gallery' && !this.selectedTenant?.personalSite)) throw new Error('storage_unavailable');
+    if (!store || !this.tenantId || !this.canPublish || (!['gallery','artwork-reference'].includes(kind) && !this.selectedTenant?.personalSite)) throw new Error('storage_unavailable');
     if (this.pendingChange) throw new Error('change_pending');
     const entry:PendingAuctionChange = { tenantId:this.tenantId, auctionId, kind, key:newIdempotencyKey(), body:JSON.stringify(body) };
     saveAuctionChange(store, entry);
@@ -268,7 +276,7 @@ export class AuctionOnlineService {
   async retryChange(): Promise<{ status:number; error:string|null; version:number|null }> {
     const entry = this.pendingChange, store = this.store;
     if (!entry || !store) throw new Error('storage_unavailable');
-    if (entry.tenantId !== this.tenantId || !this.canPublish || (entry.kind !== 'gallery' && !this.selectedTenant?.personalSite)) throw new Error('tenant_changed');
+    if (entry.tenantId !== this.tenantId || !this.canPublish || (!['gallery','artwork-reference'].includes(entry.kind) && !this.selectedTenant?.personalSite)) throw new Error('tenant_changed');
     const response = await this.native.port({ method:'POST', path:`/api/artist/auctions/${entry.auctionId}/${entry.kind}`,
       headers:{ 'Content-Type':'application/json', Accept:'application/json', 'Idempotency-Key':entry.key }, body:entry.body });
     const value = response.body && typeof response.body === 'object' && !Array.isArray(response.body)

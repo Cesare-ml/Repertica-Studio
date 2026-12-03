@@ -61,6 +61,8 @@ export interface AuctionSummary {
   readonly winnerBidId: string | null;
   readonly winningAmount: number | null;
   readonly studioArtworkId: number | null;
+  /** null means the server predates explicit legacy artwork associations. */
+  readonly artworkReferenceBound: boolean | null;
   /** True only after the artist recorded that the winner paid. */
   readonly paymentRecorded: boolean;
   /** Null for auctions published without payment terms (and for servers that do not send it). */
@@ -149,7 +151,8 @@ export function parseAuction(input: unknown): AuctionSummary {
     minimumNextBidAmount: cents(o['minimumNextBidAmount']),
     bidCount: count(o['bidCount']), cancelledBidCount: count(o['cancelledBidCount']),
     winnerBidId: nullable(o['winnerBidId'], id), winningAmount: nullable(o['winningAmount'], cents),
-    studioArtworkId, paymentRecorded, payment, test: o['test'] === undefined ? false : bool(o['test']), version: count(o['version']),
+    studioArtworkId, artworkReferenceBound: o['artworkReferenceBound'] == null ? null : bool(o['artworkReferenceBound']),
+    paymentRecorded, payment, test: o['test'] === undefined ? false : bool(o['test']), version: count(o['version']),
   });
 }
 

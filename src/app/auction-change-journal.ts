@@ -2,7 +2,7 @@
 export interface PendingAuctionChange {
   readonly tenantId: string;
   readonly auctionId: string;
-  readonly kind: 'edit' | 'close-without-award' | 'gallery';
+  readonly kind: 'edit' | 'close-without-award' | 'gallery' | 'artwork-reference';
   readonly key: string;
   readonly body: string;
 }
@@ -17,7 +17,7 @@ export function readAuctionChange(store: Store): PendingAuctionChange | null {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null;
     const e=entry as Record<string,unknown>;
     if (typeof e['tenantId']!=='string' || !ID.test(e['tenantId']) || typeof e['auctionId']!=='string' || !ID.test(e['auctionId'])
-      || (e['kind']!=='edit' && e['kind']!=='close-without-award' && e['kind']!=='gallery') || typeof e['key']!=='string' || !KEY.test(e['key'])
+      || (e['kind']!=='edit' && e['kind']!=='close-without-award' && e['kind']!=='gallery' && e['kind']!=='artwork-reference') || typeof e['key']!=='string' || !KEY.test(e['key'])
       || typeof e['body']!=='string' || e['body'].length > 8192) return null;
     const body:unknown=JSON.parse(e['body']);
     if (!body || typeof body!=='object' || Array.isArray(body)) return null;

@@ -35,6 +35,22 @@ test('a native legacy-key alias reaches the publication without revealing the or
   assert.doesNotMatch(body,/legacy-private-id/);
 });
 
+test('a retried artwork association sends the same opaque body and idempotency key', async () => {
+  const calls=[];
+  const connection=createNativeConnection(async(command,args)=>{
+    calls.push([command,args]);
+    return {status:200,body:{auctionId:'lot-1',version:8,idempotentReplay:calls.length>1}};
+  });
+  const body=JSON.stringify({expectedVersion:7,localArtworkId:'185498c2-5d44-41cf-b4a3-4f652de9e1d7',studioArtworkId:'42'});
+  const request={method:'POST',path:'/api/artist/auctions/lot-1/artwork-reference',headers:{'Idempotency-Key':'reference-key-00001'},body};
+  await connection.port(request);
+  await connection.port(request);
+  assert.deepEqual(calls[0],calls[1]);
+  assert.equal(calls[0][1].body,body);
+  assert.equal(calls[0][1].idempotencyKey,'reference-key-00001');
+  assert.doesNotMatch(JSON.stringify(calls),/legacy:17|Bearer/);
+});
+
 test('connection status is read strictly; unavailable means never signed in', () => {
   assert.deepEqual(parseStatus(status()), status());
   assert.equal(parseStatus(status({ available: false, signedIn: true })).signedIn, false);

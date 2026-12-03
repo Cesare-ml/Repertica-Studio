@@ -17,6 +17,7 @@ import type { AppLanguage } from './i18n';
 import { translate } from './i18n';
 import { api } from './api';
 import { auctionGalleryFingerprint, auctionGallerySelection } from './auction-gallery';
+import { artworkReferenceRequest, referenceReviewIsCurrent } from './auction-artwork-reference';
 import type { Artwork } from './models';
 
 const STATE_LABELS: Record<AuctionState, string> = {
@@ -65,6 +66,12 @@ const ERROR_LABELS: Record<string, string> = {
   image_upload_failed: 'Caricamento della fotografia non riuscito: riprova.',
   image_not_found: 'La fotografia caricata è scaduta: riprova.',
   artwork_image_missing: 'Non trovo una fotografia dell’opera selezionata.',
+  artwork_reference_already_bound: 'Questa asta è già collegata a un’opera. Aggiorna i dati.',
+  artwork_auction_overlap: 'Questa opera ha già un’asta programmata o in corso nello stesso periodo.',
+  artwork_mapping_ambiguous: 'Questa opera è collegata a più schede Online. Verifica i collegamenti prima di continuare.',
+  artwork_not_found: 'L’opera non è più disponibile nell’archivio collegato.',
+  archive_unavailable: 'Impossibile verificare l’opera nell’archivio. Riprova.',
+  auction_not_active: 'L’asta non è più attiva: aggiorna i dati.',
   storage_unavailable: 'Impossibile salvare la richiesta per un eventuale tentativo successivo.',
   payment_not_due: 'Il termine di pagamento non è ancora scaduto.',
   payment_already_recorded: 'Il pagamento è già stato registrato.',
@@ -216,6 +223,16 @@ interface StudioAuction {
         <button type="button" class="primary" *ngIf="winnerMail" (click)="writeToWinner()">{{ tr('Scrivi al vincitore') }}</button>
         <button type="button" class="danger" *ngIf="a.test" (click)="removeTest()" [disabled]="busy">{{ tr('Elimina l’asta di prova') }}</button>
       </div>
+      <details class="online-edit" *ngIf="canReferenceArtwork(a)">
+        <summary>{{ tr('Collega questa asta a un’opera') }}</summary>
+        <p>{{ tr('Scegli la scheda corrispondente nell’archivio. Il collegamento servirà a impedire aste sovrapposte sulla stessa opera.') }}</p>
+        <p class="online-note">{{ tr('Controlla attentamente: il collegamento non può essere modificato dopo la conferma.') }}</p>
+        <label>{{ tr('Opera nell’archivio') }}
+          <select [(ngModel)]="referenceArtworkId" [disabled]="busy"><option value="">{{ tr('Scegli un’opera') }}</option>
+            <option *ngFor="let work of artworks" [value]="work.id">{{ work.code }} · {{ work.title }}</option></select>
+        </label>
+        <button type="button" (click)="referenceArtwork(a)" [disabled]="busy || !referenceArtworkId || !!online.pendingChange">{{ tr('Collega opera') }}</button>
+      </details>
       <details class="online-edit" *ngIf="online.canPublish && a.state !== 'cancelled'">
         <summary>{{ tr('Aggiungi fotografie all’asta') }}</summary>
         <p>{{ tr('Scegli l’opera nell’archivio: le fotografie aggiuntive saranno aggiunte a quelle già pubblicate, senza cambiare la copertina o le offerte.') }}</p>
@@ -531,6 +548,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
     catch(err){this.error=String(err)||this.tr('Operazione non riuscita.');}
   }
   selected: AuctionSummary | null = null;
+  referenceArtworkId = '';
   galleryArtworkId = '';
   galleryChoices: GalleryChoice[] = [];
   get galleryArtwork():Artwork|null { return this.artworks.find(a=>a.id===this.galleryArtworkId) ?? null; }
@@ -606,7 +624,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   async signOut(): Promise<void> {
     try { await this.online.signOut(); }
     catch (error) { this.error=this.message(error); return; }
-    this.galleryArtworkId=''; this.galleryChoices=[];
+    this.galleryArtworkId=''; this.galleryChoices=[]; this.referenceArtworkId='';
     this.auctions = []; this.selected = null; this.bids = []; this.cancelling = null; this.loaded = false;
     this.participants = []; this.terms = null; this.policy = null;
     this.editing = null;
@@ -624,7 +642,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
 
   async pickTenant(id: string): Promise<void> {
     this.resetPage();
-    this.galleryArtworkId=''; this.galleryChoices=[];
+    this.galleryArtworkId=''; this.galleryChoices=[]; this.referenceArtworkId='';
     this.online.tenantId = id; this.selected = null; this.bids = []; this.cancelling = null; this.editing = null;
     await this.run(() => this.loadAuctions());
   }
@@ -642,7 +660,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   }
 
   private async loadBids(auction: AuctionSummary): Promise<void> {
-    if (this.selected?.auctionId!==auction.auctionId) { this.galleryArtworkId=''; this.galleryChoices=[]; }
+    if (this.selected?.auctionId!==auction.auctionId) { this.galleryArtworkId=''; this.galleryChoices=[]; this.referenceArtworkId=''; }
     this.selected = auction;
     this.bids = await this.online.manager.loadBids(auction.auctionId);
     this.consistency = leadingConsistency(auction, this.bids);
@@ -669,6 +687,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
     this.selected = null; this.bids = []; this.cancelling = null; this.participants = []; this.terms = null; this.policy = null;
     this.editing = null;
     this.galleryArtworkId = ''; this.galleryChoices=[];
+    this.referenceArtworkId = '';
     this.copyMessage = ''; this.policyError = '';
   }
 
@@ -680,6 +699,10 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
 
   canEdit(a: AuctionSummary): boolean {
     return !!this.online.selectedTenant?.personalSite && ['upcoming','live','awarded','not_awarded'].includes(a.state);
+  }
+
+  canReferenceArtwork(a:AuctionSummary):boolean {
+    return this.online.canPublish && !a.test && a.artworkReferenceBound === false && (a.state === 'upcoming' || a.state === 'live');
   }
 
   beginEdit(a: AuctionSummary): void {
@@ -699,6 +722,8 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
     await this.loadAuctions();
     const current = this.auctions.find(a => a.auctionId === auctionId);
     if (!current || result.version === null || current.version < result.version) throw new Error('change_unconfirmed');
+    if (this.online.pendingChange?.kind === 'artwork-reference' && current.artworkReferenceBound !== true)
+      throw new Error('change_unconfirmed');
     this.online.confirmChange();
     this.editing = null;
     this.notice = this.tr('Operazione confermata dal server.');
@@ -734,6 +759,29 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   async retryPendingChange(): Promise<void> {
     const entry=this.online.pendingChange; if (!entry) return;
     await this.run(async () => { const result=await this.online.retryChange(); await this.finishChange(result,entry.auctionId); });
+  }
+
+  async referenceArtwork(auction:AuctionSummary):Promise<void> {
+    const artwork=this.artworks.find(work=>work.id===this.referenceArtworkId), tenant=this.online.tenantId;
+    if (!artwork || !tenant || tenant!==auction.tenantId || !this.canReferenceArtwork(auction) || this.online.pendingChange) return;
+    const reviewed={tenantId:tenant,auctionId:auction.auctionId,version:auction.version,
+      artworkId:artwork.id,code:artwork.code,title:artwork.title};
+    const question=this.tr('Collegare questa asta all’opera selezionata? Il collegamento non potrà essere modificato dopo la conferma.')
+      + `\n${auction.title} · ${reviewed.code} · ${reviewed.title}`;
+    if (!(await confirmed(question))) return;
+    await this.run(async()=>{
+      const unchanged=()=>referenceReviewIsCurrent(reviewed,{tenantId:this.online.tenantId,
+        selectedArtworkId:this.referenceArtworkId,canPublish:this.online.canPublish,
+        artwork:this.artworks.find(work=>work.id===reviewed.artworkId) ?? null,auction:this.selected});
+      if (!unchanged()) throw new Error('stale_auction');
+      const identity=await this.online.artworkIdentityForReference(reviewed.artworkId,tenant);
+      if (!unchanged()) throw new Error('stale_auction');
+      const result=await this.online.changeAuction(auction.auctionId,'artwork-reference',
+        artworkReferenceRequest(auction.version,reviewed.artworkId,identity));
+      await this.finishChange(result,auction.auctionId);
+      this.referenceArtworkId='';
+      this.notice=this.tr('Opera collegata all’asta.');
+    });
   }
 
   async addGallery(auction:AuctionSummary):Promise<void> {

@@ -1,5 +1,9 @@
 # Note di rilascio
 
+## 0.1.15 · 3 dicembre 2026
+
+- Possibilità di collegare un’asta ancora attiva alla scheda dell’opera nell’archivio, quando il server abilita questa funzione.
+
 ## 0.1.14 · 3 dicembre 2026
 
 - Studio associa un riferimento stabile alla scheda dell’opera quando prepara una nuova asta, per consentire al servizio compatibile di impedire aste sovrapposte sulla stessa opera.

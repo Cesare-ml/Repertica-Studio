@@ -46,6 +46,15 @@ test('auction parser keeps an allowlist and rejects malformed values', () => {
   assert.throws(() => parseAuction(null), /invalid_response/);
 });
 
+test('artwork reference availability is explicit and older servers do not enable association', () => {
+  assert.equal(parseAuction(auction()).artworkReferenceBound, null);
+  assert.equal(parseAuction(auction({artworkReferenceBound:null})).artworkReferenceBound, null);
+  assert.equal(parseAuction(auction({artworkReferenceBound:false})).artworkReferenceBound, false);
+  assert.equal(parseAuction(auction({artworkReferenceBound:true})).artworkReferenceBound, true);
+  for (const bad of [0, 'false', {}, []])
+    assert.throws(() => parseAuction(auction({artworkReferenceBound:bad})), /invalid_response/);
+});
+
 test('bids: cancelled needs a time, pages dedupe and sort by server time', () => {
   assert.throws(() => parseBid(bid('bid_a', 100, '2027-03-04T11:00:00.000Z', { state: 'cancelled' })), /invalid_response/);
   assert.throws(() => parseBid(bid('bid_a', 100, '2027-03-04T11:00:00.000Z', { bidderEmail: 'not-an-email' })), /invalid_response/);

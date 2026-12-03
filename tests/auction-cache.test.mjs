@@ -12,6 +12,7 @@ test('last auction summaries survive sign-out and reject invalid or mixed-tenant
   const saved = saveAuctionCache(store, auction.tenantId, [auction], new Date('2026-11-28T12:00:00.000Z'));
   assert.equal(saved.auctions[0].auctionId, auction.auctionId);
   assert.equal(readAuctionCache(store).checkedAt, '2026-11-28T12:00:00.000Z');
+  assert.equal(readAuctionCache(store).auctions[0].artworkReferenceBound, null, 'older servers remain readable from cache');
   assert.throws(() => saveAuctionCache(store, 'other-profile', [auction]));
   assert.equal(readAuctionCache(store).tenantId, auction.tenantId);
   clearAuctionCache(store);

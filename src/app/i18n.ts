@@ -5,6 +5,14 @@
  */
 export type AppLanguage = 'it' | 'en' | 'es' | 'fr' | 'de';
 const EN: Record<string,string> = {
+  'Collega questa asta a un’opera': 'Link this auction to an artwork',
+  'Scegli la scheda corrispondente nell’archivio. Il collegamento servirà a impedire aste sovrapposte sulla stessa opera.': 'Choose the matching artwork in the archive. This link helps prevent overlapping auctions for the same work.',
+  'Controlla attentamente: il collegamento non può essere modificato dopo la conferma.': 'Check carefully: the link cannot be changed after confirmation.',
+  'Collega opera': 'Link artwork',
+  'Collegare questa asta all’opera selezionata? Il collegamento non potrà essere modificato dopo la conferma.': 'Link this auction to the selected artwork? The link cannot be changed after confirmation.',
+  'Opera collegata all’asta.': 'Artwork linked to the auction.',
+  'Questa asta è già collegata a un’opera. Aggiorna i dati.': 'This auction is already linked to an artwork. Refresh the data.',
+  'L’asta non è più attiva: aggiorna i dati.': 'The auction is no longer active: refresh the data.',
   'Questa opera è collegata a più schede Online. Verifica i collegamenti prima di pubblicare.': 'This artwork is linked to more than one Online record. Check the links before publishing.',
   'Questa opera ha già un’asta programmata o in corso nello stesso periodo.': 'This artwork already has an upcoming or live auction during the same period.',
   'Aggiorna Repertica Studio per pubblicare aste con il controllo delle opere.': 'Update Repertica Studio to publish auctions with artwork checks.',
@@ -1389,6 +1397,15 @@ const EN: Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Early twentieth-century floral style: vines, flowers and the artwork under an arch.",
 };
 const ES:Record<string,string> = {
+  'Collega questa asta a un’opera': 'Vincular esta subasta a una obra',
+  'Scegli la scheda corrispondente nell’archivio. Il collegamento servirà a impedire aste sovrapposte sulla stessa opera.': 'Elige la obra correspondiente en el archivo. El vínculo ayuda a impedir subastas simultáneas de la misma obra.',
+  'Controlla attentamente: il collegamento non può essere modificato dopo la conferma.': 'Comprueba los datos: el vínculo no podrá modificarse tras la confirmación.',
+  'Collega opera': 'Vincular obra',
+  'Collegare questa asta all’opera selezionata? Il collegamento non potrà essere modificato dopo la conferma.': '¿Vincular esta subasta con la obra seleccionada? El vínculo no podrá modificarse tras la confirmación.',
+  'Opera collegata all’asta.': 'Obra vinculada a la subasta.',
+  'Questa asta è già collegata a un’opera. Aggiorna i dati.': 'Esta subasta ya está vinculada a una obra. Actualiza los datos.',
+  'Questa opera ha già un’asta programmata o in corso nello stesso periodo.': 'Esta obra ya tiene una subasta programada o activa en el mismo periodo.',
+  'L’asta non è più attiva: aggiorna i dati.': 'La subasta ya no está activa: actualiza los datos.',
   'Questa opera è collegata a più schede Online. Verifica i collegamenti prima di pubblicare.': 'Esta obra está vinculada a varias fichas Online. Revisa los vínculos antes de publicar.',
   'Indicazione per il sito (solo archivio)': 'Indicación para el sitio (solo archivo)',
   'Indicazione video per il sito (solo archivio)': 'Indicación del vídeo para el sitio (solo archivo)',
@@ -2326,6 +2343,15 @@ const ES:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Estilo floral de principios del siglo XX: tallos, flores y la obra bajo un arco.",
 };
 const FR:Record<string,string> = {
+  'Collega questa asta a un’opera': 'Associer cette enchère à une œuvre',
+  'Scegli la scheda corrispondente nell’archivio. Il collegamento servirà a impedire aste sovrapposte sulla stessa opera.': 'Choisissez l’œuvre correspondante dans les archives. Ce lien aide à éviter des enchères simultanées pour la même œuvre.',
+  'Controlla attentamente: il collegamento non può essere modificato dopo la conferma.': 'Vérifiez soigneusement : le lien ne pourra plus être modifié après confirmation.',
+  'Collega opera': 'Associer l’œuvre',
+  'Collegare questa asta all’opera selezionata? Il collegamento non potrà essere modificato dopo la conferma.': 'Associer cette enchère à l’œuvre choisie ? Le lien ne pourra plus être modifié après confirmation.',
+  'Opera collegata all’asta.': 'Œuvre associée à l’enchère.',
+  'Questa asta è già collegata a un’opera. Aggiorna i dati.': 'Cette enchère est déjà associée à une œuvre. Actualisez les données.',
+  'Questa opera ha già un’asta programmata o in corso nello stesso periodo.': 'Cette œuvre fait déjà l’objet d’une enchère prévue ou en cours sur la même période.',
+  'L’asta non è più attiva: aggiorna i dati.': 'L’enchère n’est plus active : actualisez les données.',
   'Questa opera è collegata a più schede Online. Verifica i collegamenti prima di pubblicare.': 'Cette œuvre est liée à plusieurs fiches Online. Vérifiez les liens avant de publier.',
   'Indicazione per il sito (solo archivio)': 'Indication pour le site (archive uniquement)',
   'Indicazione video per il sito (solo archivio)': 'Indication vidéo pour le site (archive uniquement)',
@@ -3266,6 +3292,15 @@ const FR:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Style floral du début du XXe siècle : rinceaux, fleurs et œuvre sous une arche.",
 };
 const DE:Record<string,string> = {
+  'Collega questa asta a un’opera': 'Diese Auktion mit einem Werk verknüpfen',
+  'Scegli la scheda corrispondente nell’archivio. Il collegamento servirà a impedire aste sovrapposte sulla stessa opera.': 'Wähle das passende Werk im Archiv. Die Verknüpfung hilft, gleichzeitige Auktionen für dasselbe Werk zu verhindern.',
+  'Controlla attentamente: il collegamento non può essere modificato dopo la conferma.': 'Bitte sorgfältig prüfen: Die Verknüpfung kann nach der Bestätigung nicht geändert werden.',
+  'Collega opera': 'Werk verknüpfen',
+  'Collegare questa asta all’opera selezionata? Il collegamento non potrà essere modificato dopo la conferma.': 'Diese Auktion mit dem ausgewählten Werk verknüpfen? Die Verknüpfung kann danach nicht geändert werden.',
+  'Opera collegata all’asta.': 'Werk mit der Auktion verknüpft.',
+  'Questa asta è già collegata a un’opera. Aggiorna i dati.': 'Diese Auktion ist bereits mit einem Werk verknüpft. Aktualisiere die Daten.',
+  'Questa opera ha già un’asta programmata o in corso nello stesso periodo.': 'Für dieses Werk gibt es im selben Zeitraum bereits eine geplante oder laufende Auktion.',
+  'L’asta non è più attiva: aggiorna i dati.': 'Die Auktion ist nicht mehr aktiv: Aktualisiere die Daten.',
   'Questa opera è collegata a più schede Online. Verifica i collegamenti prima di pubblicare.': 'Dieses Werk ist mit mehreren Online-Einträgen verknüpft. Prüfe die Verknüpfungen vor der Veröffentlichung.',
   'Indicazione per il sito (solo archivio)': 'Website-Angabe (nur Archiv)',
   'Indicazione video per il sito (solo archivio)': 'Website-Videoangabe (nur Archiv)',

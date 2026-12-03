@@ -14,3 +14,14 @@ test('a pending change survives restart with exactly the same action, body and k
   data.set('repertica-auction-change-v1',JSON.stringify({...request,auctionId:'../unsafe'}));
   assert.equal(readAuctionChange(store),null);
 });
+
+test('artwork association survives a restart with the identical key and opaque request', () => {
+  const data=new Map(), store={getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value)};
+  const request={tenantId:'artist-a',auctionId:'auc-1',kind:'artwork-reference',key:'reference-key-00001',
+    body:JSON.stringify({expectedVersion:5,localArtworkId:'185498c2-5d44-41cf-b4a3-4f652de9e1d7',studioArtworkId:'42'})};
+  saveAuctionChange(store,request);
+  assert.deepEqual(readAuctionChange(store),request);
+  assert.throws(()=>saveAuctionChange(store,request),/change_pending/);
+  clearAuctionChange(store);
+  assert.equal(readAuctionChange(store),null);
+});
