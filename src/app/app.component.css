@@ -182,6 +182,11 @@ td.money{color:#234f3c;font-weight:700;font-variant-numeric:tabular-nums}
 .update-notes{white-space:pre-wrap;max-height:200px;overflow:auto;background:#f6f7f4;border:1px solid #e3e6e0;border-radius:9px;padding:10px 12px;font-size:12px}
 .alert{border:1px solid transparent;border-radius:9px;padding:13px 15px;font-size:12px;margin:0 0 8px;display:flex;align-items:center;justify-content:space-between;gap:20px}
 .alert button{background:none;border:0;font-size:20px}
+.alert.update .update-actions button.small{background:#fff;color:#233a66;border:1px solid #b7c9e8;font-size:12px;border-radius:8px;padding:7px 11px;font-weight:700}
+.alert.update .update-actions button.small:hover:enabled{background:#e1ebfc;color:#172d55}
+.alert.update .update-actions button.small.primary{background:#285343;color:#fff;border-color:#285343}
+.alert.update .update-actions button.small.primary:hover:enabled{background:#1c3e31;color:#fff}
+.alert.update .update-actions button.small:focus-visible{outline:2px solid #233a66;outline-offset:2px}
 .alert.error{background:#fcf1ef;border-color:#ebcec8;color:#8a463b}
 .alert.success{background:#edf5ed;border-color:#d5e5d5;color:#306544}
 .overlay{position:fixed;inset:0;background:#1e302bac;z-index:100;display:flex;justify-content:center;align-items:center;padding:24px;overflow:auto}

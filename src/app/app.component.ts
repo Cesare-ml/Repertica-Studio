@@ -111,6 +111,22 @@ export class AppComponent implements OnInit {
   updateBannerHidden = false;
   autoUpdate = true;
   private readonly autoUpdateKey = 'repertica-auto-update';
+  private readonly updateNotificationKey = 'repertica-last-notified-update';
+  private lastNotifiedUpdate: string | null = null;
+  private async notifyAvailableUpdate(version: string | null): Promise<void> {
+    if (!version || this.lastNotifiedUpdate === version) return;
+    try {
+      if (localStorage.getItem(this.updateNotificationKey) === version) return;
+    } catch { /* deduplicate in memory if storage is unavailable */ }
+    try {
+      let allowed = await isPermissionGranted();
+      if (!allowed) allowed = (await requestPermission()) === 'granted';
+      if (!allowed) return;
+      sendNotification({ title: 'Repertica Studio', body: `${this.tr('È disponibile una nuova versione.')} v${version}` });
+      this.lastNotifiedUpdate = version;
+      try { localStorage.setItem(this.updateNotificationKey, version); } catch { /* memory fallback */ }
+    } catch { /* the in-app update banner remains available */ }
+  }
   private updateTimer: ReturnType<typeof setInterval> | null = null;
   private initialUpdateTimer: ReturnType<typeof setTimeout> | null = null;
   readonly sections: { id: Section; label: string }[] = [
@@ -439,7 +455,10 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
     try {
       const reply = await api.checkForUpdate();
-      if (reply.status === 'available') { this.update = reply; this.updateBannerHidden = false; }
+      if (reply.status === 'available') {
+        this.update = reply; this.updateBannerHidden = false;
+        void this.notifyAvailableUpdate(reply.version);
+      }
       else if (!manual && reply.status === 'current') this.update = null;
       else if (manual || !isQuietStatus(reply.status)) this.update = reply;
     } catch (error) {
