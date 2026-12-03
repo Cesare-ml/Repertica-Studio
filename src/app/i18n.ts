@@ -5,6 +5,9 @@
  */
 export type AppLanguage = 'it' | 'en' | 'es' | 'fr' | 'de';
 const EN: Record<string,string> = {
+  'L’opera non è disponibile per questo periodo. Chiedi al responsabile delle prove o al proprietario di verificare.': 'The artwork is unavailable for this period. Ask the test administrator or owner to check.',
+  'Collega alle rispettive opere le aste attive non ancora collegate nello stesso periodo. Se non vedi una prova, chiedi al responsabile delle prove o al proprietario di riconciliarla.': 'Link any unlinked active auctions in the same period to their artworks. If you cannot see a test, ask the test administrator or owner to reconcile it.',
+  'Per una prova senza scheda opera serve dichiarare esplicitamente che è interamente fittizia.': 'A test without an artwork record requires an explicit declaration that it is entirely fictional.',
   'Collega questa asta a un’opera': 'Link this auction to an artwork',
   'Scegli la scheda corrispondente nell’archivio. Il collegamento servirà a impedire aste sovrapposte sulla stessa opera.': 'Choose the matching artwork in the archive. This link helps prevent overlapping auctions for the same work.',
   'Controlla attentamente: il collegamento non può essere modificato dopo la conferma.': 'Check carefully: the link cannot be changed after confirmation.',
@@ -1397,6 +1400,9 @@ const EN: Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Early twentieth-century floral style: vines, flowers and the artwork under an arch.",
 };
 const ES:Record<string,string> = {
+  'L’opera non è disponibile per questo periodo. Chiedi al responsabile delle prove o al proprietario di verificare.': 'La obra no está disponible para este periodo. Pide al responsable de las pruebas o al propietario que lo compruebe.',
+  'Collega alle rispettive opere le aste attive non ancora collegate nello stesso periodo. Se non vedi una prova, chiedi al responsabile delle prove o al proprietario di riconciliarla.': 'Vincula las subastas activas sin vincular del mismo periodo a sus obras. Si no ves una prueba, pide al responsable de las pruebas o al propietario que la concilie.',
+  'Per una prova senza scheda opera serve dichiarare esplicitamente che è interamente fittizia.': 'Una prueba sin ficha de obra requiere declarar expresamente que es completamente ficticia.',
   'Collega questa asta a un’opera': 'Vincular esta subasta a una obra',
   'Scegli la scheda corrispondente nell’archivio. Il collegamento servirà a impedire aste sovrapposte sulla stessa opera.': 'Elige la obra correspondiente en el archivo. El vínculo ayuda a impedir subastas simultáneas de la misma obra.',
   'Controlla attentamente: il collegamento non può essere modificato dopo la conferma.': 'Comprueba los datos: el vínculo no podrá modificarse tras la confirmación.',
@@ -2343,6 +2349,9 @@ const ES:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Estilo floral de principios del siglo XX: tallos, flores y la obra bajo un arco.",
 };
 const FR:Record<string,string> = {
+  'L’opera non è disponibile per questo periodo. Chiedi al responsabile delle prove o al proprietario di verificare.': 'L’œuvre n’est pas disponible pour cette période. Demandez au responsable des tests ou au propriétaire de vérifier.',
+  'Collega alle rispettive opere le aste attive non ancora collegate nello stesso periodo. Se non vedi una prova, chiedi al responsabile delle prove o al proprietario di riconciliarla.': 'Associez les enchères actives non liées de la même période à leurs œuvres. Si vous ne voyez pas un test, demandez au responsable des tests ou au propriétaire de le rapprocher.',
+  'Per una prova senza scheda opera serve dichiarare esplicitamente che è interamente fittizia.': 'Un test sans fiche d’œuvre exige une déclaration explicite indiquant qu’il est entièrement fictif.',
   'Collega questa asta a un’opera': 'Associer cette enchère à une œuvre',
   'Scegli la scheda corrispondente nell’archivio. Il collegamento servirà a impedire aste sovrapposte sulla stessa opera.': 'Choisissez l’œuvre correspondante dans les archives. Ce lien aide à éviter des enchères simultanées pour la même œuvre.',
   'Controlla attentamente: il collegamento non può essere modificato dopo la conferma.': 'Vérifiez soigneusement : le lien ne pourra plus être modifié après confirmation.',
@@ -3292,6 +3301,9 @@ const FR:Record<string,string> = {
   "Stile floreale di inizio Novecento: tralci, fiori e opera sotto un arco.": "Style floral du début du XXe siècle : rinceaux, fleurs et œuvre sous une arche.",
 };
 const DE:Record<string,string> = {
+  'L’opera non è disponibile per questo periodo. Chiedi al responsabile delle prove o al proprietario di verificare.': 'Das Werk ist für diesen Zeitraum nicht verfügbar. Bitten Sie die für Tests verantwortliche Person oder den Eigentümer um Prüfung.',
+  'Collega alle rispettive opere le aste attive non ancora collegate nello stesso periodo. Se non vedi una prova, chiedi al responsabile delle prove o al proprietario di riconciliarla.': 'Ordnen Sie aktive, noch nicht zugeordnete Auktionen im selben Zeitraum ihren Werken zu. Wenn Sie einen Test nicht sehen, bitten Sie die für Tests verantwortliche Person oder den Eigentümer um Zuordnung.',
+  'Per una prova senza scheda opera serve dichiarare esplicitamente che è interamente fittizia.': 'Für einen Test ohne Werkdatensatz muss ausdrücklich erklärt werden, dass er vollständig fiktiv ist.',
   'Collega questa asta a un’opera': 'Diese Auktion mit einem Werk verknüpfen',
   'Scegli la scheda corrispondente nell’archivio. Il collegamento servirà a impedire aste sovrapposte sulla stessa opera.': 'Wähle das passende Werk im Archiv. Die Verknüpfung hilft, gleichzeitige Auktionen für dasselbe Werk zu verhindern.',
   'Controlla attentamente: il collegamento non può essere modificato dopo la conferma.': 'Bitte sorgfältig prüfen: Die Verknüpfung kann nach der Bestätigung nicht geändert werden.',

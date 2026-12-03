@@ -1,5 +1,9 @@
 # Note di rilascio
 
+## 0.1.16 · 3 dicembre 2026
+
+- Spiega come risolvere i conflitti e collegare le aste precedenti alle opere, senza mostrare dati di aste private.
+
 ## 0.1.15 · 3 dicembre 2026
 
 - Possibilità di collegare un’asta ancora attiva alla scheda dell’opera nell’archivio, quando il server abilita questa funzione.

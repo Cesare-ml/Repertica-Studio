@@ -18,6 +18,7 @@ import { translate } from './i18n';
 import type { Artwork } from './models';
 import { api } from './api';
 import { auctionGalleryFingerprint, auctionGallerySelection } from './auction-gallery';
+import { publicationRefusal } from './auction-publication-refusals';
 
 const ERRORS: Record<string, string> = {
   artwork_not_available: 'Solo un’opera disponibile può avere un’asta',
@@ -54,17 +55,6 @@ const ERRORS: Record<string, string> = {
   artwork_mapping_ambiguous: 'Questa opera è collegata a più schede Online. Verifica i collegamenti prima di pubblicare.',
   artwork_not_found: 'L’opera non è più disponibile nell’archivio collegato.',
 };
-/** Server refusals of a publication (artist-v1 error codes). */
-const REFUSALS: Record<string, string> = {
-  public_details_exist: 'Questa asta è già stata pubblicata con un titolo o una descrizione diversi: la trovi tra le aste online.',
-  auction_exists: 'Questa richiesta è già stata usata per un’altra asta.',
-  idempotency_conflict: 'Questa richiesta è già stata usata con dati diversi.',
-  tenant_access_denied: 'Non sei autorizzato a pubblicare per questo profilo artista.',
-  artwork_auction_overlap: 'Questa opera ha già un’asta programmata o in corso nello stesso periodo.',
-  artwork_identity_required: 'Aggiorna Repertica Studio per pubblicare aste con il controllo delle opere.',
-  artwork_not_found: 'L’opera non è più disponibile nell’archivio collegato.',
-};
-
 /**
  * Auctions workspace: local drafts of a single artwork, review of exactly what is sent, and (only when the native
  * Auctions connection is available and the artist is signed in) publication and management through artist-v1.
@@ -493,7 +483,7 @@ export class AuctionsComponent implements OnInit, OnChanges {
     return this.tr('Conferma in sospeso: la risposta del server non è arrivata. Riprova dall’elenco delle pubblicazioni da confermare.');
   }
 
-  refusal(reason: string): string { return REFUSALS[reason] ? this.tr(REFUSALS[reason]) : reason; }
+  refusal(reason: string): string { return publicationRefusal(reason, this.language); }
 
   /** Once the server shows the auction, the local draft is closed: publishing it again would only be refused. */
   private async published(artworkId: string): Promise<void> {
