@@ -8,7 +8,7 @@
     <p role="status" *ngIf="auctionOnline.status.signingIn">{{ tr('Completa l’accesso nella finestra del browser, poi torna qui.') }}</p>
     <p role="alert" *ngIf="accountError">{{ accountError }}</p>
   </div>
-  <button class="secondary welcome-offline" type="button" (click)="useOffline()" [disabled]="accountChecking || accountBusy">{{ tr('Utilizza offline') }}</button>
+  <button class="secondary welcome-offline" type="button" (click)="useOffline()" [disabled]="accountBusy">{{ tr('Utilizza offline') }}</button>
 </section>
 <div class="shell" *ngIf="!welcome">
   <aside class="sidebar">
