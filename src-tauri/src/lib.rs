@@ -229,3 +229,7 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("unable to start Repertica Studio");
 }
+
+#[cfg(test)] mod released_0_1_23_db;
+#[cfg(test)] mod merged_203_db;
+#[cfg(test)] mod reconcile_qa;
