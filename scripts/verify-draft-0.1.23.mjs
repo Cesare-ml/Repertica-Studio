@@ -23,12 +23,22 @@ if (matches.length!==1 || !matches[0].draft || matches[0].prerelease) throw Erro
 const release=matches[0];
 const byName = new Map(release.assets.map(a=>[a.name,a]));
 if (byName.size !== release.assets.length) throw Error('Duplicate asset names');
+const previouslyVerified = {
+  'Repertica.Studio_0.1.23_x64_en-US.msi':'783839e9b559c4c0e2f1beebe1af954aaaa9391ab9d73c66eb767f1dd6917ff8',
+  'Repertica.Studio_0.1.23_x64-setup.exe':'10fa452512fbc3ae6450a6720f999251025ad2cc80f1c1c8dae0f60db278897b',
+  'Repertica.Studio_aarch64.app.tar.gz':'9abe4bc307d22023c77d2df1af684f043c2ce89c87f118647a758e50af266d9b',
+  'Repertica.Studio_0.1.23_aarch64.dmg':'e69ef869bcf5e9a2a9be56a859d0c6e0bdab0fcaf3d11b46e54ae76696113145',
+  'Repertica.Studio_x64.app.tar.gz':'42623c61238666083ccf76c0209fff83e56ca5fe7d5e06055c04ebea53ec9ec6',
+  'Repertica.Studio_0.1.23_x64.dmg':'7a732a72d330c543ca6cc3544592725950db43fbdc2d47fe33481223785f1545',
+  'latest.json':'aca9d764e69def6fc230f4139c6a24207fa392394175acc360745a175154e99b',
+};
 async function asset(name) {
   const a=byName.get(name);
   if (!a || a.state!=='uploaded' || !Number.isSafeInteger(a.size) || a.size<1 || a.size>100_000_000) throw Error(`Missing or invalid asset: ${name}`);
   const response=await get(`${api}/releases/assets/${a.id}`,'application/octet-stream');
   const b=Buffer.from(await response.arrayBuffer());
   if (b.length!==a.size || a.digest!==`sha256:${createHash('sha256').update(b).digest('hex')}`) throw Error(`Asset digest mismatch: ${name}`);
+  if (previouslyVerified[name] && previouslyVerified[name]!==createHash('sha256').update(b).digest('hex')) throw Error(`Previously verified asset changed: ${name}`);
   return b;
 }
 const feedBytes=await asset('latest.json');
