@@ -139,10 +139,10 @@ fn render_csv(conn: &Connection, kind: &str) -> Result<String, String> {
     // carries its date; no historic record is silently omitted.
     let (header, query) = match kind {
         "artworks" => (
-            "artwork_id;code;title;year;technique;support;width_cm;height_cm;depth_cm;description;location;status;image_path;created_at;updated_at;signed;final_varnish;framed;artist_coefficient_override;fixed_price_cents;title_en;description_en;translations_json;work_hours;hourly_rate_override_cents;price_method",
+            "artwork_id;code;title;year;technique;support;width_cm;height_cm;depth_cm;description;location;status;image_path;created_at;updated_at;signed;final_varnish;framed;artist_coefficient_override;fixed_price_cents;title_en;description_en;translations_json;work_hours;hourly_rate_override_cents;price_method;is_sculpture",
             "SELECT id,code,title,year,technique,support,width_cm,height_cm,depth_cm,
                     description,location,status,image_path,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,title_en,description_en,
-                    COALESCE((SELECT json_group_array(json_object('language',t.language,'title',t.title,'description',t.description)) FROM artwork_translations t WHERE t.artwork_id=artworks.id),'[]'),work_hours,hourly_rate_override_cents,price_method
+                    COALESCE((SELECT json_group_array(json_object('language',t.language,'title',t.title,'description',t.description)) FROM artwork_translations t WHERE t.artwork_id=artworks.id),'[]'),work_hours,hourly_rate_override_cents,price_method,is_sculpture
              FROM artworks ORDER BY code COLLATE NOCASE,id"
         ),
         "gallery" => (
@@ -803,7 +803,7 @@ seconda riga','t','t')", []).unwrap();
         assert!(certificates.contains("\"'+ARTIST\""));
         assert!(certificates.lines().next().unwrap().ends_with(";language;issued_place;declarant_name"));
         let artworks = render_csv(&conn, "artworks").unwrap();
-        assert!(artworks.lines().next().unwrap().ends_with(";artist_coefficient_override;fixed_price_cents;title_en;description_en;translations_json;work_hours;hourly_rate_override_cents;price_method"), "{artworks}");
+        assert!(artworks.lines().next().unwrap().ends_with(";artist_coefficient_override;fixed_price_cents;title_en;description_en;translations_json;work_hours;hourly_rate_override_cents;price_method;is_sculpture"), "{artworks}");
         assert!(artworks.contains("Landscape") && artworks.contains("English description") && artworks.contains("Paysage"));
         assert!(certificates.contains("\"{\"\"title\"\":\"\"Titolo originario\"\"}\""));
     }

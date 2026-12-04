@@ -105,6 +105,9 @@ struct Work {
     title_en: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     description_en: Option<Option<String>>,
+    // A legacy pilot omits this field, so its downloads must preserve a local classification.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_sculpture: Option<bool>,
 }
 fn number(v: &Value) -> Option<i64> {
     v.as_i64()
@@ -141,6 +144,7 @@ impl Work {
             width: size(&value["larghezza_cm"]),
             height: size(&value["altezza_cm"]),
             depth: size(&value["profondita_cm"]),
+            is_sculpture: value["is_sculpture"].as_bool(),
             cover: number(&value["id_upload_immagine_principale"])
                 .or_else(|| number(&value["id_upload_cover"])),
             media_revision: field(&value["data_media_modifica"], 80)
@@ -257,8 +261,8 @@ fn apply(
         }
         tx.execute("UPDATE artworks SET code=COALESCE(?16,code), status=CASE WHEN EXISTS(SELECT 1 FROM sales WHERE artwork_id=?1) THEN status ELSE ?15 END, title=?2,year=?3,technique=?4,support=?5,description=?6,width_cm=?7,height_cm=?8,
             depth_cm=?9,image_path=?10,image_media_id=NULL,signed=?11,framed=?12,final_varnish=?13,updated_at=?14,
-            title_en=CASE WHEN ?17 THEN ?18 ELSE title_en END,description_en=CASE WHEN ?19 THEN ?20 ELSE description_en END WHERE id=?1",
-            params![id,work.title,work.year,work.technique,work.support,work.description,work.width,work.height,work.depth,relative,work.signed,work.framed,work.varnish,stamp,work.status,work.code,work.title_en.is_some(),work.title_en.as_ref().and_then(|v| v.as_deref()),work.description_en.is_some(),work.description_en.as_ref().and_then(|v| v.as_deref())]).map_err(|_|"archive_write_failed")?;
+            title_en=CASE WHEN ?17 THEN ?18 ELSE title_en END,description_en=CASE WHEN ?19 THEN ?20 ELSE description_en END,is_sculpture=COALESCE(?21,is_sculpture) WHERE id=?1",
+            params![id,work.title,work.year,work.technique,work.support,work.description,work.width,work.height,work.depth,relative,work.signed,work.framed,work.varnish,stamp,work.status,work.code,work.title_en.is_some(),work.title_en.as_ref().and_then(|v| v.as_deref()),work.description_en.is_some(),work.description_en.as_ref().and_then(|v| v.as_deref()),work.is_sculpture]).map_err(|_|"archive_write_failed")?;
         tx.execute("INSERT INTO studio_online_downloads(owner_id,online_id,artwork_id,source_digest,local_stamp,local_image)
             VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(owner_id,online_id) DO UPDATE SET
             source_digest=excluded.source_digest,local_stamp=excluded.local_stamp,local_image=excluded.local_image",

@@ -32,6 +32,25 @@ fn save(db: &Database, value: &Value, owner: i64, cover: Option<&[u8]>) -> Resul
 }
 
 #[test]
+fn sculpture_download_distinguishes_legacy_omission_from_explicit_false() {
+    let (_directory, db) = fixture();
+    let mut source = row(1, 11, "Studio");
+    source["is_sculpture"] = json!(true);
+    source["profondita_cm"] = json!(12.5);
+    assert!(matches!(save(&db, &source, 11, None), Ok(Action::New)));
+    let read = || db.conn.lock().unwrap().query_row("SELECT is_sculpture,depth_cm FROM artworks", [],
+        |r| Ok((r.get::<_,bool>(0)?, r.get::<_,f64>(1)?))).unwrap();
+    assert_eq!(read(), (true, 12.5));
+    source.as_object_mut().unwrap().remove("is_sculpture");
+    source["titolo"] = json!("Titolo rivisto");
+    assert!(matches!(save(&db, &source, 11, None), Ok(Action::Update(..))));
+    assert_eq!(read(), (true, 12.5));
+    source["is_sculpture"] = json!(false);
+    assert!(matches!(save(&db, &source, 11, None), Ok(Action::Update(..))));
+    assert_eq!(read(), (false, 12.5));
+}
+
+#[test]
 fn auction_identity_returns_only_existing_local_uuid_and_verified_download_mapping() {
     let (_dir,db)=fixture();
     save(&db,&row(42,11,"Opera"),11,None).unwrap();

@@ -107,6 +107,7 @@ export interface ArtworkTranslation {
   description: string | null;
 }
 export interface Artwork {
+  is_sculpture: boolean;
   id: string;
   code: string;
   title: string;
@@ -143,7 +144,7 @@ export interface Artwork {
   price_method: PriceMethod | null;
 }
 export type ArtworkInput = Pick<Artwork,
-  'title' | 'title_en' | 'year' | 'technique' | 'support' | 'width_cm' |
+  'title' | 'title_en' | 'year' | 'technique' | 'support' | 'is_sculpture' | 'width_cm' |
   'height_cm' | 'depth_cm' | 'description' | 'description_en' | 'translations' | 'location' | 'status' | 'signed' | 'final_varnish' | 'framed' | 'artist_coefficient_override' | 'fixed_price_cents' |
   'work_hours' | 'hourly_rate_override_cents' | 'price_method'
 > & { id?: string; code?: string | null };

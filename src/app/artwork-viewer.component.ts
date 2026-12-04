@@ -119,7 +119,8 @@ const CACHE_LIMIT = 6;
             <div class="av-eyebrow">{{ a.code }}</div>
             <h2 class="av-title">{{ a.title }}</h2>
             <div class="av-sub">{{ subtitle(a) }}</div>
-            <div class="av-tags" *ngIf="a.signed || a.final_varnish || a.framed">
+            <div class="av-tags" *ngIf="a.is_sculpture || a.signed || a.final_varnish || a.framed">
+              <span class="av-tag" *ngIf="a.is_sculpture">{{ tr('Scultura') }}</span>
               <span class="av-tag" *ngIf="a.signed">{{ tr('Opera firmata') }}</span>
               <span class="av-tag" *ngIf="a.final_varnish">{{ tr('Vernice finale applicata') }}</span>
               <span class="av-tag" *ngIf="a.framed">{{ tr('Incorniciata') }}</span>
@@ -127,7 +128,7 @@ const CACHE_LIMIT = 6;
             <div class="av-facts">
               <div class="av-fact"><b>{{ tr('Stato') }}</b>{{ tr(statusLabel(a)) }}</div>
               <div class="av-fact"><b>{{ tr('Anno') }}</b>{{ a.year || '—' }}</div>
-              <div class="av-fact wide"><b>{{ tr('Tecnica') }} / {{ tr('Supporto') }}</b>{{ techniqueLine(a) }}</div>
+              <div class="av-fact wide"><b>{{ tr('Tecnica') }} / {{ tr(a.is_sculpture ? 'Materiale' : 'Supporto') }}</b>{{ techniqueLine(a) }}</div>
               <div class="av-fact wide"><b>{{ tr('Misure') }}</b>{{ dimensions(a) }}</div>
               <div class="av-fact wide" *ngIf="prices[a.id]"><b>{{ tr('Prezzo') }}</b>{{ prices[a.id] }}</div>
               <div class="av-fact wide" *ngIf="buyers[a.id]"><b>{{ tr('Venduta a') }}</b>{{ buyers[a.id] }}</div>

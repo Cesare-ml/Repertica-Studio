@@ -5,6 +5,7 @@ export type ArtworkFilterStatus = ArtworkStatus | 'all' | 'donated' | 'private_c
 
 export interface ArtworkFilters {
   query: string;
+  sculpturesOnly?: boolean;
   status: ArtworkFilterStatus;
   collectorId: string;
   order: ArtworkOrder;
@@ -134,6 +135,7 @@ export function filterArtworks(
     VENDUTA: 'sold', DONATA: 'donated', COLLEZIONE_PRIVATA: 'private_collection', IN_LAVORAZIONE: 'in_progress'
   };
   const visible = artworks.filter(a =>
+    (!filters.sculpturesOnly || a.is_sculpture) &&
     (filters.status === 'all' || (a.status === 'archived' && (a.local_status ?? a.source_status) && sourceStatuses[(a.local_status ?? a.source_status)!]
       ? sourceStatuses[(a.local_status ?? a.source_status)!] === filters.status : a.status === filters.status)) &&
     (acquiredIds === null || acquiredIds.has(a.id)) &&

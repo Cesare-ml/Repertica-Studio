@@ -4,10 +4,12 @@ export const OTHER_CHOICE = 'Altro';
 export const TECHNIQUES: readonly string[] = [
   'Olio', 'Acrilico', 'Tecnica mista', 'Tecnica mista e olio', 'Acquerello', 'Acquerello e matita',
   'Acquerello e inchiostri', 'Grafite', 'Carboncino', 'Pastello', 'Pennarello',
+  'Modellazione', 'Intaglio', 'Fusione', 'Assemblaggio',
 ];
 
 export const SUPPORTS: readonly string[] = [
   'Tela', 'Tela di lino', 'Carta', 'Carta Fabriano', 'Carta da acquerello', 'Tavola', 'Legno', 'Cartone telato', 'Pannello',
+  'Argilla', 'Bronzo', 'Pietra', 'Gesso', 'Resina',
 ];
 
 export interface MenuState {

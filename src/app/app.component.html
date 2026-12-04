@@ -141,6 +141,7 @@
         <label class="filter-control"><span>{{ tr('Ordina') }}</span><select [(ngModel)]="artworkOrder" [attr.aria-label]="tr('Ordina opere')">
           <option value="recent">{{ tr('Ultime modificate') }}</option><option value="title">{{ tr('Titolo A–Z') }}</option><option value="year">{{ tr('Anno decrescente') }}</option>
         </select></label>
+        <label class="chip-toggle" [class.on]="sculpturesOnly"><input type="checkbox" [(ngModel)]="sculpturesOnly"><span class="chip-mark" aria-hidden="true"></span>{{ tr('Solo sculture') }}</label>
         <span class="filter-count" aria-live="polite">{{ visibleArtworks.length }} / {{ artworks.length }} {{ tr('Opere') }}</span>
       </div>
       <div class="bulk-bar" *ngIf="pickedArtworks.length"><strong>{{ pickedArtworks.length }} {{ tr('selezionati') }}</strong>
@@ -151,7 +152,7 @@
           <tbody><tr *ngFor="let a of visibleArtworks">
             <td class="pick"><input type="checkbox" [checked]="selectedArtworkIds.has(a.id)" (change)="toggleId(selectedArtworkIds, a.id)" [attr.aria-label]="tr('Seleziona') + ': ' + a.title"></td>
             <td><div class="work-cell"><button type="button" class="work-open" (click)="openViewer(a)" [attr.aria-label]="tr('Apri a schermo intero') + ': ' + a.title" [title]="tr('Apri a schermo intero')"><span class="work-image"><img *ngIf="thumbnails[a.id]" [src]="thumbnails[a.id]" alt=""><span *ngIf="!thumbnails[a.id]">R</span></span></button>
-              <div><button type="button" class="link-button work-title" (click)="openViewer(a)">{{ a.title }}</button><span class="raw-badge" *ngIf="rawByArtwork[a.id]" [title]="rawByArtwork[a.id].original_name">RAW</span><small>{{ a.code }}</small></div></div></td>
+              <div><button type="button" class="link-button work-title" (click)="openViewer(a)">{{ a.title }}</button><span class="raw-badge" *ngIf="rawByArtwork[a.id]" [title]="rawByArtwork[a.id].original_name">RAW</span><small>{{ a.code }}<ng-container *ngIf="a.is_sculpture"> · {{ tr('Scultura') }}</ng-container></small></div></div></td>
             <td>{{ a.year || '—' }}<small class="stacked">{{ a.technique || 'Tecnica non indicata' }}</small></td>
             <td>{{ dimensions(a) }}</td>
             <td>{{ priceLabel(a) }}<small class="stacked" *ngIf="priceNote(a)">{{ priceNote(a) }}</small><small class="stacked" *ngIf="hourValueNote(a)">{{ hourValueNote(a) }}</small></td>
@@ -168,7 +169,7 @@
               <button class="small danger-text action-glyph action-glyph--delete" type="button" (click)="deleteArtwork(a)">{{ tr('Elimina') }}</button></td>
           </tr></tbody></table>
         <div class="empty-state" *ngIf="!visibleArtworks.length"><strong>{{ tr('Nessuna opera trovata') }}</strong><p>{{ tr('Modifica i filtri o la ricerca per visualizzare altre opere.') }}</p>
-          <button type="button" class="small" (click)="search = ''; artworkStatusFilter = 'all'; artworkCollectorFilter = 'all'; artworkOrder = 'recent'">{{ tr('Azzera filtri') }}</button></div>
+          <button type="button" class="small" (click)="search = ''; sculpturesOnly = false; artworkStatusFilter = 'all'; artworkCollectorFilter = 'all'; artworkOrder = 'recent'">{{ tr('Azzera filtri') }}</button></div>
       </div>
     </section>
 
@@ -760,13 +761,14 @@
     <section class="form-card">
       <h3>{{ tr('Tecnica e misure') }}</h3>
       <div class="form-grid">
+        <label class="chip-toggle full" [class.on]="artworkDraft.is_sculpture"><input type="checkbox" [(ngModel)]="artworkDraft.is_sculpture"><span class="chip-mark" aria-hidden="true"></span>{{ tr('Scultura') }}</label>
         <label><span>{{ tr('Tecnica') }}</span>
           <select [ngModel]="techniqueMenu.choice" (ngModelChange)="setTechniqueChoice($event)">
             <option value="">{{ tr('Seleziona…') }}</option>
             <option *ngFor="let option of techniqueOptions" [value]="option">{{ tr(option) }}</option>
             <option value="Altro">{{ tr('Altro…') }}</option></select>
           <input *ngIf="techniqueMenu.choice === 'Altro'" [ngModel]="techniqueMenu.other" (ngModelChange)="setTechniqueOther($event)" maxlength="300" [placeholder]="tr('Specifica la tecnica')" [attr.aria-label]="tr('Specifica la tecnica')"></label>
-        <label><span>{{ tr('Supporto') }}</span>
+        <label><span>{{ tr(artworkDraft.is_sculpture ? 'Materiale' : 'Supporto') }}</span>
           <select [ngModel]="supportMenu.choice" (ngModelChange)="setSupportChoice($event)">
             <option value="">{{ tr('Seleziona…') }}</option>
             <option *ngFor="let option of supportOptions" [value]="option">{{ tr(option) }}</option>

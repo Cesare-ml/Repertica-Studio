@@ -14,6 +14,7 @@ fn optional_nullable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Optio
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Artwork {
+    pub is_sculpture: bool,
     pub id: String, pub code: String, pub title: String,
     pub title_en: Option<String>, pub description_en: Option<String>,
     pub translations: Vec<ArtworkTranslation>,
@@ -42,6 +43,8 @@ pub struct Artwork {
 }
 #[derive(Debug, Deserialize)]
 pub struct ArtworkInput {
+    /// Older callers omit the flag. Editing through them preserves the classification.
+    #[serde(default)] pub is_sculpture: Option<bool>,
     pub id: Option<String>,
     /// Empty or missing = assigned automatically (new artwork) or unchanged (edit).
     #[serde(default)] pub code: Option<String>,
