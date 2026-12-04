@@ -1,0 +1,35 @@
+name: Publish verified Studio 0.1.23
+on:
+  push:
+    branches: ['codex/publish-studio-0.1.23']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: repertica-publish-v0.1.23
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Reverify every signed payload and the final feed
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPERTICA_UPDATER_PUBLIC_KEY: ${{ vars.REPERTICA_UPDATER_PUBLIC_KEY }}
+        run: node scripts/verify-draft-0.1.23.mjs
+      - name: Check publication gate without writing
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPERTICA_VERIFY_ONLY: '1'
+        run: node scripts/publish-studio-0.1.23.mjs
+      - name: Publish only the previously verified draft
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/publish-studio-0.1.23.mjs
