@@ -141,7 +141,7 @@
         <label class="filter-control"><span>{{ tr('Ordina') }}</span><select [(ngModel)]="artworkOrder" [attr.aria-label]="tr('Ordina opere')">
           <option value="recent">{{ tr('Ultime modificate') }}</option><option value="title">{{ tr('Titolo A–Z') }}</option><option value="year">{{ tr('Anno decrescente') }}</option>
         </select></label>
-        <label class="chip-toggle"><input type="checkbox" [(ngModel)]="sculpturesOnly">{{ tr('Solo sculture') }}</label>
+        <label class="chip-toggle" [class.on]="sculpturesOnly"><input type="checkbox" [(ngModel)]="sculpturesOnly"><span class="chip-mark" aria-hidden="true"></span>{{ tr('Solo sculture') }}</label>
         <span class="filter-count" aria-live="polite">{{ visibleArtworks.length }} / {{ artworks.length }} {{ tr('Opere') }}</span>
       </div>
       <div class="bulk-bar" *ngIf="pickedArtworks.length"><strong>{{ pickedArtworks.length }} {{ tr('selezionati') }}</strong>
@@ -761,7 +761,7 @@
     <section class="form-card">
       <h3>{{ tr('Tecnica e misure') }}</h3>
       <div class="form-grid">
-        <label class="chip-toggle full"><input type="checkbox" [(ngModel)]="artworkDraft.is_sculpture">{{ tr('Scultura') }}</label>
+        <label class="chip-toggle full" [class.on]="artworkDraft.is_sculpture"><input type="checkbox" [(ngModel)]="artworkDraft.is_sculpture"><span class="chip-mark" aria-hidden="true"></span>{{ tr('Scultura') }}</label>
         <label><span>{{ tr('Tecnica') }}</span>
           <select [ngModel]="techniqueMenu.choice" (ngModelChange)="setTechniqueChoice($event)">
             <option value="">{{ tr('Seleziona…') }}</option>
