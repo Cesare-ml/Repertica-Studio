@@ -80,23 +80,29 @@ export function createNativeConnection(invoke: Invoke) {
     },
     /** Uploads the main image of an archive artwork, re-encoded natively without metadata (staged on the server
      * for 24 hours). A native error (string) is thrown as is: no image, invalid image, network. */
-    async uploadArtworkImage(artworkId: string): Promise<{ status: number; imageId: string | null; error: string | null }> {
-      return parseUpload(await invoke('auction_upload_artwork_image', { artworkId }));
+    async uploadArtworkImage(artworkId: string, expectedDigest?: string, context?:{nativeRevision:number;accountBinding:string}): Promise<{ status: number; imageId: string | null; error: string | null }> {
+      return parseUpload(await invoke('auction_upload_artwork_image', {
+        artworkId, ...(expectedDigest ? { expectedDigest } : {}),
+        ...(context ? {expectedSessionRevision:context.nativeRevision,expectedAccountBinding:context.accountBinding} : {}),
+      }));
     },
     /** Native archive resolves the UUID and, only when present, its Online mapping. */
     async artworkIdentity(artworkId:string):Promise<{localId:string;onlineId:string|null}> {
       return validateAuctionArtworkIdentity(await invoke('auction_artwork_identity',{artworkId}),artworkId);
     },
     /** Upload only a gallery photo belonging to the explicitly selected local artwork. */
-    async uploadGalleryImage(artworkId: string, imageId: string, expectedDigest: string): Promise<{ status:number; imageId:string|null; error:string|null }> {
-      return parseUpload(await invoke('auction_upload_gallery_image', { artworkId, imageId, expectedDigest }));
+    async uploadGalleryImage(artworkId: string, imageId: string, expectedDigest: string, nativeRevision:number, accountBinding:string): Promise<{ status:number; imageId:string|null; error:string|null }> {
+      return parseUpload(await invoke('auction_upload_gallery_image', { artworkId, imageId, expectedDigest, expectedSessionRevision:nativeRevision, expectedAccountBinding:accountBinding }));
     },
     /** HttpPort for createArtistV1Transport. A native error means the answer is lost or never sent. */
     port: (async (request: HttpRequest): Promise<HttpResponse> => {
-      const result = await invoke('auction_api_request', {
+      const args:Record<string,unknown> = {
         method: request.method, path: request.path, body: request.body ?? null,
         idempotencyKey: request.headers['Idempotency-Key'] ?? null,
-      }) as { status?: unknown; body?: unknown } | null;
+      };
+      if (request.expectedSessionRevision !== undefined) args['expectedSessionRevision']=request.expectedSessionRevision;
+      if (request.expectedAccountBinding !== undefined) args['expectedAccountBinding']=request.expectedAccountBinding;
+      const result = await invoke('auction_api_request', args) as { status?: unknown; body?: unknown } | null;
       if (!result || typeof result.status !== 'number' || !Number.isInteger(result.status)) throw new Error('invalid_response');
       return { status: result.status, body: result.body ?? null };
     }) satisfies HttpPort,

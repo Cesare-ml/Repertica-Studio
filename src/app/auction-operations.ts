@@ -46,10 +46,28 @@ export function retry(op: Operation): Operation {
   return Object.freeze({ ...op, state: 'in_flight' as const, attempts: op.attempts + 1 });
 }
 
-export function confirmPublication(op: Operation, serverAuctions: readonly AuctionSummary[]): Operation {
+/** Match the server record used to confirm and display a publication. */
+export function publicationConfirmation(op: Operation, serverAuctions: readonly AuctionSummary[]):
+  { operation: Operation; auction: AuctionSummary | null } {
   if (op.kind !== 'publish') throw new Error('wrong_kind');
-  if (serverAuctions.some(a => a.auctionId === op.target || a.slug === op.target)) return Object.freeze({ ...op, state: 'confirmed' as const });
-  return op.state === 'rejected' ? op : Object.freeze({ ...op, state: 'pending_confirmation' as const });
+  const pending = { operation: op.state === 'rejected' ? op : Object.freeze({ ...op, state: 'pending_confirmation' as const }), auction: null };
+  let request: { auction?: { id?: string; tenantId?: string }; slug?: string; tenantId?: string; details?: { slug?: string } } | null;
+  try { request = JSON.parse(op.body); } catch { return pending; }
+  const postedId = request?.auction?.id;
+  const requestedSlug = request?.slug ?? request?.details?.slug;
+  const tenantId = request?.auction?.tenantId ?? request?.tenantId;
+  const isLegacyTarget = requestedSlug === op.target;
+  // Intermediate journals saved the slug as the target and the id in the body.
+  // A slug alone is safe only when the legacy payload never assigned an id.
+  const auction = serverAuctions.find(summary =>
+    (!tenantId || summary.tenantId === tenantId) &&
+    (postedId ? (postedId === op.target || isLegacyTarget) && summary.auctionId === postedId
+      : isLegacyTarget && summary.slug === requestedSlug));
+  return auction ? { operation: Object.freeze({ ...op, state: 'confirmed' as const }), auction } : pending;
+}
+
+export function confirmPublication(op: Operation, serverAuctions: readonly AuctionSummary[]): Operation {
+  return publicationConfirmation(op, serverAuctions).operation;
 }
 
 export function confirmCancellation(op: Operation, serverBids: readonly AuctionBid[], answer: CancelResult | null): Operation {

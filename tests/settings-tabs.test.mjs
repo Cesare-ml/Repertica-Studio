@@ -73,7 +73,7 @@ test('experimental UI is structurally removed instead of disabled', () => {
   // The localized rejection message belongs to the error map, not the visible controls.
   // Preserve it for denied/stale requests while checking the actual Angular template.
   const templateStart = auctions.indexOf('template: `');
-  const templateEnd = auctions.indexOf('styles: [`', templateStart);
+  const templateEnd = auctions.indexOf('styleUrl:', templateStart);
   assert.ok(templateStart >= 0 && templateEnd > templateStart);
   const auctionTemplate = auctions.slice(templateStart, templateEnd);
   assert.doesNotMatch(auctionTemplate, /Il tuo account non è abilitato alle aste di prova/);

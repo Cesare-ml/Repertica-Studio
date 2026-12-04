@@ -29,6 +29,7 @@ const CLIENT_ID: &str = "repertica-desktop-auctions";
 const CALLBACK_PATH: &str = "/repertica/oauth/callback";
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
+const IMAGE_UPLOAD_TIMEOUT: Duration = Duration::from_secs(90);
 const MAX_RESPONSE: usize = 262_144;
 const MAX_BODY: usize = 8_192;
 const MAX_TOKEN_SECONDS: u64 = 900;
@@ -128,6 +129,15 @@ impl AuctionSession {
         }
     }
 
+    // An old response must not clear a newer account or a refreshed token.
+    fn forget_if_matches(&self, revision: u64, bearer: &str) {
+        if let Ok(mut guard) = self.token.lock() {
+            if self.revision() == revision && guard.as_ref().is_some_and(|token| token.value == bearer) {
+                *guard = None;
+            }
+        }
+    }
+
     fn sign_out(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.forget();
@@ -150,6 +160,27 @@ impl AuctionSession {
         Ok(previous)
     }
 }
+
+/// The access token comes only from the fixed HTTPS identity provider. Keep it
+/// native; expose only a stable, domain-separated binding to its account sub.
+fn account_binding(bearer: &str) -> Option<String> {
+    let mut parts=bearer.split('.');
+    let (Some(_header),Some(payload),Some(_signature),None)=(parts.next(),parts.next(),parts.next(),parts.next()) else {return None};
+    let bytes=URL_SAFE_NO_PAD.decode(payload).ok()?;
+    if bytes.len()>16_384 {return None;}
+    let value:serde_json::Value=serde_json::from_slice(&bytes).ok()?;
+    let sub=value.get("sub")?.as_str()?;
+    let id=sub.strip_prefix("repertica:")?;
+    if id.is_empty() || id.len()>10 || !matches!(id.as_bytes()[0],b'1'..=b'9') || !id.bytes().all(|b|b.is_ascii_digit()) {return None;}
+    let mut hash=Sha256::new();
+    hash.update(b"repertica-desktop-gallery-account-v1\0");
+    hash.update(sub.as_bytes());
+    Some(format!("{:x}",hash.finalize()))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct GallerySessionContext { revision:u64, account_binding:String }
 
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -552,6 +583,8 @@ pub(crate) fn allowed_request(method: &str, target: &str) -> bool {
         ("POST", ["profile"], None) => true,
         ("POST", ["auctions", id, "edit"], None) => identifier(id),
         ("POST", ["auctions", id, "gallery"], None) => identifier(id),
+        ("GET", ["auctions", id, "gallery"], None) => identifier(id),
+        ("POST", ["auctions", id, "gallery", "edit"], None) => identifier(id),
         ("POST", ["auctions", id, "artwork-reference"], None) => identifier(id),
         ("POST", ["auctions", id, "fictional-test"], None) => identifier(id),
         ("POST", ["auctions", id, "close-without-award"], None) => identifier(id),
@@ -604,7 +637,7 @@ pub(crate) async fn send_api(client: &reqwest::Client, endpoints: &Endpoints, be
 
 /// The artwork's main image from the local archive, re-encoded on this computer so that only pixels leave it:
 /// JPEG, longest side at most 2400 px, without EXIF/GPS or other metadata. The original stays in the archive.
-pub(crate) fn artwork_image_for_upload(db: &crate::db::Database, artwork_id: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn artwork_image_for_upload(db: &crate::db::Database, artwork_id: &str, expected: Option<&str>) -> Result<Vec<u8>, String> {
     if !local_artwork_key(artwork_id) {
         return Err("artwork_not_found".into());
     }
@@ -617,11 +650,14 @@ pub(crate) fn artwork_image_for_upload(db: &crate::db::Database, artwork_id: &st
         }
     };
     let relative = relative.filter(|p| !p.is_empty()).ok_or_else(|| "artwork_image_missing".to_string())?;
-    reencode_archive_image(db, &relative)
+    reencode_archive_image(db, &relative, expected)
 }
 
-fn reencode_archive_image(db: &crate::db::Database, relative: &str) -> Result<Vec<u8>, String> {
+fn reencode_archive_image(db: &crate::db::Database, relative: &str, expected: Option<&str>) -> Result<Vec<u8>, String> {
     let original = crate::media::read_media_file(&db.directory, &relative).map_err(|_| "artwork_image_missing".to_string())?;
+    if expected.is_some_and(|digest| format!("{:x}", Sha256::digest(&original)) != digest) {
+        return Err("review_changed".into());
+    }
     let encoded = crate::imaging::export(&original, false, 90, Some(IMAGE_MAX_SIDE), Some(IMAGE_MAX_SIDE))
         .map_err(|_| "artwork_image_invalid".to_string())?;
     if encoded.bytes.len() > MAX_IMAGE_UPLOAD {
@@ -638,11 +674,7 @@ pub(crate) fn gallery_image_for_upload(db: &crate::db::Database, artwork_id: &st
         conn.query_row("SELECT image_path FROM artwork_images WHERE id=?1 AND artwork_id=?2", [image_id,artwork_id], |row| row.get(0))
             .map_err(|error| match error { rusqlite::Error::QueryReturnedNoRows => "artwork_image_missing".to_string(), _ => "archive_unavailable".to_string() })?
     };
-    let original = crate::media::read_media_file(&db.directory, &relative).map_err(|_| "artwork_image_missing".to_string())?;
-    if format!("{:x}", Sha256::digest(&original)) != expected { return Err("review_changed".into()); }
-    let encoded = crate::imaging::export(&original, false, 90, Some(IMAGE_MAX_SIDE), Some(IMAGE_MAX_SIDE)).map_err(|_| "artwork_image_invalid".to_string())?;
-    if encoded.bytes.len() > MAX_IMAGE_UPLOAD { return Err("artwork_image_too_large".into()); }
-    Ok(encoded.bytes)
+    reencode_archive_image(db, &relative, Some(expected))
 }
 
 /// Uploads one image to the artist's private staging area (POST /api/artist/images).
@@ -651,6 +683,7 @@ pub(crate) async fn send_image(client: &reqwest::Client, endpoints: &Endpoints, 
         return Err("artwork_image_too_large".into());
     }
     let response = client.post(format!("{}/api/artist/images", endpoints.auctions))
+        .timeout(IMAGE_UPLOAD_TIMEOUT)
         .header("Content-Type", "image/jpeg")
         .header("Accept", "application/json")
         .header("Authorization", format!("Bearer {bearer}"))
@@ -740,48 +773,123 @@ fn management_url(endpoints: &Endpoints) -> String { format!("{}/manage/", endpo
 /// Uploads the main image of one archive artwork for an auction; the answer carries the staged image id.
 #[tauri::command]
 pub async fn auction_upload_artwork_image(session: tauri::State<'_, AuctionSession>, db: tauri::State<'_, crate::db::Database>,
-    artwork_id: String) -> Result<ApiResponse, String> {
+    artwork_id: String, expected_digest: Option<String>, expected_session_revision: Option<u64>,
+    expected_account_binding: Option<String>) -> Result<ApiResponse, String> {
+    if expected_session_revision.is_some() != expected_account_binding.is_some() { return Err("sign_in_required".into()); }
+    let revision=expected_session_revision.unwrap_or_else(|| session.revision());
+    if session.revision()!=revision { return Err("sign_in_required".into()); }
     let endpoints = Endpoints::current().ok_or_else(|| "auctions_not_available".to_string())?;
     let Some(bearer) = refresh_if_needed(&session,&endpoints).await else {
         return Ok(ApiResponse { status: 401, body: serde_json::json!({ "error": "sign_in_required" }) });
     };
-    let jpeg = artwork_image_for_upload(&db, &artwork_id)?;
+    if !session.is_current(revision) || expected_account_binding.as_ref().is_some_and(|binding| account_binding(&bearer).as_deref()!=Some(binding.as_str())) { return Err("sign_in_required".into()); }
+    let jpeg = artwork_image_for_upload(&db, &artwork_id, expected_digest.as_deref())?;
+    if !session.is_current(revision) { return Err("sign_in_required".into()); }
     let client = http_client(&endpoints)?;
     let response = send_image(&client, &endpoints, &bearer, jpeg).await?;
     if response.status == 401 {
-        session.forget();
+        session.forget_if_matches(revision,&bearer);
     }
+    if session.revision()!=revision { return Err("sign_in_required".into()); }
     Ok(response)
 }
 
 #[tauri::command]
 pub async fn auction_upload_gallery_image(session: tauri::State<'_, AuctionSession>, db: tauri::State<'_, crate::db::Database>,
-    artwork_id: String, image_id: String, expected_digest: String) -> Result<ApiResponse, String> {
+    artwork_id: String, image_id: String, expected_digest: String, expected_session_revision:u64,
+    expected_account_binding:String) -> Result<ApiResponse, String> {
+    let revision=expected_session_revision;
+    if session.revision()!=revision {return Err("sign_in_required".into());}
     let endpoints = Endpoints::current().ok_or_else(|| "auctions_not_available".to_string())?;
     let Some(bearer) = refresh_if_needed(&session,&endpoints).await else {
         return Ok(ApiResponse { status: 401, body: serde_json::json!({ "error": "sign_in_required" }) });
     };
+    if !session.is_current(revision) || account_binding(&bearer).as_deref()!=Some(expected_account_binding.as_str()) {return Err("sign_in_required".into());}
     let jpeg = gallery_image_for_upload(&db, &artwork_id, &image_id, &expected_digest)?;
+    if !session.is_current(revision) {return Err("sign_in_required".into());}
     let client = http_client(&endpoints)?;
-    send_image(&client, &endpoints, &bearer, jpeg).await
+    let response=send_image(&client, &endpoints, &bearer, jpeg).await?;
+    if response.status==401 {session.forget_if_matches(revision,&bearer);}
+    if session.revision()!=revision {return Err("sign_in_required".into());}
+    Ok(response)
+}
+
+/// Authenticated preview of an image already attached to this artist's auction.
+/// The webview never supplies an origin or sees a token, including for private test auctions.
+#[tauri::command]
+pub async fn auction_gallery_session(session: tauri::State<'_, AuctionSession>) -> Result<GallerySessionContext,String> {
+    let revision=session.revision();
+    let endpoints=Endpoints::current().ok_or_else(||"auctions_not_available".to_string())?;
+    let bearer=refresh_if_needed(&session,&endpoints).await.ok_or_else(||"sign_in_required".to_string())?;
+    if !session.is_current(revision) { return Err("sign_in_required".into()); }
+    let account_binding=account_binding(&bearer).ok_or_else(||"sign_in_required".to_string())?;
+    if !session.is_current(revision) { return Err("sign_in_required".into()); }
+    Ok(GallerySessionContext{revision,account_binding})
+}
+
+#[tauri::command]
+pub async fn auction_published_image(session: tauri::State<'_, AuctionSession>, auction_id: String,
+    image_id: String, expected_session_revision: u64, expected_account_binding: String) -> Result<String, String> {
+    if !identifier(&auction_id) || image_id.len() != 64 || !image_id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return Err("request_not_allowed".into());
+    }
+    let revision = expected_session_revision;
+    if session.revision() != revision { return Err("sign_in_required".into()); }
+    let endpoints = Endpoints::current().ok_or_else(|| "auctions_not_available".to_string())?;
+    let bearer = refresh_if_needed(&session, &endpoints).await.ok_or_else(|| "sign_in_required".to_string())?;
+    if !session.is_current(revision) || account_binding(&bearer).as_deref()!=Some(expected_account_binding.as_str()) { return Err("sign_in_required".into()); }
+    let client = http_client(&endpoints)?;
+    let mut response = client.get(format!("{}/api/artist/auctions/{}/gallery/{}", endpoints.auctions, auction_id, image_id))
+        .header("Authorization", format!("Bearer {bearer}"))
+        .header("Accept", "image/webp").send().await.map_err(|_| "network_unavailable".to_string())?;
+    if response.status().as_u16() == 401 { session.forget_if_matches(revision, &bearer); return Err("sign_in_required".into()); }
+    if !session.is_current(revision) { return Err("sign_in_required".into()); }
+    if !response.status().is_success() || !response.headers().get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(';').next() == Some("image/webp")) {
+        return Err("invalid_response".into());
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "network_unavailable".to_string())? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_IMAGE_UPLOAD { return Err("invalid_response".into()); }
+        bytes.extend_from_slice(&chunk);
+    }
+    if !session.is_current(revision) { return Err("sign_in_required".into()); }
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" { return Err("invalid_response".into()); }
+    Ok(format!("data:image/webp;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
 #[tauri::command]
 pub async fn auction_api_request(session: tauri::State<'_, AuctionSession>, method: String, path: String,
-    body: Option<String>, idempotency_key: Option<String>) -> Result<ApiResponse, String> {
+    body: Option<String>, idempotency_key: Option<String>, expected_session_revision: Option<u64>, expected_account_binding: Option<String>) -> Result<ApiResponse, String> {
     let endpoints = Endpoints::current().ok_or_else(|| "auctions_not_available".to_string())?;
+    session_api_request(&session, &endpoints, &method, &path, body.as_deref(), idempotency_key.as_deref(), expected_session_revision, expected_account_binding.as_deref()).await
+}
+
+/// Bind the whole request to the session that initiated it. A response after
+/// account switch is uncertain, so callers must retain their idempotent journal.
+async fn session_api_request(session: &AuctionSession, endpoints: &Endpoints, method: &str, path: &str,
+    body: Option<&str>, idempotency_key: Option<&str>, expected_session_revision: Option<u64>, expected_account_binding: Option<&str>) -> Result<ApiResponse, String> {
     if !allowed_request(&method, &path) {
         return Err("request_not_allowed".into());
     }
-    let Some(bearer) = refresh_if_needed(&session,&endpoints).await else {
+    let revision = session.revision();
+    let gallery_binding = path.starts_with("/api/artist/auctions/") &&
+        ((method == "GET" && path.ends_with("/gallery")) ||
+         (method == "POST" && (path.ends_with("/gallery") || path.ends_with("/gallery/edit"))));
+    if (gallery_binding && (expected_session_revision.is_none() || expected_account_binding.is_none())) || expected_session_revision.is_some_and(|expected| expected != revision) {
+        return Err("sign_in_required".into());
+    }
+    let Some(bearer) = refresh_if_needed(session,endpoints).await else {
         // Not a lost answer: the person must sign in, nothing was sent.
         return Ok(ApiResponse { status: 401, body: serde_json::json!({ "error": "sign_in_required" }) });
     };
-    let client = http_client(&endpoints)?;
-    let response = send_api(&client, &endpoints, &bearer, &method, &path, body.as_deref(), idempotency_key.as_deref()).await?;
+    if !session.is_current(revision) || (gallery_binding && account_binding(&bearer).as_deref()!=expected_account_binding) { return Err("sign_in_required".into()); }
+    let client = http_client(endpoints)?;
+    let response = send_api(&client, endpoints, &bearer, method, path, body, idempotency_key).await?;
     if response.status == 401 {
-        session.forget();
+        session.forget_if_matches(revision, &bearer);
     }
+    if session.revision() != revision { return Err("sign_in_required".into()); }
     Ok(response)
 }
 
@@ -789,6 +897,11 @@ pub async fn auction_api_request(session: tauri::State<'_, AuctionSession>, meth
 mod tests {
     use super::*;
     use std::thread;
+
+    fn account_token(id:u32) -> String {
+        let payload=serde_json::json!({"sub":format!("repertica:{id}")}).to_string();
+        format!("aaa.{}.ccc",URL_SAFE_NO_PAD.encode(payload.as_bytes()))
+    }
 
     fn local() -> Endpoints {
         Endpoints { studio: "http://127.0.0.1:1".into(), auctions: "http://127.0.0.1:2".into() }
@@ -851,6 +964,7 @@ mod tests {
             ("POST", "/api/artist/auctions/lot-1/payment"), ("POST", "/api/artist/auctions/lot-1/removal"),
             ("GET", "/api/artist/profile?tenantId=artist-a"), ("POST", "/api/artist/profile"),
             ("POST", "/api/artist/auctions/lot-1/edit"), ("POST", "/api/artist/auctions/lot-1/close-without-award"),
+            ("GET", "/api/artist/auctions/lot-1/gallery"), ("POST", "/api/artist/auctions/lot-1/gallery/edit"),
             ("POST", "/api/artist/auctions/lot-1/artwork-reference"),
             ("POST", "/api/artist/auctions/lot-1/fictional-test"),
             ("POST", "/api/artist/auctions/lot-1/bids/0a52304b-27e4-4744-9c16-46976bae9284/cancellation")] {
@@ -864,6 +978,7 @@ mod tests {
             ("GET", "//evil.test/api/artist/tenants"), ("GET", "/api/artist/auctions/a%2Fb"),
             ("GET", "/api/artist/auctions/a/participants?x=1"), ("POST", "/api/artist/auctions/a/participants"),
             ("GET", "/api/artist/auctions/a/edit"), ("POST", "/api/artist/auctions/a/edit?x=1"),
+            ("GET", "/api/artist/auctions/a/gallery/edit"), ("POST", "/api/artist/auctions/a/gallery/edit?x=1"),
             ("GET", "/api/artist/auctions/a/artwork-reference"), ("POST", "/api/artist/auctions/a/artwork-reference?x=1"),
             ("POST", "/api/artist/auctions/a%2Fb/artwork-reference"),
             ("GET", "/api/artist/auctions/a/fictional-test"), ("POST", "/api/artist/auctions/a/fictional-test?x=1"),
@@ -917,6 +1032,122 @@ mod tests {
         assert!(session.bearer().is_none(), "a token about to expire is not used");
         let json = serde_json::to_string(&status_of(&session)).unwrap();
         assert!(!json.contains("old.old.old") && !json.contains("aaa.bbb.ccc"), "the token never reaches the webview");
+    }
+
+    #[test]
+    fn late_image_denial_does_not_forget_a_new_session_or_refreshed_token() {
+        let session = AuctionSession::default();
+        let original = session.revision();
+        let token = |value: &str| Token { value: value.into(), expires_at: Instant::now() + Duration::from_secs(600) };
+        assert!(session.store(original, token("first")));
+        assert!(session.store(original, token("refreshed")));
+        session.forget_if_matches(original, "first");
+        assert_eq!(session.bearer().as_deref(), Some("refreshed"));
+        session.sign_out();
+        let current = session.revision();
+        assert!(session.store(current, token("new-account")));
+        session.forget_if_matches(original, "refreshed");
+        assert_eq!(session.bearer().as_deref(), Some("new-account"));
+        session.forget_if_matches(current, "new-account");
+        assert!(session.bearer().is_none());
+    }
+
+    #[test]
+    fn pending_refresh_cannot_send_a_new_accounts_bearer() {
+        use std::{future::Future, task::Poll};
+        let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoints=Endpoints { studio:"http://127.0.0.1:1".into(), auctions:format!("http://127.0.0.1:{}",listener.local_addr().unwrap().port()) };
+        let session=AuctionSession::default();
+        tauri::async_runtime::block_on(async {
+            // Hold refresh so the request captures the old session and waits.
+            let lock=session.refresh_lock.lock().await;
+            let mut request=Box::pin(session_api_request(&session,&endpoints,"POST","/api/artist/auctions/lot-1/gallery/edit",Some("{}"),Some("gallery-key-00000001"),Some(0),Some("binding")));
+            std::future::poll_fn(|cx| {
+                assert!(matches!(request.as_mut().poll(cx),Poll::Pending));
+                Poll::Ready(())
+            }).await;
+            session.sign_out();
+            assert!(session.store(session.revision(),Token{value:"new.account.token".into(),expires_at:Instant::now()+Duration::from_secs(600)}));
+            drop(lock);
+            assert_eq!(request.await.unwrap_err(),"sign_in_required");
+        });
+        assert_eq!(listener.accept().unwrap_err().kind(),std::io::ErrorKind::WouldBlock,"no request was sent using the new account");
+        assert_eq!(session.bearer().as_deref(),Some("new.account.token"));
+    }
+
+    #[test]
+    fn queued_gallery_command_requires_the_session_that_started_the_choice() {
+        let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let endpoints=Endpoints{studio:"http://127.0.0.1:1".into(),auctions:format!("http://127.0.0.1:{}",listener.local_addr().unwrap().port())};
+        let session=AuctionSession::default();
+        let selected_revision=session.revision();
+        session.sign_out();
+        assert!(session.store(session.revision(),Token{value:"new.account.token".into(),expires_at:Instant::now()+Duration::from_secs(600)}));
+        for path in ["/api/artist/auctions/lot-1/gallery", "/api/artist/auctions/lot-1/gallery/edit"] {
+            for expected in [Some(selected_revision),None] {
+                let result=tauri::async_runtime::block_on(session_api_request(&session,&endpoints,"POST",path,Some("{}"),Some("gallery-key-00000001"),expected,Some("binding")));
+                assert_eq!(result.unwrap_err(),"sign_in_required");
+            }
+        }
+        assert_eq!(listener.accept().unwrap_err().kind(),std::io::ErrorKind::WouldBlock,"stale or unbound gallery command sent a request");
+        assert_eq!(session.bearer().as_deref(),Some("new.account.token"));
+    }
+
+    #[test]
+    fn pending_gallery_retry_is_bound_to_the_same_account_across_sessions() {
+        let token_a=account_token(1);
+        let binding_a=account_binding(&token_a).unwrap();
+        let renewed_a=format!("other.{}.signature",URL_SAFE_NO_PAD.encode(br#"{"sub":"repertica:1","exp":123}"#));
+        assert_eq!(account_binding(&renewed_a).as_deref(),Some(binding_a.as_str()));
+        assert_ne!(account_binding(&account_token(2)).as_deref(),Some(binding_a.as_str()));
+        for bad in ["aaa.bbb.ccc","aaa.e30.ccc","aaa.eyJzdWIiOiJyZXBlcnRpY2E6MDAxIn0.ccc"] { assert!(account_binding(bad).is_none()); }
+        let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap(); listener.set_nonblocking(true).unwrap();
+        let endpoints=Endpoints{studio:"http://127.0.0.1:1".into(),auctions:format!("http://127.0.0.1:{}",listener.local_addr().unwrap().port())};
+        let session=AuctionSession::default();
+        assert!(session.store(session.revision(),Token{value:account_token(2),expires_at:Instant::now()+Duration::from_secs(600)}));
+        for path in ["/api/artist/auctions/lot-1/gallery", "/api/artist/auctions/lot-1/gallery/edit"] {
+            let result=tauri::async_runtime::block_on(session_api_request(&session,&endpoints,"POST",path,Some("{}"),Some("gallery-key-00000001"),Some(session.revision()),Some(&binding_a)));
+            assert_eq!(result.unwrap_err(),"sign_in_required");
+        }
+        assert_eq!(listener.accept().unwrap_err().kind(),std::io::ErrorKind::WouldBlock,"another account cannot replay the pending edit");
+    }
+
+    #[test]
+    fn late_api_401_does_not_clear_a_new_account() {
+        use std::sync::mpsc;
+        let listener=TcpListener::bind((Ipv4Addr::LOCALHOST,0)).unwrap();
+        let port=listener.local_addr().unwrap().port();
+        let (seen_tx,seen_rx)=mpsc::channel();
+        let (release_tx,release_rx)=mpsc::channel();
+        let server=thread::spawn(move || {
+            let (mut stream,_)=listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut request=Vec::new(); let mut buf=[0u8;1024];
+            while !request.windows(4).any(|w| w==b"\r\n\r\n") {
+                let n=stream.read(&mut buf).unwrap(); assert!(n>0); request.extend_from_slice(&buf[..n]);
+            }
+            seen_tx.send(String::from_utf8(request).unwrap()).unwrap();
+            release_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
+        });
+        let session=Arc::new(AuctionSession::default());
+        let old_token=account_token(1); let old_binding=account_binding(&old_token).unwrap();
+        assert!(session.store(session.revision(),Token{value:old_token.clone(),expires_at:Instant::now()+Duration::from_secs(600)}));
+        let requester=session.clone();
+        let worker=thread::spawn(move || {
+            let endpoints=Endpoints{studio:"http://127.0.0.1:1".into(),auctions:format!("http://127.0.0.1:{port}")};
+            tauri::async_runtime::block_on(session_api_request(&requester,&endpoints,"GET","/api/artist/auctions/lot-1/gallery",None,None,Some(0),Some(&old_binding)))
+        });
+        let request=seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(request.to_ascii_lowercase().contains(&format!("authorization: bearer {}",old_token.to_ascii_lowercase())));
+        session.sign_out();
+        assert!(session.store(session.revision(),Token{value:"new.account.token".into(),expires_at:Instant::now()+Duration::from_secs(600)}));
+        release_tx.send(()).unwrap();
+        assert_eq!(worker.join().unwrap().unwrap_err(),"sign_in_required");
+        assert_eq!(session.bearer().as_deref(),Some("new.account.token"));
+        server.join().unwrap();
     }
 
     fn get(port: u16, target: &str) -> String {
@@ -1140,15 +1371,34 @@ mod tests {
             let listed = call("GET", format!("/api/artist/auctions?tenantId={tenant}&page=1"), None, None).await;
             assert_eq!(listed.status, 200);
             let auction = listed.body["items"][0]["auctionId"].as_str().unwrap().to_string();
+            // Real synthetic server + native session binding: stage and append a generated photo,
+            // then read it back. The preview runs only on loopback with an in-memory database.
+            let binding=account_binding(&bearer).expect("synthetic account subject");
+            let revision=session.revision();
+            let gallery_path=format!("/api/artist/auctions/{auction}/gallery");
+            let before=session_api_request(&session,&endpoints,"GET",&gallery_path,None,None,Some(revision),Some(&binding)).await.unwrap();
+            assert_eq!(before.status,200);
+            let version=before.body["version"].as_u64().unwrap();
+            let picture=image::RgbImage::from_pixel(100,100,image::Rgb([17u8,89,145]));
+            let mut jpeg=Vec::new();
+            image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&picture).unwrap();
+            let uploaded=send_image(&client,&endpoints,&bearer,jpeg).await.unwrap();
+            assert_eq!(uploaded.status,201);
+            let photo=uploaded.body["imageId"].as_str().unwrap();
+            let payload=serde_json::json!({"expectedVersion":version,"gallery":[photo]}).to_string();
+            let appended=session_api_request(&session,&endpoints,"POST",&gallery_path,Some(&payload),Some("synthetic-gallery-test-00001"),Some(revision),Some(&binding)).await.unwrap();
+            assert_eq!(appended.status,201);
+            let after_gallery=session_api_request(&session,&endpoints,"GET",&gallery_path,None,None,Some(revision),Some(&binding)).await.unwrap();
+            assert!(after_gallery.body["images"].as_array().unwrap().iter().any(|entry|entry["imageId"]==photo));
             let bids = call("GET", format!("/api/artist/auctions/{auction}/bids"), None, None).await;
             let target = bids.body["items"].as_array().unwrap().iter()
                 .find(|b| b["state"] == "valid" && b["isLeading"] == false).expect("a valid bid")["bidId"].as_str().unwrap().to_string();
             assert!(bids.body["items"][0]["bidderEmail"].as_str().unwrap().ends_with("@example.test"));
             let key = format!("cancel-e2e-{}", URL_SAFE_NO_PAD.encode(Sha256::digest(target.as_bytes()))[..20].to_string());
             let path = format!("/api/artist/auctions/{auction}/bids/{target}/cancellation");
-            let first = call("POST", path.clone(), Some(r#"{"reason":"Prova end-to-end dal Desktop"}"#.into()), Some(key.clone())).await;
+            let first = call("POST", path.clone(), Some(r#"{"reason":"obvious_test_or_troll","note":"Prova end-to-end dal Desktop"}"#.into()), Some(key.clone())).await;
             assert!(first.status == 201 || first.status == 200, "status {}", first.status);
-            let replay = call("POST", path, Some(r#"{"reason":"Prova end-to-end dal Desktop"}"#.into()), Some(key)).await;
+            let replay = call("POST", path, Some(r#"{"reason":"obvious_test_or_troll","note":"Prova end-to-end dal Desktop"}"#.into()), Some(key)).await;
             assert_eq!(replay.status, 200, "idempotent replay");
             let after = call("GET", format!("/api/artist/auctions/{auction}/bids"), None, None).await;
             let cancelled = after.body["items"].as_array().unwrap().iter().find(|b| b["bidId"] == target.as_str()).unwrap();
@@ -1187,18 +1437,20 @@ mod tests {
         std::fs::write(dir.path().join("archive").join("media").join("opera.jpg"), &original).unwrap();
         db.conn.lock().unwrap().execute("INSERT INTO artworks(id,code,title,image_path,created_at,updated_at)
             VALUES('art-1','A-1','Opera','media/opera.jpg','t','t')", []).unwrap();
-        let sent = artwork_image_for_upload(&db, "art-1").unwrap();
+        let sent = artwork_image_for_upload(&db, "art-1", None).unwrap();
         let decoded = image::load_from_memory(&sent).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (2400, 1200), "longest side 2400 px");
         assert!(!sent.windows(10).any(|w| w == b"GPS-SECRET"), "no metadata leaves the computer");
         assert_eq!(std::fs::read(dir.path().join("archive").join("media").join("opera.jpg")).unwrap(), original, "the original is untouched");
-        assert_eq!(artwork_image_for_upload(&db, "missing").unwrap_err(), "artwork_not_found");
-        assert_eq!(artwork_image_for_upload(&db, "../art-1").unwrap_err(), "artwork_not_found");
+        assert_eq!(artwork_image_for_upload(&db, "missing", None).unwrap_err(), "artwork_not_found");
+        assert_eq!(artwork_image_for_upload(&db, "../art-1", None).unwrap_err(), "artwork_not_found");
         db.conn.lock().unwrap().execute("INSERT INTO artworks(id,code,title,created_at,updated_at)
             VALUES('art-2','A-2','Senza foto','t','t')", []).unwrap();
-        assert_eq!(artwork_image_for_upload(&db, "art-2").unwrap_err(), "artwork_image_missing");
+        assert_eq!(artwork_image_for_upload(&db, "art-2", None).unwrap_err(), "artwork_image_missing");
         db.conn.lock().unwrap().execute("INSERT INTO artwork_images(id,artwork_id,image_path,created_at) VALUES('photo-1','art-1','media/opera.jpg','t')", []).unwrap();
         let digest = format!("{:x}", Sha256::digest(&original));
+        assert_eq!(artwork_image_for_upload(&db, "art-1", Some(&digest)).unwrap(), sent);
+        assert_eq!(artwork_image_for_upload(&db, "art-1", Some(&"0".repeat(64))).unwrap_err(), "review_changed");
         let gallery = gallery_image_for_upload(&db, "art-1", "photo-1", &digest).unwrap();
         assert!(!gallery.windows(10).any(|w| w == b"GPS-SECRET"));
         assert_eq!(gallery_image_for_upload(&db, "art-1", "photo-1", &"0".repeat(64)).unwrap_err(), "review_changed");
@@ -1208,7 +1460,7 @@ mod tests {
         db.conn.lock().unwrap().execute("INSERT INTO artworks(id,code,title,image_path,created_at,updated_at) VALUES('legacy:17','A-17','Opera','media/opera.jpg','t','t')", []).unwrap();
         std::fs::write(dir.path().join("archive").join("media").join("legacy.jpg"), &original).unwrap();
         db.conn.lock().unwrap().execute("INSERT INTO artwork_images(id,artwork_id,image_path,created_at) VALUES('photo-legacy','legacy:17','media/legacy.jpg','t')", []).unwrap();
-        assert!(artwork_image_for_upload(&db, "legacy:17").is_ok());
+        assert!(artwork_image_for_upload(&db, "legacy:17", None).is_ok());
         assert!(gallery_image_for_upload(&db, "legacy:17", "photo-legacy", &digest).is_ok());
         assert_eq!(gallery_image_for_upload(&db, "legacy:18", "photo-legacy", &digest).unwrap_err(), "artwork_image_missing");
         std::fs::write(dir.path().join("archive").join("media").join("legacy-detail.jpg"), &original).unwrap();
@@ -1218,11 +1470,11 @@ mod tests {
         assert_eq!(gallery_image_for_upload(&db, "art-1", "foto:particolare-é", &digest).unwrap_err(), "artwork_image_missing");
         assert_eq!(gallery_image_for_upload(&db, "legacy:17", "foto:particolare-é", &"0".repeat(64)).unwrap_err(), "review_changed");
         assert_eq!(gallery_image_for_upload(&db, "legacy:17", "foto:\0id", &digest).unwrap_err(), "artwork_image_missing");
-        assert_eq!(artwork_image_for_upload(&db, "legacy:\0id").unwrap_err(), "artwork_not_found");
+        assert_eq!(artwork_image_for_upload(&db, "legacy:\0id", None).unwrap_err(), "artwork_not_found");
     }
 
     #[test]
-    fn image_upload_posts_the_jpeg_bytes_with_the_bearer() {
+    fn image_upload_posts_the_jpeg_bytes_with_the_bearer_and_a_longer_timeout() {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = thread::spawn(move || {
@@ -1240,12 +1492,14 @@ mod tests {
                 }
                 if read == 0 { break; }
             }
+            thread::sleep(Duration::from_millis(75));
             let body = format!("{{\"imageId\":\"{}\",\"width\":4,\"height\":3}}", "a".repeat(64));
             stream.write_all(format!("HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).unwrap();
             request
         });
         let endpoints = Endpoints { studio: format!("http://127.0.0.1:{port}"), auctions: format!("http://127.0.0.1:{port}") };
-        let client = http_client(&endpoints).unwrap();
+        crypto_provider();
+        let client = reqwest::Client::builder().timeout(Duration::from_millis(25)).build().unwrap();
         let jpeg = vec![0xFF, 0xD8, 0xFF, 0x00, 0x01, 0x02, 0xFF, 0xD9];
         let response = tauri::async_runtime::block_on(send_image(&client, &endpoints, "aaa.bbb.ccc", jpeg.clone())).unwrap();
         assert_eq!(response.status, 201);

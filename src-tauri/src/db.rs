@@ -1100,6 +1100,45 @@ mod tests {
     }
 
     #[test]
+    fn both_schema_30_layouts_preserve_existing_records_on_open() {
+        for already_classified in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let db = open(directory.path().into()).unwrap();
+            {
+                let conn = db.conn.lock().unwrap();
+                // v0.1.23 uses this same schema and initialization code apart from the
+                // additive is_sculpture column. Depth may describe either kind of work.
+                if !already_classified {
+                    conn.execute_batch("ALTER TABLE artworks DROP COLUMN is_sculpture").unwrap();
+                }
+                conn.execute_batch("INSERT INTO artworks(id,code,title,depth_cm,created_at,updated_at)
+                    VALUES('origin','R-01','Opera in rilievo',8.25,'original','original');
+                    INSERT INTO artwork_translations(artwork_id,language,title)
+                    VALUES('origin','fr','Relief');
+                    INSERT INTO collectors(id,name,created_at,updated_at)
+                    VALUES('collector','Collezionista','original','original');").unwrap();
+                if already_classified {
+                    conn.execute("UPDATE artworks SET is_sculpture=1 WHERE id='origin'", []).unwrap();
+                }
+            }
+            drop(db);
+            for _ in 0..2 {
+                let reopened = open(directory.path().into()).unwrap();
+                let conn = reopened.conn.lock().unwrap();
+                let record = conn.query_row("SELECT is_sculpture,depth_cm,updated_at FROM artworks WHERE id='origin'",
+                    [], |r| Ok((r.get::<_,bool>(0)?, r.get::<_,f64>(1)?, r.get::<_,String>(2)?))).unwrap();
+                assert_eq!(record, (already_classified, 8.25, "original".into()));
+                let title: String = conn.query_row("SELECT title FROM artwork_translations WHERE artwork_id='origin' AND language='fr'", [], |r| r.get(0)).unwrap();
+                assert_eq!(title, "Relief");
+                assert_eq!(conn.query_row("SELECT count(*) FROM collectors WHERE id='collector'", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
+                assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i64>(0)).unwrap(), 30);
+                assert_eq!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_,String>(0)).unwrap(), "ok");
+                assert_eq!(conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
+            }
+        }
+    }
+
+    #[test]
     fn newer_schema_is_not_downgraded() {
         let dir = tempfile::tempdir().unwrap();
         let db = open(dir.path().into()).unwrap();

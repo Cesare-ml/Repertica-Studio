@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readAuctionChange, saveAuctionChange, clearAuctionChange } from '../src/app/auction-change-journal.ts';
+import { readAuctionChange, saveAuctionChange, clearAuctionChange, clearUnboundGalleryChange, requirePendingGalleryAccount } from '../src/app/auction-change-journal.ts';
 
 test('a pending change survives restart with exactly the same action, body and key', () => {
   const data=new Map(), store={getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value)};
@@ -34,4 +34,35 @@ test('a fictional-test declaration preserves its confirmation and key after rest
   assert.deepEqual(readAuctionChange(store),request);
   clearAuctionChange(store);
   assert.equal(readAuctionChange(store),null);
+});
+
+test('gallery retry survives restart but another account cannot replay it', () => {
+  for(const kind of ['gallery','gallery/edit']) {
+    const data=new Map(), store={getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value)};
+    const request={tenantId:'artist-a',auctionId:'auc-1',kind,key:'gallery-key-00000001',body:'{}',accountBinding:'a'.repeat(64)};
+    saveAuctionChange(store,request);
+    const restored=readAuctionChange(store);
+    assert.deepEqual(restored,request);
+    assert.doesNotThrow(()=>requirePendingGalleryAccount(restored,'a'.repeat(64)));
+    assert.throws(()=>requirePendingGalleryAccount(restored,'b'.repeat(64)),/account_binding_mismatch/);
+    assert.deepEqual(readAuctionChange(store),request,'refusing another account must retain the original retry');
+    assert.doesNotMatch(data.get('repertica-auction-change-v1'),/Bearer|access_token/);
+  }
+});
+
+test('older gallery pending records are kept but cannot be replayed without an account binding', () => {
+  for (const kind of ['gallery','gallery/edit']) {
+    const data=new Map(), store={getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value)};
+    const legacy={tenantId:'artist-a',auctionId:'auc-1',kind,key:'gallery-key-00000001',body:'{}'};
+    const original=JSON.stringify(legacy); data.set('repertica-auction-change-v1',original);
+    const restored=readAuctionChange(store);
+    assert.deepEqual(restored,{...legacy,accountBinding:null});
+    assert.throws(()=>requirePendingGalleryAccount(restored,'a'.repeat(64)),/account_binding_unavailable/);
+    assert.throws(()=>saveAuctionChange(store,{...legacy,accountBinding:'a'.repeat(64)}),/change_pending/);
+    assert.equal(data.get('repertica-auction-change-v1'),original,'legacy journal is not overwritten or discarded');
+    assert.throws(()=>clearUnboundGalleryChange(store,{...restored,auctionId:'different'}),/change_unconfirmed/);
+    assert.equal(data.get('repertica-auction-change-v1'),original);
+    clearUnboundGalleryChange(store,restored);
+    assert.equal(readAuctionChange(store),null,'only the explicitly reviewed local reminder is removed');
+  }
 });

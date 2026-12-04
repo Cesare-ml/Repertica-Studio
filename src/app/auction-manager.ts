@@ -9,7 +9,7 @@
 import { parseAuction, parseBidPage, parseEmailPolicy, parseParticipants, parsePaymentResult, parseProfile, parseRemoval, parseTerms, type ArtistProfile, type PaymentResult, type AuctionBid, type AuctionParticipant,
   type AuctionSummary, type AuctionTermsView, type CancelResult, CANCEL_REASONS, type CancelRequest, type EmailPolicy } from './auction-contract';
 import { newIdempotencyKey } from './auction-publications';
-import { afterTransport, beginOperation, confirmCancellation, confirmPublication, retry, type Operation } from './auction-operations';
+import { afterTransport, beginOperation, confirmCancellation, publicationConfirmation, retry, type Operation } from './auction-operations';
 import type { PreparedPreview } from './auction-preview';
 
 export interface AuctionTransport {
@@ -70,12 +70,17 @@ export interface OperationOutcome {
   readonly needsSignIn: boolean;
 }
 
+export interface PublicationOutcome extends OperationOutcome {
+  /** The same server record that confirmed the publication, or null until confirmed. */
+  readonly auction: AuctionSummary | null;
+}
+
 const MAX_PAGES = 40;
 
 export interface AuctionManager {
   loadAuctions(): Promise<AuctionSummary[]>;
   loadBids(auctionId: string): Promise<AuctionBid[]>;
-  publish(prepared: PreparedPreview, previous?: Operation): Promise<OperationOutcome>;
+  publish(prepared: PreparedPreview, previous?: Operation): Promise<PublicationOutcome>;
   cancelBid(auctionId: string, bidId: string, request: CancelRequest, idempotencyKey: string,
     previous?: Operation): Promise<{ outcome: OperationOutcome; bids: AuctionBid[] | null }>;
   loadParticipants(auctionId: string): Promise<{ participants: AuctionParticipant[]; contactsAvailable: boolean }>;
@@ -121,7 +126,7 @@ export function createAuctionManager(transport: AuctionTransport, isOnline: () =
   }
 
   /** Publication of an already reviewed request. Pass the same `prepared` again to retry. */
-  async function publish(prepared: PreparedPreview, previous?: Operation): Promise<OperationOutcome> {
+  async function publish(prepared: PreparedPreview, previous?: Operation): Promise<PublicationOutcome> {
     requireOnline();
     // The site chooses the page address, so a publication is recognised by the auction id the request carries.
     const auctionId = (JSON.parse(prepared.body) as { auction: { id: string } }).auction.id;
@@ -135,10 +140,15 @@ export function createAuctionManager(transport: AuctionTransport, isOnline: () =
       status = answer.status;
       op = afterTransport(op, { kind: 'response', status, error: answer.error ?? null });
     } catch { op = afterTransport(op, { kind: 'lost' }); }
+    let auction: AuctionSummary | null = null;
     if (op.state === 'pending_confirmation') {
-      try { op = confirmPublication(op, await loadAuctions()); } catch { /* stays pending */ }
+      try {
+        const confirmed = publicationConfirmation(op, await loadAuctions());
+        op = confirmed.operation;
+        auction = confirmed.auction;
+      } catch { /* stays pending */ }
     }
-    return { operation: op, needsSignIn: status === 401 };
+    return { operation: op, auction, needsSignIn: status === 401 };
   }
 
   /** Cancellation of a suspect bid; the history is reloaded to learn the official outcome. */

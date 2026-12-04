@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { auctionDestination, destinationLabel, publicationChannel, newAuctionDraft, preparePreview, reviewRows } from '../src/app/auction-preview.ts';
 import { loadDrafts, saveDraft } from '../src/app/auction-drafts.ts';
+import { auctionPublicLinks } from '../src/app/auction-public-links.ts';
 
 const now = Date.parse('2027-03-01T00:00:00.000Z');
 const key = 'destination-0123456789';
@@ -9,6 +10,25 @@ const makeDraft = () => ({ ...newAuctionDraft({ id: 'art-1', title: 'Opera', sta
   description: 'Descrizione pubblica', artistEmail: 'artist@example.test', startsAt: '2027-03-04T10:00:00.000Z',
   endsAt: '2027-03-05T10:00:00.000Z', startingAmount: 12000, minimumIncrementAmount: 1000 });
 const memory = () => { const values = new Map(); return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), values }; };
+
+test('receipt links follow the confirmed channels and preserve the personal site auction alias', () => {
+  const confirmed = { slug: 'opera-2', test: false };
+  assert.deepEqual(auctionPublicLinks(confirmed, 'it', false), [
+    { channel: 'repertica', url: 'https://auctions.repertica.com/it/aste/opera-2' },
+  ]);
+  const personal = { ...confirmed, personalSite: { host: 'artist.example.test', alsoRepertica: false } };
+  assert.deepEqual(auctionPublicLinks(personal, 'en', false), [
+    { channel: 'personal', url: 'https://artist.example.test/en/auctions?auction=opera-2' },
+  ]);
+  const both = { ...personal, personalSite: { ...personal.personalSite, alsoRepertica: true } };
+  assert.deepEqual(auctionPublicLinks(both, 'it', false), [
+    { channel: 'personal', url: 'https://artist.example.test/it/aste?auction=opera-2' },
+    { channel: 'repertica', url: 'https://auctions.repertica.com/it/aste/opera-2' },
+  ]);
+  assert.deepEqual(auctionPublicLinks({ ...both, test: true }, 'it', false), []);
+  assert.deepEqual(auctionPublicLinks({ ...confirmed, slug: '../artist' }, 'it', false), []);
+  assert.equal(auctionPublicLinks(confirmed, 'en', true)[0].url, '/en/auctions/opera-2');
+});
 
 test('the three explicit reviewed choices produce the right public channel and a single auction id', () => {
   const expected = new Map([

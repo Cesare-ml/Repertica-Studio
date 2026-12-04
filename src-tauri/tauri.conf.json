@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Repertica Studio",
-  "version": "0.1.17",
+  "version": "0.1.23",
   "identifier": "it.repertica.studio",
   "build": {
     "devUrl": "http://127.0.0.1:4200",
@@ -43,6 +43,12 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      }
+    },
     "shortDescription": "Gestionale per artisti, gratuito e offline",
     "category": "Productivity"
   }

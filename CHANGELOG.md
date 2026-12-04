@@ -1,5 +1,31 @@
 # Note di rilascio
 
+## 0.1.23 · 3 dicembre 2026
+
+- Gestione delle fotografie pubblicate con controlli che conservano la richiesta in sospeso se cambia la sessione o l'esito non è ancora verificato.
+- Le richieste precedenti senza account identificabile restano disponibili per una verifica online e possono essere rimosse solo come promemoria locale.
+- Nel catalogo delle opere, gli account abilitati possono controllare lo stato di pubblicazione sul sito artista.
+- Le aste che hanno ricevuto offerte consentono di aggiungere foto; copertina e foto già pubblicate non possono essere sostituite o rimosse. Le immagini collegate a Studio Online richiedono le relative autorizzazioni.
+
+## 0.1.22 · 3 dicembre 2026
+
+- Studio usa il marchio Repertica con la R centrale nella barra laterale e nell’icona dell’applicazione.
+
+## 0.1.21 · 3 dicembre 2026
+
+- Dopo la creazione, Studio mostra la conferma e permette di copiare il link a ciascuna destinazione pubblicata.
+
+## 0.1.19 · 3 dicembre 2026
+
+- Dalla pubblicazione di un’asta collegata, puoi rivedere la copertina, scegliere le foto dall’archivio e aggiornare insieme il titolo inglese sui canali pubblici.
+- La sezione Aste ha un elenco ricercabile, filtri per stato, bozze dedicate e schede per offerte, pubblicazione e gestione.
+
+## 0.1.18 · 3 dicembre 2026
+
+- Gestisci la copertina e le fotografie pubblicate nelle aste compatibili, mantenendo le offerte e il risultato dell'asta.
+- Le aste con offerte ricevute consentono l'aggiunta di fotografie; la sostituzione o rimozione rimangono limitate per tutelare gli offerenti.
+- Le immagini collegate a Studio Online richiedono un percorso di autorizzazione dedicato e non sono ancora modificabili con questo comando.
+
 ## 0.1.17 · 3 dicembre 2026
 
 - Funzioni IA in prova, per gli account abilitati: analisi curatoriale dell’opera, testi poetici e traduzioni, elaborati da Repertica con le API di OpenAI. Ogni risultato va controllato e approvato prima di essere salvato nell’archivio.

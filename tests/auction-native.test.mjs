@@ -51,6 +51,34 @@ test('a retried artwork association sends the same opaque body and idempotency k
   assert.doesNotMatch(JSON.stringify(calls),/legacy:17|Bearer/);
 });
 
+test('gallery requests carry the initiating native session binding without a bearer token', async () => {
+  const calls=[];
+  const connection=createNativeConnection(async (command,args)=>{calls.push([command,args]);return {status:200,body:{}};});
+  await connection.port({method:'GET',path:'/api/artist/auctions/lot-1/gallery',headers:{},expectedSessionRevision:42,expectedAccountBinding:'a'.repeat(64)});
+  await connection.port({method:'POST',path:'/api/artist/auctions/lot-1/gallery/edit',headers:{'Idempotency-Key':'gallery-key-00000001'},body:'{}',expectedSessionRevision:42,expectedAccountBinding:'a'.repeat(64)});
+  assert.equal(calls[0][1].expectedSessionRevision,42);
+  assert.equal(calls[1][1].expectedSessionRevision,42);
+  assert.equal(calls[1][1].expectedAccountBinding,'a'.repeat(64));
+  assert.equal(calls[1][1].idempotencyKey,'gallery-key-00000001');
+  assert.doesNotMatch(JSON.stringify(calls),/Bearer|access_token/);
+});
+
+test('gallery upload carries the initiating native session binding', async () => {
+  const calls=[];
+  const connection=createNativeConnection(async (command,args)=>{calls.push([command,args]);return {status:201,body:{imageId:'uploaded-photo'}};});
+  await connection.uploadGalleryImage('artwork-1','photo-1','d'.repeat(64),42,'a'.repeat(64));
+  assert.deepEqual(calls, [['auction_upload_gallery_image', {artworkId:'artwork-1',imageId:'photo-1',expectedDigest:'d'.repeat(64),expectedSessionRevision:42,expectedAccountBinding:'a'.repeat(64)}]]);
+  assert.doesNotMatch(JSON.stringify(calls),/Bearer|access_token/);
+});
+
+test('archive cover replacement carries the initiating native session binding', async () => {
+  const calls=[];
+  const connection=createNativeConnection(async (command,args)=>{calls.push([command,args]);return {status:201,body:{imageId:'uploaded-photo'}};});
+  await connection.uploadArtworkImage('artwork-1','d'.repeat(64),{nativeRevision:42,accountBinding:'a'.repeat(64)});
+  assert.deepEqual(calls, [['auction_upload_artwork_image', {artworkId:'artwork-1',expectedDigest:'d'.repeat(64),expectedSessionRevision:42,expectedAccountBinding:'a'.repeat(64)}]]);
+  assert.doesNotMatch(JSON.stringify(calls),/Bearer|access_token/);
+});
+
 test('connection status is read strictly; unavailable means never signed in', () => {
   assert.deepEqual(parseStatus(status()), status());
   assert.equal(parseStatus(status({ available: false, signedIn: true })).signedIn, false);
@@ -158,7 +186,9 @@ test('the main image is uploaded by the native side; only a staged id comes back
   const connection = createNativeConnection(async (command, args) => { calls.push([command, args]); return answers.shift(); });
   assert.deepEqual(await connection.uploadArtworkImage('art-1'), { status: 201, imageId: 'c'.repeat(64), error: null });
   assert.deepEqual(calls[0], ['auction_upload_artwork_image', { artworkId: 'art-1' }], 'the webview never handles the image bytes or the token');
-  assert.deepEqual(await connection.uploadArtworkImage('art-1'), { status: 400, imageId: null, error: 'invalid_image' });
+  const expectedDigest = 'a'.repeat(64);
+  assert.deepEqual(await connection.uploadArtworkImage('art-1', expectedDigest), { status: 400, imageId: null, error: 'invalid_image' });
+  assert.deepEqual(calls[1], ['auction_upload_artwork_image', { artworkId: 'art-1', expectedDigest }]);
   assert.equal((await connection.uploadArtworkImage('art-1')).imageId, null, 'a malformed id is never used');
   const failing = createNativeConnection(async () => { throw 'artwork_image_missing'; });
   await assert.rejects(failing.uploadArtworkImage('art-2'), error => error === 'artwork_image_missing');
