@@ -1,5 +1,10 @@
 # Note di rilascio
 
+## 0.1.24 · 4 dicembre 2026
+
+- Registra e modifica le sculture, con profondità e classificazione dedicate, e ritrovale con il filtro «Solo sculture».
+- Conserva la profondità nelle brochure e nelle esportazioni CSV, mantenendo le opere e le misure già presenti negli archivi.
+
 ## 0.1.23 · 3 dicembre 2026
 
 - Gestione delle fotografie pubblicate con controlli che conservano la richiesta in sospeso se cambia la sessione o l'esito non è ancora verificato.
