@@ -70,7 +70,7 @@ export const SETTINGS_TABS: readonly SettingsTabInfo[] = [
 type Section = 'overview' | 'artworks' | 'media' | 'collectors' | 'sales' | 'certificates' | 'auctions' | 'brochures' | 'mail' | 'finance' | 'settings';
 const freshArtwork = (): ArtworkInput => ({
   code: null, title: '', title_en: null, year: null, technique: null, support: null,
-  width_cm: null, height_cm: null, depth_cm: null, description: null, description_en: null, translations: [],
+  is_sculpture: false, width_cm: null, height_cm: null, depth_cm: null, description: null, description_en: null, translations: [],
   location: null, status: 'available', signed: false, final_varnish: false, framed: false,
   artist_coefficient_override: null, fixed_price_cents: null,
   work_hours: null, hourly_rate_override_cents: null, price_method: null
@@ -167,6 +167,7 @@ export class AppComponent implements OnInit {
   errorMessage = '';
   notice = '';
   search = '';
+  sculpturesOnly = false;
   artworkStatusFilter: ArtworkFilterStatus = 'all';
   artworkCollectorFilter = 'all';
   artworkOrder: ArtworkOrder = 'recent';
@@ -587,6 +588,7 @@ export class AppComponent implements OnInit {
     this.errorMessage = '';
     this.notice = '';
     if (section === 'artworks') {
+      this.sculpturesOnly = false;
       this.artworkStatusFilter = 'all';
       this.artworkCollectorFilter = 'all';
       this.artworkOrder = 'recent';
@@ -676,6 +678,7 @@ export class AppComponent implements OnInit {
     return filterArtworks(this.artworks, {
       query: this.search,
       status: this.artworkStatusFilter,
+      sculpturesOnly: this.sculpturesOnly,
       collectorId: this.artworkCollectorFilter,
       order: this.artworkOrder
     }, { byCollector: this.salesByCollector, byArtwork: this.salesByArtwork, transfersByCollector:this.transfersByCollector });
@@ -1452,7 +1455,7 @@ export class AppComponent implements OnInit {
     this.artworkDialogVersion++;
     this.artworkDraft = {
       id: a.id, code: a.code, title: a.title, title_en: a.title_en ?? null, year: a.year, technique: a.technique,
-      support: a.support, width_cm: a.width_cm, height_cm: a.height_cm,
+      is_sculpture: a.is_sculpture, support: a.support, width_cm: a.width_cm, height_cm: a.height_cm,
       depth_cm: a.depth_cm, description: a.description, description_en: a.description_en ?? null, translations: a.translations ?? [], location: a.location, status: a.status,
       signed: a.signed, final_varnish: a.final_varnish, framed: a.framed,
       artist_coefficient_override: a.artist_coefficient_override, fixed_price_cents: a.fixed_price_cents,

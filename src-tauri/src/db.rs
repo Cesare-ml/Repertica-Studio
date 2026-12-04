@@ -16,7 +16,7 @@ pub struct Database {
 pub fn open(directory: PathBuf) -> Result<Database, Box<dyn Error>> {
     fs::create_dir_all(&directory)?;
     fs::create_dir_all(directory.join("media"))?;
-    let conn = Connection::open(directory.join("repertica.sqlite"))?;
+    let mut conn = Connection::open(directory.join("repertica.sqlite"))?;
     conn.execute_batch("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version > SCHEMA_VERSION {
@@ -720,6 +720,15 @@ pub fn open(directory: PathBuf) -> Result<Database, Box<dyn Error>> {
             PRAGMA user_version=30; COMMIT;");
         conn.execute_batch(&script)?;
     }
+    // This additive column is safe for older builds: existing records stay unclassified.
+    let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let has_sculpture_flag: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('artworks') WHERE name='is_sculpture')", [], |row| row.get(0)
+    )?;
+    if !has_sculpture_flag {
+        transaction.execute_batch("ALTER TABLE artworks ADD COLUMN is_sculpture INTEGER NOT NULL DEFAULT 0 CHECK(is_sculpture IN (0,1))")?;
+    }
+    transaction.commit()?;
     crate::labor_time::ensure_columns(&conn)?;
     crate::ai_studio::ensure_tables(&conn)?;
     // An archive edited with PRAGMA foreign_keys=OFF can contain orphaned sales,

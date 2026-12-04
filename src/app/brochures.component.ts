@@ -228,7 +228,7 @@ export class BrochuresComponent implements OnInit {
     const art = this.artwork(item.artwork_id);
     if (!art) return '';
     const material = [art.technique ?? '', art.support ?? ''].filter(Boolean).join(' / ');
-    const size = art.height_cm != null && art.width_cm != null ? `${art.height_cm} × ${art.width_cm} cm` : '';
+    const size = art.height_cm != null && art.width_cm != null ? [art.height_cm, art.width_cm, art.depth_cm].filter(v => v != null).join(' × ') + ' cm' : '';
     return [art.code, art.year ?? '', material, size].join('  ·  ');
   }
   /** Page number of the n-th artwork (cover and introduction come first; continuation pages are not simulated). */

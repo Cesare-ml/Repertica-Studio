@@ -17,6 +17,20 @@ const options = (overrides = {}) => ({
   query: '', status: 'all', collectorId: 'all', order: 'recent', ...overrides
 });
 
+test('the sculpture filter uses the explicit classification, independently of depth', () => {
+  const works = [
+    artwork('painting', { depth_cm: 3 }),
+    artwork('sculpture', { is_sculpture: true }),
+    artwork('relief', { is_sculpture: true, depth_cm: 8, status: 'reserved' })
+  ];
+  const indexes = buildSaleIndexes([]);
+  assert.deepEqual(filterArtworks(works, options({ sculpturesOnly: true }), indexes).map(a => a.id),
+    ['sculpture', 'relief']);
+  assert.deepEqual(filterArtworks(works, options({ sculpturesOnly: true, status: 'available' }), indexes).map(a => a.id),
+    ['sculpture']);
+  assert.equal(filterArtworks(works, options(), indexes).length, 3);
+});
+
 test('filter artworks by status and actual recorded collector relationship', () => {
   const artworks = [
     artwork('a', { title: 'Alba', status: 'sold' }),
