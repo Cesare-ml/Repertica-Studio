@@ -109,7 +109,7 @@ pub fn delete_brochure(db: State<'_, Database>, id: String) -> Result<(), String
 
 struct ArtPage {
     title: String, translated_title: Option<String>, code: String, year: Option<String>, technique: Option<String>,
-    support: Option<String>, width: Option<f64>, height: Option<f64>,
+    support: Option<String>, width: Option<f64>, height: Option<f64>, depth: Option<f64>,
     description: Option<String>, translated_description: Option<String>, image_path: Option<String>,
 }
 fn selected_artwork(db: &Database, id: &str, gallery_id: Option<&str>, language: &str) -> Result<ArtPage, String> {
@@ -117,12 +117,12 @@ fn selected_artwork(db: &Database, id: &str, gallery_id: Option<&str>, language:
     let mut artwork=conn.query_row(
         "SELECT a.title,a.code,a.year,a.technique,a.support,a.width_cm,a.height_cm,a.description,a.image_path,
           CASE WHEN ?2='en' THEN a.title_en ELSE t.title END,
-          CASE WHEN ?2='en' THEN a.description_en ELSE t.description END
+          CASE WHEN ?2='en' THEN a.description_en ELSE t.description END,a.depth_cm
           FROM artworks a LEFT JOIN artwork_translations t ON t.artwork_id=a.id AND t.language=?2 COLLATE NOCASE
           WHERE a.id=?1", params![id,language],
         |row| Ok(ArtPage {title:row.get(0)?,code:row.get(1)?,year:row.get(2)?,
             technique:row.get(3)?,support:row.get(4)?,width:row.get(5)?,height:row.get(6)?,
-            description:row.get(7)?,image_path:row.get(8)?,translated_title:row.get(9)?,translated_description:row.get(10)?})
+            description:row.get(7)?,image_path:row.get(8)?,translated_title:row.get(9)?,translated_description:row.get(10)?,depth:row.get(11)?})
     ).optional().map_err(error)?.ok_or_else(|| "Una delle opere della brochure non è più nell’archivio".to_string())?;
     if let Some(image_id)=gallery_id {
         artwork.image_path=conn.query_row(
@@ -404,7 +404,11 @@ fn artwork_pages(item:&BrochureItem, art:&ArtPage,photo:Photo,page_num:u32,heade
     let technical=format!("{}  ·  {}  ·  {}  ·  {}",
         art.code,art.year.as_deref().unwrap_or(""),
         [art.technique.as_deref().unwrap_or(""),art.support.as_deref().unwrap_or("")].iter().filter(|x|!x.is_empty()).copied().collect::<Vec<_>>().join(" / "),
-        match (art.height,art.width) {(Some(h),Some(w))=>format!("{h} × {w} cm"),_=>String::new()});
+        match (art.height, art.width, art.depth) {
+            (Some(h), Some(w), Some(d)) => format!("{h} × {w} × {d} cm"),
+            (Some(h), Some(w), None) => format!("{h} × {w} cm"),
+            _ => String::new(),
+        });
     let (allowed_chars,description_capacity) = match item.template.as_str() {
         "details"=>(32,28), "full_bleed"=>(85,4),_=>(91,7)
     };
@@ -620,12 +624,13 @@ mod tests{
     #[test]
     fn artwork_text_uses_brochure_language_and_honours_overrides(){
         let art=ArtPage{title:"Titolo".into(),translated_title:Some("English title".into()),code:"A-1".into(),year:None,
-            technique:None,support:None,width:None,height:None,description:Some("Descrizione".into()),
+            technique:None,support:None,width:Some(40.0),height:Some(50.0),depth:Some(30.0),description:Some("Descrizione".into()),
             translated_description:Some("English description".into()),image_path:None};
         let photo=|| Photo{jpg:vec![],width:1,height:1};
         let mut item=BrochureItem::default();
         let en=artwork_pages(&item,&art,photo(),1,"");
         assert!(en[0].drawing.contains(&hex_text("English title")));
+        assert!(en[0].drawing.contains(&hex_text("50 × 40 × 30 cm")));
         assert!(en[0].drawing.contains(&hex_text("English description")));
         item.title_override="Custom title".into();
         item.description_override="Custom description".into();
