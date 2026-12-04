@@ -775,9 +775,9 @@
             <option value="Altro">{{ tr('Altro…') }}</option></select>
           <input *ngIf="supportMenu.choice === 'Altro'" [ngModel]="supportMenu.other" (ngModelChange)="setSupportOther($event)" maxlength="300" [placeholder]="tr('Specifica il supporto')" [attr.aria-label]="tr('Specifica il supporto')"></label>
         <div class="full measures" role="group" [attr.aria-label]="tr('Misure (cm)')">
-          <label><span>{{ tr('Altezza (cm)') }}</span><input type="number" min="0.01" step="0.1" [ngModel]="artworkDraft.height_cm" (ngModelChange)="artworkDraft.height_cm = $event"></label>
-          <label><span>{{ tr('Larghezza (cm)') }}</span><input type="number" min="0.01" step="0.1" [ngModel]="artworkDraft.width_cm" (ngModelChange)="artworkDraft.width_cm = $event"></label>
-          <label><span>{{ tr('Profondità (cm)') }}</span><input type="number" min="0.01" step="0.1" [(ngModel)]="artworkDraft.depth_cm"></label>
+          <label><span>{{ tr('Altezza (cm)') }}</span><input type="number" min="0.01" step="any" [ngModel]="artworkDraft.height_cm" (ngModelChange)="artworkDraft.height_cm = $event"></label>
+          <label><span>{{ tr('Larghezza (cm)') }}</span><input type="number" min="0.01" step="any" [ngModel]="artworkDraft.width_cm" (ngModelChange)="artworkDraft.width_cm = $event"></label>
+          <label><span>{{ tr('Profondità (cm)') }}</span><input type="number" min="0.01" step="any" [(ngModel)]="artworkDraft.depth_cm"></label>
         </div>
       </div>
     </section>
