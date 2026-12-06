@@ -10,7 +10,7 @@ use chrono::{NaiveTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::{Component, Path}};
-use tauri::State;
+use tauri::{Manager, State};
 use uuid::Uuid;
 
 const MAX_PHOTOS: i64 = 20;
@@ -464,7 +464,7 @@ pub fn add_collector_image_from_path(db: State<'_, Database>, collector_id: Stri
     add_image_core(&db, &collector_id, &source_path, &kind)
 }
 // A collector photograph might be replaced outside Repertica after import.
-fn collector_image_data_core(db: &Database, image_id: &str) -> Result<String, String> {
+fn read_collector_image(db: &Database, image_id: &str) -> Result<Vec<u8>, String> {
     require_regular_media_dir(db)?;
     // Release the SQLite mutex after resolving the path. Reading and base64-
     // encoding data from slow/removable storage must not stall edits,
@@ -481,6 +481,11 @@ fn collector_image_data_core(db: &Database, image_id: &str) -> Result<String, St
     if kind.is_symlink() || !kind.is_file() { return Err("File media non valido".into()); }
     let bytes = fs::read(&path).map_err(err)?;
     if bytes.is_empty() { return Err("Fotografia vuota".into()); }
+    Ok(bytes)
+}
+
+fn collector_image_data_core(db: &Database, image_id: &str) -> Result<String, String> {
+    let bytes = read_collector_image(db, image_id)?;
     let (_, mime) = image_type(&bytes).ok_or("Formato file non valido")?;
     Ok(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
 }
@@ -489,6 +494,16 @@ fn collector_image_data_core(db: &Database, image_id: &str) -> Result<String, St
 pub fn collector_image_data(db: State<'_, Database>, image_id: String) -> Result<String, String> {
     collector_image_data_core(&db, &image_id)
 }
+
+#[tauri::command]
+pub async fn collector_image_thumbnail(app: tauri::AppHandle, image_id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = read_collector_image(&app.state::<Database>(), &image_id)?;
+        let thumbnail = crate::imaging::thumbnail(&bytes, 80)?;
+        Ok(format!("data:{};base64,{}", thumbnail.mime, STANDARD.encode(thumbnail.bytes)))
+    }).await.map_err(err)?
+}
+
 #[tauri::command]
 pub fn delete_collector_image(db: State<'_, Database>, image_id: String) -> Result<(), String> {
     delete_image_core(&db, &image_id)

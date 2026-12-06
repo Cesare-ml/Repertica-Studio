@@ -88,6 +88,7 @@ export const api = {
   addCollectorImageFromPath: (collectorId: string, sourcePath: string, kind: 'PROFILE' | 'PHOTO') =>
     invoke<CollectorImage>('add_collector_image_from_path', { collectorId, sourcePath, kind }),
   collectorImageData: (imageId: string) => invoke<string>('collector_image_data', { imageId }),
+  collectorImageThumbnail: (imageId: string) => invoke<string>('collector_image_thumbnail', { imageId }),
   deleteCollectorImage: (imageId: string) => invoke<void>('delete_collector_image', { imageId }),
   listSales: () => invoke<Sale[]>('list_sales'),
   recordSale: (input: SaleInput) => invoke<void>('record_sale', { input }),

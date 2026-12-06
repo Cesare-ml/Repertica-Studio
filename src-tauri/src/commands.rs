@@ -54,6 +54,8 @@ fn replace_translations(conn: &Connection, artwork_id: &str, values: Option<&[Ar
     Ok(())
 }
 fn artwork_row(row: &Row<'_>) -> rusqlite::Result<Artwork> {
+    let final_varnish = row.get(16)?;
+    let framed = row.get(17)?;
     Ok(Artwork {
         is_sculpture: row.get(28)?,
         id: row.get(0)?, code: row.get(1)?, title: row.get(2)?, year: row.get(3)?,
@@ -61,7 +63,16 @@ fn artwork_row(row: &Row<'_>) -> rusqlite::Result<Artwork> {
         height_cm: row.get(7)?, depth_cm: row.get(8)?, description: row.get(9)?,
         location: row.get(10)?, status: row.get(11)?, image_path: row.get(12)?,
         created_at: row.get(13)?, updated_at: row.get(14)?,
-        signed: row.get(15)?, final_varnish: row.get(16)?, framed: row.get(17)?,
+        signed: row.get(15)?, final_varnish, framed,
+        varnish_finish: if final_varnish { row.get(29)? } else { None },
+        frame_details: if framed {
+            ArtworkFrame {
+                height_cm: row.get(30)?, width_cm: row.get(31)?, depth_cm: row.get(32)?,
+                color: row.get(33)?, gilded: row.get(34)?,
+            }
+        } else {
+            ArtworkFrame::default()
+        },
         artist_coefficient_override: row.get(18)?, fixed_price_cents: row.get(19)?,
         source_status: row.get(20)?,
         local_status: row.get(21)?,
@@ -71,7 +82,7 @@ fn artwork_row(row: &Row<'_>) -> rusqlite::Result<Artwork> {
     })
 }
 const ARTWORK_FIELDS: &str =
-    "id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,image_path,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,(SELECT source_status FROM imported_artwork_details WHERE artwork_id=artworks.id),(SELECT local_status FROM imported_artwork_details WHERE artwork_id=artworks.id),title_en,description_en,COALESCE((SELECT json_group_array(json_object('language',t.language,'title',t.title,'description',t.description)) FROM artwork_translations t WHERE t.artwork_id=artworks.id),'[]'),work_hours,hourly_rate_override_cents,price_method,is_sculpture";
+    "id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,image_path,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,(SELECT source_status FROM imported_artwork_details WHERE artwork_id=artworks.id),(SELECT local_status FROM imported_artwork_details WHERE artwork_id=artworks.id),title_en,description_en,COALESCE((SELECT json_group_array(json_object('language',t.language,'title',t.title,'description',t.description)) FROM artwork_translations t WHERE t.artwork_id=artworks.id),'[]'),work_hours,hourly_rate_override_cents,price_method,is_sculpture,varnish_finish,frame_height_cm,frame_width_cm,frame_depth_cm,frame_color,frame_gilded";
 fn artwork_by_id(conn: &Connection, id: &str) -> Result<Artwork, String> {
     conn.query_row(
         &format!("SELECT {ARTWORK_FIELDS} FROM artworks WHERE id=?1"),
@@ -90,6 +101,8 @@ struct ArtworkFields {
     support: Option<String>, width: Option<f64>, height: Option<f64>, depth: Option<f64>,
     description: Option<String>, title_en: Option<Option<String>>, description_en: Option<Option<String>>, translations: Option<Vec<ArtworkTranslation>>, location: Option<String>, status: String,
     signed: bool, final_varnish: bool, framed: bool,
+    varnish_finish: Option<Option<String>>,
+    frame_details: Option<ArtworkFrame>,
     coefficient: Option<f64>, fixed_price: Option<i64>,
     work_hours: Option<f64>, hourly_rate: Option<i64>, price_method: Option<String>,
 }
@@ -97,6 +110,26 @@ fn normalize_artwork(input: &ArtworkInput) -> Result<ArtworkFields, String> {
     if !["available", "reserved", "sold", "archived"].contains(&input.status.as_str()) {
         return Err("Stato opera non valido".into());
     }
+    let varnish_finish = if input.final_varnish {
+        match input.varnish_finish.as_ref() {
+            Some(Some(finish)) if !matches!(finish.as_str(), "LUCIDA" | "OPACA" | "SATINATA") =>
+                return Err("Tipo di vernice non valido".into()),
+            finish => finish.cloned(),
+        }
+    } else {
+        Some(None)
+    };
+    let frame_details = match (input.framed, input.frame_details.as_ref()) {
+        (false, _) => Some(ArtworkFrame::default()),
+        (true, Some(frame)) => Some(ArtworkFrame {
+            height_cm: dim(frame.height_cm)?,
+            width_cm: dim(frame.width_cm)?,
+            depth_cm: dim(frame.depth_cm)?,
+            color: clean(frame.color.clone(), 120)?,
+            gilded: frame.gilded,
+        }),
+        (true, None) => None,
+    };
     Ok(ArtworkFields {
         code: clean(input.code.clone(), 80)?,
         title: required(input.title.clone(), 240, "Titolo")?,
@@ -111,6 +144,7 @@ fn normalize_artwork(input: &ArtworkInput) -> Result<ArtworkFields, String> {
         location: clean(input.location.clone(), 300)?,
         status: input.status.clone(),
         signed: input.signed, final_varnish: input.final_varnish, framed: input.framed,
+        varnish_finish, frame_details,
         coefficient: match input.artist_coefficient_override {
             Some(c) if !c.is_finite() || c <= 0.0 || c > 100_000.0 => return Err("Il coefficiente dell'opera deve essere un numero positivo".into()),
             other => other,
@@ -136,6 +170,28 @@ fn normalize_artwork(input: &ArtworkInput) -> Result<ArtworkFields, String> {
             Some(_) => return Err("Metodo di calcolo del prezzo non valido".into()),
         },
     })
+}
+fn save_artwork_finishing(
+    conn: &Connection,
+    artwork_id: &str,
+    varnish_finish: Option<&Option<String>>,
+    frame_details: Option<&ArtworkFrame>,
+) -> Result<(), String> {
+    if let Some(finish) = varnish_finish {
+        conn.execute(
+            "UPDATE artworks SET varnish_finish=?2 WHERE id=?1 AND varnish_finish IS NOT ?2",
+            params![artwork_id, finish],
+        ).map_err(err)?;
+    }
+    if let Some(frame) = frame_details {
+        conn.execute(
+            "UPDATE artworks SET frame_height_cm=?2,frame_width_cm=?3,frame_depth_cm=?4,frame_color=?5,frame_gilded=?6
+             WHERE id=?1 AND (frame_height_cm IS NOT ?2 OR frame_width_cm IS NOT ?3 OR frame_depth_cm IS NOT ?4
+                             OR frame_color IS NOT ?5 OR frame_gilded IS NOT ?6)",
+            params![artwork_id, frame.height_cm, frame.width_cm, frame.depth_cm, frame.color, frame.gilded],
+        ).map_err(err)?;
+    }
+    Ok(())
 }
 fn code_in_use(conn: &Connection, code: &str, except_id: &str) -> Result<bool, String> {
     conn.query_row("SELECT EXISTS(SELECT 1 FROM artworks WHERE code=?1 COLLATE NOCASE AND id<>?2)",
@@ -174,6 +230,7 @@ fn save_artwork_core(db: &Database, input: ArtworkInput) -> Result<Artwork, Stri
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
             params![id,code,title,year,technique,support,fields.width,fields.height,fields.depth,description,location,fields.status,stamp,fields.signed,fields.final_varnish,fields.framed,fields.coefficient,fields.fixed_price,fields.title_en.as_ref().and_then(|v| v.as_deref()),fields.description_en.as_ref().and_then(|v| v.as_deref()),fields.work_hours,fields.hourly_rate,fields.price_method, input.is_sculpture.unwrap_or(false)]).map_err(err)?;
     }
+    save_artwork_finishing(&tx, &id, fields.varnish_finish.as_ref(), fields.frame_details.as_ref())?;
     replace_translations(&tx, &id, fields.translations.as_deref())?;
     crate::imported_details::sync_translations_from_artwork(&tx, &id)?;
     let saved = artwork_by_id(&tx, &id)?;
@@ -286,6 +343,7 @@ fn create_artwork_full_core(db: &Database, input: NewArtworkInput) -> Result<Art
                 fields.depth, fields.description, fields.location, fields.status,
                 cover_ref.as_ref().map(|r| r.1.clone()), cover_ref.as_ref().map(|r| r.0.clone()), stamp,
                 fields.signed, fields.final_varnish, fields.framed, fields.coefficient, fields.fixed_price, fields.title_en.as_ref().and_then(|v| v.as_deref()), fields.description_en.as_ref().and_then(|v| v.as_deref()), fields.work_hours, fields.hourly_rate, fields.price_method, input.artwork.is_sculpture.unwrap_or(false)]).map_err(err)?;
+        save_artwork_finishing(&tx, &id, fields.varnish_finish.as_ref(), fields.frame_details.as_ref())?;
         replace_translations(&tx, &id, fields.translations.as_deref())?;
         for (position, source) in input.gallery.iter().enumerate() {
             let loaded = load(source)?;
@@ -885,10 +943,73 @@ mod tests {
             id, code: Some("WORK-STALE-01".into()), title: title.into(), year: None,
             technique: None, support: None, width_cm: None, height_cm: None,
             depth_cm: None, description: None, title_en: None, description_en: None, translations: None, location: None,
-            status: "available".into(), signed: false, final_varnish: false, framed: false,
+            status: "available".into(), signed: false, final_varnish: false, varnish_finish: None,
+            framed: false, frame_details: None,
             artist_coefficient_override: None, fixed_price_cents: None,
             work_hours: None, hourly_rate_override_cents: None, price_method: None,
         }
+    }
+
+    #[test]
+    fn artwork_finishing_round_trips_and_optional_fields_can_be_cleared() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = crate::db::open(dir.path().to_path_buf()).unwrap();
+        let mut input = new_artwork("Opera con cornice", None);
+        input.artwork.height_cm = Some(40.0);
+        input.artwork.final_varnish = true;
+        input.artwork.varnish_finish = Some(Some("SATINATA".into()));
+        input.artwork.framed = true;
+        input.artwork.frame_details = Some(ArtworkFrame {
+            height_cm: Some(50.25), width_cm: Some(32.75), depth_cm: None,
+            color: Some(" Noce ".into()), gilded: true,
+        });
+        let saved = create_artwork_full_core(&db, input).unwrap();
+        assert_eq!(saved.varnish_finish.as_deref(), Some("SATINATA"));
+        assert_eq!(saved.frame_details.color.as_deref(), Some("Noce"));
+        assert_eq!(saved.height_cm, Some(40.0));
+        assert_eq!(saved.frame_details.height_cm, Some(50.25));
+        assert_eq!(saved.frame_details.width_cm, Some(32.75));
+        assert_eq!(saved.frame_details.depth_cm, None);
+        assert!(saved.frame_details.gilded);
+
+        drop(db);
+        let db = crate::db::open(dir.path().to_path_buf()).unwrap();
+        let mut edit = artwork_edit_input(Some(saved.id.clone()), "Titolo aggiornato");
+        edit.final_varnish = true;
+        edit.framed = true;
+        let preserved = save_artwork_core(&db, edit).unwrap();
+        assert_eq!(preserved.varnish_finish, saved.varnish_finish);
+        assert_eq!(preserved.frame_details, saved.frame_details);
+
+        let mut invalid = artwork_edit_input(Some(saved.id.clone()), "Non valido");
+        invalid.final_varnish = true;
+        invalid.varnish_finish = Some(Some("UNKNOWN".into()));
+        assert!(save_artwork_core(&db, invalid).is_err());
+        let mut invalid = artwork_edit_input(Some(saved.id.clone()), "Non valido");
+        invalid.framed = true;
+        invalid.frame_details = Some(ArtworkFrame { width_cm: Some(-1.0), ..Default::default() });
+        assert!(save_artwork_core(&db, invalid).is_err());
+
+        let mut cleared = artwork_edit_input(Some(saved.id.clone()), "Senza finitura specificata");
+        cleared.final_varnish = true;
+        cleared.varnish_finish = Some(None);
+        cleared.framed = true;
+        cleared.frame_details = Some(ArtworkFrame { depth_cm: Some(1.75), ..Default::default() });
+        let cleared = save_artwork_core(&db, cleared).unwrap();
+        assert!(cleared.final_varnish && cleared.framed);
+        assert!(cleared.varnish_finish.is_none());
+        assert_eq!(cleared.frame_details, ArtworkFrame { depth_cm: Some(1.75), ..Default::default() });
+
+        let mut removed = artwork_edit_input(Some(saved.id.clone()), "Senza cornice");
+        removed.varnish_finish = Some(Some("LUCIDA".into()));
+        removed.frame_details = Some(saved.frame_details);
+        save_artwork_core(&db, removed).unwrap();
+        let mut reenabled = artwork_edit_input(Some(saved.id), "Cornice da misurare");
+        reenabled.framed = true;
+        reenabled.final_varnish = true;
+        let reenabled = save_artwork_core(&db, reenabled).unwrap();
+        assert!(reenabled.varnish_finish.is_none());
+        assert_eq!(reenabled.frame_details, ArtworkFrame::default());
     }
 
     #[test]

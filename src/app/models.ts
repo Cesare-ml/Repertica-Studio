@@ -106,6 +106,16 @@ export interface ArtworkTranslation {
   title: string | null;
   description: string | null;
 }
+export type VarnishFinish = 'LUCIDA' | 'OPACA' | 'SATINATA';
+
+export interface ArtworkFrame {
+  height_cm: number | null;
+  width_cm: number | null;
+  depth_cm: number | null;
+  color: string | null;
+  gilded: boolean;
+}
+
 export interface Artwork {
   is_sculpture: boolean;
   id: string;
@@ -131,7 +141,9 @@ export interface Artwork {
   /** The artist's signature is on the work. */
   signed: boolean;
   final_varnish: boolean;
+  varnish_finish: VarnishFinish | null;
   framed: boolean;
+  frame_details: ArtworkFrame;
   /** Coefficient for this artwork instead of the artist's one. */
   artist_coefficient_override: number | null;
   /** Price set by hand (cents); wins over the calculation. */
@@ -145,7 +157,7 @@ export interface Artwork {
 }
 export type ArtworkInput = Pick<Artwork,
   'title' | 'title_en' | 'year' | 'technique' | 'support' | 'is_sculpture' | 'width_cm' |
-  'height_cm' | 'depth_cm' | 'description' | 'description_en' | 'translations' | 'location' | 'status' | 'signed' | 'final_varnish' | 'framed' | 'artist_coefficient_override' | 'fixed_price_cents' |
+  'height_cm' | 'depth_cm' | 'description' | 'description_en' | 'translations' | 'location' | 'status' | 'signed' | 'final_varnish' | 'varnish_finish' | 'framed' | 'frame_details' | 'artist_coefficient_override' | 'fixed_price_cents' |
   'work_hours' | 'hourly_rate_override_cents' | 'price_method'
 > & { id?: string; code?: string | null };
 /** For a new artwork the archive code is assigned by the application. */

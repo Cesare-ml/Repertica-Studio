@@ -118,6 +118,7 @@ pub fn run() {
             collectors::list_collector_images,
             collectors::add_collector_image_from_path,
             collectors::collector_image_data,
+            collectors::collector_image_thumbnail,
             collectors::delete_collector_image,
             commands::list_sales,
             commands::record_sale,

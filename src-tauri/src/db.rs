@@ -720,13 +720,24 @@ pub fn open(directory: PathBuf) -> Result<Database, Box<dyn Error>> {
             PRAGMA user_version=30; COMMIT;");
         conn.execute_batch(&script)?;
     }
-    // This additive column is safe for older builds: existing records stay unclassified.
+    // Optional artwork metadata is additive so older archives can still be opened.
     let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let has_sculpture_flag: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('artworks') WHERE name='is_sculpture')", [], |row| row.get(0)
-    )?;
-    if !has_sculpture_flag {
-        transaction.execute_batch("ALTER TABLE artworks ADD COLUMN is_sculpture INTEGER NOT NULL DEFAULT 0 CHECK(is_sculpture IN (0,1))")?;
+    for (column, definition) in [
+        ("is_sculpture", "INTEGER NOT NULL DEFAULT 0 CHECK(is_sculpture IN (0,1))"),
+        ("varnish_finish", "TEXT CHECK(varnish_finish IN ('LUCIDA','OPACA','SATINATA'))"),
+        ("frame_height_cm", "REAL CHECK(frame_height_cm > 0 AND frame_height_cm <= 100000)"),
+        ("frame_width_cm", "REAL CHECK(frame_width_cm > 0 AND frame_width_cm <= 100000)"),
+        ("frame_depth_cm", "REAL CHECK(frame_depth_cm > 0 AND frame_depth_cm <= 100000)"),
+        ("frame_color", "TEXT CHECK(length(frame_color) <= 120)"),
+        ("frame_gilded", "INTEGER NOT NULL DEFAULT 0 CHECK(frame_gilded IN (0,1))"),
+    ] {
+        let exists: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('artworks') WHERE name=?1)",
+            [column], |row| row.get(0),
+        )?;
+        if !exists {
+            transaction.execute_batch(&format!("ALTER TABLE artworks ADD COLUMN {column} {definition}"))?;
+        }
     }
     transaction.commit()?;
     crate::labor_time::ensure_columns(&conn)?;
@@ -1111,8 +1122,14 @@ mod tests {
                 if !already_classified {
                     conn.execute_batch("ALTER TABLE artworks DROP COLUMN is_sculpture").unwrap();
                 }
-                conn.execute_batch("INSERT INTO artworks(id,code,title,depth_cm,created_at,updated_at)
-                    VALUES('origin','R-01','Opera in rilievo',8.25,'original','original');
+                conn.execute_batch("ALTER TABLE artworks DROP COLUMN varnish_finish;
+                    ALTER TABLE artworks DROP COLUMN frame_height_cm;
+                    ALTER TABLE artworks DROP COLUMN frame_width_cm;
+                    ALTER TABLE artworks DROP COLUMN frame_depth_cm;
+                    ALTER TABLE artworks DROP COLUMN frame_color;
+                    ALTER TABLE artworks DROP COLUMN frame_gilded;
+                    INSERT INTO artworks(id,code,title,depth_cm,final_varnish,framed,created_at,updated_at)
+                    VALUES('origin','R-01','Opera in rilievo',8.25,1,1,'original','original');
                     INSERT INTO artwork_translations(artwork_id,language,title)
                     VALUES('origin','fr','Relief');
                     INSERT INTO collectors(id,name,created_at,updated_at)
@@ -1128,6 +1145,14 @@ mod tests {
                 let record = conn.query_row("SELECT is_sculpture,depth_cm,updated_at FROM artworks WHERE id='origin'",
                     [], |r| Ok((r.get::<_,bool>(0)?, r.get::<_,f64>(1)?, r.get::<_,String>(2)?))).unwrap();
                 assert_eq!(record, (already_classified, 8.25, "original".into()));
+                let finishing = conn.query_row(
+                    "SELECT final_varnish,framed,
+                            varnish_finish IS NULL AND frame_height_cm IS NULL AND frame_width_cm IS NULL
+                            AND frame_depth_cm IS NULL AND frame_color IS NULL AND frame_gilded=0
+                     FROM artworks WHERE id='origin'",
+                    [], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?, row.get::<_, bool>(2)?)),
+                ).unwrap();
+                assert_eq!(finishing, (true, true, true));
                 let title: String = conn.query_row("SELECT title FROM artwork_translations WHERE artwork_id='origin' AND language='fr'", [], |r| r.get(0)).unwrap();
                 assert_eq!(title, "Relief");
                 assert_eq!(conn.query_row("SELECT count(*) FROM collectors WHERE id='collector'", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
