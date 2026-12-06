@@ -162,7 +162,7 @@
               (click)="openCollectorFromArtwork(a.id)" [attr.aria-label]="'Apri il collezionista ' + sale.collector_name">{{ sale.collector_name }}</button>
               <span *ngIf="!salesByArtwork[a.id]">—</span></td>
             <td class="actions"><button class="small action-glyph action-glyph--edit" type="button" (click)="editArtwork(a)">{{ tr('Modifica') }}</button>
-              <button class="small action-glyph action-glyph--photo" type="button" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="chooseCoverPhoto(a, $event[0])" [title]="tr('Trascina qui le immagini')" [disabled]="busy" (click)="chooseCoverPhoto(a)">{{ tr('Foto') }}</button>
+              <button class="small action-glyph action-glyph--photo" type="button" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="chooseCoverPhoto(a, $event[0])" [disabled]="busy" (click)="chooseCoverPhoto(a)">{{ tr('Foto') }}</button>
               <button class="small" type="button" *ngIf="a.status === 'available'" (click)="startAuction(a)">{{ tr('Avvia asta') }}</button>
               <button class="small action-glyph action-glyph--gallery" type="button" (click)="openGallery(a)">{{ tr('Galleria') }}</button>
               <button class="small" type="button" *ngIf="ai.ready" (click)="openAi(a)" [title]="tr('Assistente IA')">{{ tr('IA') }}</button>
@@ -676,7 +676,7 @@
     <fieldset class="dialog-section photo-top" *ngIf="!artworkDraft.id">
       <legend>{{ tr('Fotografie e file RAW') }}</legend>
       <div class="photo-layout">
-        <div class="cover-panel" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="pickCover($event[0])"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
+        <div class="cover-panel" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="pickCover($event[0])">
           <div class="cover-frame" [class.empty]="!newCover">
             <img *ngIf="newCover?.thumb" [src]="newCover!.thumb" [alt]="tr('Copertina')">
             <div class="cover-empty" *ngIf="!newCover">
@@ -693,7 +693,7 @@
             <button type="button" class="secondary small" (click)="openLibraryPicker('new-cover')" [disabled]="busy">{{ tr('Dalla libreria') }}</button>
             <button type="button" class="small danger-text" (click)="newCover = null">{{ tr('Rimuovi') }}</button></div>
         </div>
-        <div class="side-panel" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" [dropMultiple]="true" (imageDrop)="pickGalleryPhotos($event)"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
+        <div class="side-panel" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" [dropMultiple]="true" (imageDrop)="pickGalleryPhotos($event)">
           <div class="side-head"><strong>{{ tr('Fotografie aggiuntive') }} <span class="muted">({{ newGallery.length }})</span></strong>
             <span class="photo-buttons">
               <button type="button" class="secondary small action-glyph action-glyph--photo" (click)="pickGalleryPhotos()" [disabled]="busy">{{ tr('Aggiungi fotografie…') }}</button>
@@ -711,7 +711,7 @@
             </div>
           </div>
           <ng-template #noGalleryYet><p class="side-empty">{{ tr('Nessuna fotografia aggiuntiva.') }}</p></ng-template>
-          <div class="raw-card" rpImageDrop [dropDisabled]="busy" [dropExtensions]="rawExtensions" (imageDropError)="errorMessage = tr($event)" (imageDrop)="pickRaw($event[0])"><span class="drop-hint">Drag &amp; drop</span><div><strong>{{ tr('File RAW') }}</strong>
+          <div class="raw-card" rpImageDrop [dropDisabled]="busy" [dropExtensions]="rawExtensions" (imageDropError)="errorMessage = tr($event)" (imageDrop)="pickRaw($event[0])"><div><strong>{{ tr('File RAW') }}</strong>
               <span class="raw-name" *ngIf="newRawPath; else noRaw">{{ fileName(newRawPath) }}</span>
               <ng-template #noRaw><span class="file-name muted">{{ tr('Nessun file RAW allegato') }}</span></ng-template></div>
             <span class="photo-buttons"><button type="button" class="secondary small" (click)="pickRaw()" [disabled]="busy">{{ newRawPath ? tr('Cambia file RAW…') : tr('Scegli file RAW…') }}</button>
@@ -722,7 +722,7 @@
     <fieldset class="dialog-section photo-top" *ngIf="artworkDraft.id">
       <legend>{{ tr('Fotografie e file RAW') }}</legend>
       <div class="photo-layout">
-        <div class="cover-panel" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="editingArtwork && chooseCoverPhoto(editingArtwork, $event[0])"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
+        <div class="cover-panel" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="editingArtwork && chooseCoverPhoto(editingArtwork, $event[0])">
           <div class="cover-frame" [class.empty]="!thumbnails[artworkDraft.id]">
             <img *ngIf="thumbnails[artworkDraft.id]" [src]="thumbnails[artworkDraft.id]" [alt]="tr('Copertina')">
             <div class="cover-empty" *ngIf="!thumbnails[artworkDraft.id]"><strong>{{ tr('Copertina') }}</strong>
@@ -736,7 +736,7 @@
         <div class="side-panel">
           <div class="side-head"><strong>{{ tr('Fotografie aggiuntive') }}</strong>
             <button type="button" class="secondary small action-glyph action-glyph--gallery" (click)="artworkDialog = false; openGallery(editingArtwork!)" [disabled]="!editingArtwork">{{ tr('Galleria') }}</button></div>
-          <div class="raw-card" rpImageDrop [dropDisabled]="busy" [dropExtensions]="rawExtensions" (imageDropError)="errorMessage = tr($event)" (imageDrop)="attachRaw(artworkDraft.id, $event[0])"><span class="drop-hint">Drag &amp; drop</span><div><strong>{{ tr('File RAW') }}</strong>
+          <div class="raw-card" rpImageDrop [dropDisabled]="busy" [dropExtensions]="rawExtensions" (imageDropError)="errorMessage = tr($event)" (imageDrop)="attachRaw(artworkDraft.id, $event[0])"><div><strong>{{ tr('File RAW') }}</strong>
               <ng-container *ngIf="rawByArtwork[artworkDraft.id] as raw; else noRawFile">
                 <span class="raw-name">{{ raw.original_name }}</span> <span class="file-name muted">({{ bytes(raw.size_bytes) }})</span></ng-container>
               <ng-template #noRawFile><span class="file-name muted">{{ tr('Nessun file RAW allegato') }}</span></ng-template></div>
@@ -761,7 +761,7 @@
     <section class="form-card">
       <h3>{{ tr('Tecnica e misure') }}</h3>
       <div class="form-grid">
-        <label class="chip-toggle full" [class.on]="artworkDraft.is_sculpture"><input type="checkbox" [(ngModel)]="artworkDraft.is_sculpture"><span class="chip-mark" aria-hidden="true"></span>{{ tr('Scultura') }}</label>
+        <div class="full"><label class="compact-checkbox"><input type="checkbox" [(ngModel)]="artworkDraft.is_sculpture"><span>{{ tr('Scultura') }}</span></label></div>
         <label><span>{{ tr('Tecnica') }}</span>
           <select [ngModel]="techniqueMenu.choice" (ngModelChange)="setTechniqueChoice($event)">
             <option value="">{{ tr('Seleziona…') }}</option>
@@ -840,6 +840,29 @@
         <label class="chip-toggle" [class.on]="artworkDraft.final_varnish"><input type="checkbox" [(ngModel)]="artworkDraft.final_varnish"><span class="chip-mark" aria-hidden="true"></span>{{ tr('Vernice finale applicata') }}</label>
         <label class="chip-toggle" [class.on]="artworkDraft.framed"><input type="checkbox" [(ngModel)]="artworkDraft.framed"><span class="chip-mark" aria-hidden="true"></span>{{ tr('Incorniciata') }}</label>
       </div>
+      <div class="form-grid varnish-options" *ngIf="artworkDraft.final_varnish">
+        <label><span>{{ tr('Tipo di vernice') }}</span>
+          <select [(ngModel)]="artworkDraft.varnish_finish">
+            <option [ngValue]="null">{{ tr('Non indicato') }}</option>
+            <option value="LUCIDA">{{ tr('Lucida') }}</option>
+            <option value="OPACA">{{ tr('Opaca') }}</option>
+            <option value="SATINATA">{{ tr('Satinata') }}</option>
+          </select>
+        </label>
+      </div>
+      <fieldset class="dialog-section frame-options" *ngIf="artworkDraft.framed">
+        <legend>{{ tr('Cornice') }}</legend>
+        <div class="form-grid">
+          <div class="full measures" role="group" aria-labelledby="framed-dimensions-label">
+            <span class="frame-measure-label" id="framed-dimensions-label">{{ tr('Misure con cornice (cm)') }}</span>
+            <label><span>{{ tr('Altezza (cm)') }}</span><input type="number" min="0.01" max="100000" step="any" [(ngModel)]="artworkDraft.frame_details.height_cm"></label>
+            <label><span>{{ tr('Larghezza (cm)') }}</span><input type="number" min="0.01" max="100000" step="any" [(ngModel)]="artworkDraft.frame_details.width_cm"></label>
+            <label><span>{{ tr('Profondità (cm)') }}</span><input type="number" min="0.01" max="100000" step="any" [(ngModel)]="artworkDraft.frame_details.depth_cm"></label>
+          </div>
+          <label><span>{{ tr('Colore cornice') }}</span><input [(ngModel)]="artworkDraft.frame_details.color" maxlength="120"></label>
+          <label class="compact-checkbox"><input type="checkbox" [(ngModel)]="artworkDraft.frame_details.gilded"><span>{{ tr('Doratura') }}</span></label>
+        </div>
+      </fieldset>
     </section>
     <section class="form-card">
       <h3>{{ tr('Descrizione') }}</h3>
@@ -864,10 +887,41 @@
     <fieldset class="dialog-section" *ngIf="!artworkDraft.id">
       <legend><label class="inline-check"><input type="checkbox" [(ngModel)]="withSale" (ngModelChange)="onWithSaleChange()"> {{ tr('Registra una vendita') }}</label></legend>
       <div class="form-grid" *ngIf="withSale">
-        <label class="full"><span>{{ tr('Collezionista *') }}</span><select [(ngModel)]="newSaleDraft.collector_id">
-          <option value="">{{ tr('Scegli un collezionista') }}</option>
-          <option *ngFor="let c of collectors" [value]="c.id">{{ c.name }}</option>
-          <option value="__new__">{{ tr('Nuovo collezionista…') }}</option></select></label>
+        <div class="full sale-collector" role="group" aria-labelledby="sale-collector-label">
+          <span id="sale-collector-label">{{ tr('Collezionista *') }}</span>
+          <ng-template #saleAvatar let-collector>
+            <span class="avatar" aria-hidden="true">
+              <img *ngIf="collector.profile_image_id && collectorThumbs[collector.profile_image_id] as image; else saleInitials" [src]="image" alt="">
+              <ng-template #saleInitials>{{ initials(collector) }}</ng-template>
+            </span>
+          </ng-template>
+          <details #salePicker>
+            <summary #salePickerTrigger (click)="salePicker.open ? null : searchSaleCollectors('')">
+              <ng-container *ngIf="newSaleCollector as collector; else saleCollectorPlaceholder">
+                <ng-container *ngTemplateOutlet="saleAvatar; context: { $implicit: collector }"></ng-container>
+                {{ collector.name }}
+              </ng-container>
+              <ng-template #saleCollectorPlaceholder>{{ tr(newSaleDraft.collector_id === '__new__' ? 'Nuovo collezionista…' : 'Scegli un collezionista') }}</ng-template>
+            </summary>
+            <div class="sale-collector-panel">
+              <input type="search" [ngModel]="saleCollectorQuery" (ngModelChange)="searchSaleCollectors($event)"
+                [placeholder]="tr('Cerca collezionisti')" [attr.aria-label]="tr('Cerca collezionisti')">
+              <div class="sale-collector-results" *ngIf="saleCollectorMatches.length; else noSaleCollectors">
+                <button type="button" class="sale-collector-option" *ngFor="let c of saleCollectorMatches | slice:0:saleCollectorLimit"
+                  [attr.aria-pressed]="newSaleDraft.collector_id === c.id" (click)="chooseSaleCollector(c.id, salePicker, salePickerTrigger)">
+                  <ng-container *ngTemplateOutlet="saleAvatar; context: { $implicit: c }"></ng-container>
+                  {{ c.name }}
+                </button>
+                <button type="button" class="secondary small" *ngIf="saleCollectorLimit < saleCollectorMatches.length"
+                  (click)="showMoreSaleCollectors()">{{ tr('Mostra altri collezionisti') }}</button>
+              </div>
+              <ng-template #noSaleCollectors><p *ngIf="saleCollectorQuery">{{ tr('Nessun contatto corrisponde alla ricerca.') }}</p></ng-template>
+              <button type="button" class="secondary small" (click)="chooseSaleCollector('__new__', salePicker, salePickerTrigger)">
+                {{ tr('Nuovo collezionista…') }}
+              </button>
+            </div>
+          </details>
+        </div>
         <label class="full" *ngIf="newSaleDraft.collector_id === '__new__'"><span>{{ tr('Nome e cognome del nuovo collezionista *') }}</span><input [(ngModel)]="newSaleDraft.new_collector_name" maxlength="240"></label>
         <label><span>{{ tr('Importo (€) *') }}</span><input type="number" min="0.01" step="0.01" [(ngModel)]="newSaleDraft.amount_eur" (ngModelChange)="recalculateNewSaleTax()"></label>
         <label><span>{{ tr('Data vendita *') }}</span><input type="date" [(ngModel)]="newSaleDraft.sold_at"></label>
@@ -902,7 +956,7 @@
     <div class="alert error" role="alert" *ngIf="errorMessage">{{ errorMessage }}</div>
     <div class="alert success" role="status" *ngIf="notice">{{ notice }}</div>
     <p class="form-note">{{ tr('Puoi scegliere una fotografia aggiuntiva come nuova copertina.') }}</p>
-    <div class="gallery-upload" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="addGalleryPhoto($event[0])"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
+    <div class="gallery-upload" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="addGalleryPhoto($event[0])">
       <label class="settings-input"><span>{{ tr('Tipo di fotografia') }}</span>
         <select [(ngModel)]="galleryKind"><option *ngFor="let k of photoKinds" [value]="k.code">{{ tr(k.label) }}</option></select></label>
       <label class="settings-input"><span>{{ tr('Didascalia facoltativa') }}</span><input maxlength="300" [(ngModel)]="galleryCaption"></label>
@@ -948,13 +1002,13 @@
     <fieldset class="dialog-section">
       <legend>{{ tr('Fotografie') }}</legend>
       <ng-container *ngIf="collectorDraft.id; else pendingPhotos">
-        <div class="photo-pick" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="setCollectorProfile($event[0])"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
+        <div class="photo-pick" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="setCollectorProfile($event[0])">
           <div class="profile-block"><span class="avatar large"><img *ngIf="profilePreview" [src]="profilePreview" alt=""><span *ngIf="!profilePreview">{{ collectorDraft.first_name.slice(0, 1).toUpperCase() || '?' }}</span></span>
             <div><strong>{{ tr('Foto profilo') }}</strong><span class="file-name muted" *ngIf="!profilePreview">{{ tr('Nessuna foto profilo') }}</span></div></div>
           <div class="photo-actions"><button type="button" class="secondary small action-glyph action-glyph--photo" (click)="setCollectorProfile()" [disabled]="busy">{{ profilePreview ? tr('Cambia foto profilo…') : tr('Scegli foto profilo…') }}</button>
             <button type="button" class="small danger-text" *ngIf="profileImage" (click)="deleteCollectorImage(profileImage)" [disabled]="busy">{{ tr('Rimuovi') }}</button></div>
         </div>
-        <div class="photo-pick" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" [dropMultiple]="true" (imageDrop)="addCollectorPhotos($event)"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
+        <div class="photo-pick" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" [dropMultiple]="true" (imageDrop)="addCollectorPhotos($event)">
           <div><strong>{{ tr('Fotografie aggiuntive') }}</strong> <span class="muted">({{ otherCollectorImages.length }}/20)</span>
             <div class="thumb-grid" *ngIf="otherCollectorImages.length">
               <div class="thumb" *ngFor="let img of otherCollectorImages"><img *ngIf="collectorPreviews[img.id]" [src]="collectorPreviews[img.id]" alt="">
@@ -964,7 +1018,7 @@
         </div>
       </ng-container>
       <ng-template #pendingPhotos>
-        <div class="photo-pick" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="pickCollectorProfile($event[0])"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
+        <div class="photo-pick" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="pickCollectorProfile($event[0])">
           <div class="profile-block"><span class="avatar large"><img *ngIf="newCollectorProfilePreview" [src]="newCollectorProfilePreview" [alt]="tr('Foto profilo')"><span *ngIf="!newCollectorProfilePreview">{{ collectorDraft.first_name.slice(0, 1).toUpperCase() || '?' }}</span></span>
             <div><strong>{{ tr('Foto profilo') }}</strong>
               <span class="file-name" *ngIf="newCollectorProfile; else noProfile">{{ fileName(newCollectorProfile) }}</span>
@@ -972,7 +1026,7 @@
           <div class="photo-actions"><button type="button" class="secondary small action-glyph action-glyph--photo" (click)="pickCollectorProfile()" [disabled]="busy">{{ newCollectorProfile ? tr('Cambia foto profilo…') : tr('Scegli foto profilo…') }}</button>
             <button type="button" class="small danger-text" *ngIf="newCollectorProfile" (click)="removeNewCollectorProfile()" [disabled]="busy">{{ tr('Rimuovi') }}</button></div>
         </div>
-        <div class="photo-pick" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" [dropMultiple]="true" (imageDrop)="pickCollectorPhotos($event)"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
+        <div class="photo-pick" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" [dropMultiple]="true" (imageDrop)="pickCollectorPhotos($event)">
           <div><strong>{{ tr('Fotografie aggiuntive') }}</strong> <span class="muted">({{ newCollectorPhotos.length }}/20)</span>
             <div class="thumb-grid" *ngIf="newCollectorPhotos.length">
               <div class="thumb" *ngFor="let path of newCollectorPhotos; let i = index">
@@ -1145,7 +1199,7 @@
               </div>
             </ng-container>
             <ng-template #receiptNoFile>
-              <div rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" [dropExtensions]="['pdf', 'jpg', 'jpeg', 'png', 'webp']" (imageDrop)="attachReceiptFile(receipt, $event[0])"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span><button class="small secondary" type="button" [disabled]="busy"
+              <div rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" [dropExtensions]="['pdf', 'jpg', 'jpeg', 'png', 'webp']" (imageDrop)="attachReceiptFile(receipt, $event[0])"><button class="small secondary" type="button" [disabled]="busy"
                 (click)="attachReceiptFile(receipt)">{{ tr('Allega documento') }}</button></div>
             </ng-template>
           </ng-container>

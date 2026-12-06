@@ -78,7 +78,7 @@ type Tab = 'info' | 'usages' | 'versions' | 'edit' | 'export';
   `],
   template: `
     <div class="mc">
-      <div class="mc-head" rpImageDrop [dropMultiple]="true" [dropDisabled]="busy" (imageDropError)="error = tr($event)" (imageDrop)="importFiles($event)"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
+      <div class="mc-head" rpImageDrop [dropMultiple]="true" [dropDisabled]="busy" (imageDropError)="error = tr($event)" (imageDrop)="importFiles($event)">
         <h2>{{ tr(pickerMode ? 'Scegli dalla libreria' : 'Libreria immagini') }}</h2>
         <button type="button" class="primary" (click)="importFiles()" [disabled]="busy">{{ tr('Importa immagini…') }}</button>
       </div>

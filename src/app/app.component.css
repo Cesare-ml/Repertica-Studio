@@ -201,6 +201,11 @@ td.money{color:#234f3c;font-weight:700;font-variant-numeric:tabular-nums}
 .form-grid label span{font-size:11px;font-weight:700;color:#586b5e}
 .form-grid input,.form-grid select,.form-grid textarea{background:#fff;border:1px solid #dce2db;border-radius:9px;padding:11px 12px;color:#21392d;font-size:12px;width:100%;min-width:0}
 .form-grid textarea{resize:vertical}
+.form-grid .compact-checkbox{flex-direction:row;align-items:center;width:fit-content;min-height:28px;gap:8px;cursor:pointer}
+.compact-checkbox input[type=checkbox]{width:16px;height:16px;padding:0;margin:0;accent-color:#37574a;flex:none}
+.varnish-options{margin-top:14px}
+.frame-measure-label{grid-column:1/-1;color:#4d5f56;font-size:12px;font-weight:700}
+.frame-options .compact-checkbox{align-self:end;margin-bottom:5px}
 .form-note{color:#91a095;font-size:11px;margin-top:14px}
 .dialog-bottom{display:flex;gap:10px;justify-content:flex-end;margin-top:25px;border-top:1px solid #f0f0eb;padding-top:20px}
 /* Kept off screen rather than hidden, so the certificate can be measured and fitted before printing. */
@@ -397,6 +402,21 @@ td.money{color:#234f3c;font-weight:700;font-variant-numeric:tabular-nums}
 .avatar{display:grid;place-items:center;width:36px;height:36px;border-radius:50%;background:#dfe6e0;color:#3d5249;font-size:13px;font-weight:700;overflow:hidden;flex-shrink:0}
 .avatar.large{width:64px;height:64px;font-size:22px}
 .avatar img{width:100%;height:100%;object-fit:cover}
+.sale-collector{display:grid;gap:7px;min-width:0}
+.sale-collector>span{font-size:11px;font-weight:700;color:#586b5e}
+.sale-collector details{border:1px solid #dce2db;border-radius:9px;background:#fff}
+.sale-collector summary{display:flex;align-items:center;gap:9px;min-height:40px;padding:5px 12px;color:#21392d;font-size:12px;cursor:pointer;list-style:none}
+.sale-collector summary::-webkit-details-marker{display:none}
+.sale-collector summary::after{content:'';width:6px;height:6px;margin-left:auto;border:solid currentColor;border-width:0 1px 1px 0;transform:rotate(45deg);flex:none}
+.sale-collector details[open] summary::after{transform:rotate(225deg)}
+.sale-collector summary:focus-visible{outline:2px solid #9d7d55;outline-offset:2px}
+.sale-collector-panel{display:grid;gap:8px;padding:10px 12px;border-top:1px solid #eef0ec}
+.sale-collector-panel p{margin:0;color:#586b5e;font-size:12px}
+.sale-collector-panel>.secondary{justify-self:start}
+.sale-collector-results{display:grid;gap:2px;max-height:230px;overflow:auto;padding:3px;scroll-padding:4px}
+.sale-collector-option{display:flex;align-items:center;gap:10px;padding:5px 8px;border:0;border-radius:7px;background:#fff;color:#21392d;font-size:13px;text-align:left}
+.sale-collector-option:hover,.sale-collector-option[aria-pressed="true"]{background:#e8f0e9}
+.sale-collector .avatar{width:30px;height:30px;font-size:11px}
 .chips{display:flex;gap:6px;flex-wrap:wrap}
 .chip{border:1px solid #d9ddd5;background:#fff;border-radius:99px;padding:5px 13px;font-size:12px;cursor:pointer;color:#4d5f56}
 .chip.active{background:#263f3c;border-color:#263f3c;color:#fff}
@@ -415,7 +435,7 @@ td.money{color:#234f3c;font-weight:700;font-variant-numeric:tabular-nums}
 .photo-layout{display:grid;grid-template-columns:minmax(240px,380px) minmax(0,1fr);gap:20px;align-items:start}
 .cover-panel{display:grid;gap:10px}
 .cover-frame{position:relative;aspect-ratio:4/3;border-radius:14px;overflow:hidden;background:#f1f2ee;border:1px solid #dfe3da;display:grid;place-items:center}
-.cover-frame.empty{border:2px dashed #c9d1c6;background:#f7f8f5}
+.cover-frame.empty{background:#f7f8f5}
 .cover-frame img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
 .cover-empty{display:grid;gap:8px;justify-items:center;text-align:center;padding:18px;color:#66756d}
 .cover-empty strong{font:500 20px Georgia,'Times New Roman',serif;color:#33433b}
@@ -425,7 +445,7 @@ td.money{color:#234f3c;font-weight:700;font-variant-numeric:tabular-nums}
 .side-panel{display:grid;gap:12px;min-width:0}
 .side-head{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}
 .side-head strong{font-size:13px}
-.side-empty{margin:0;padding:18px;border:1px dashed #d4dacf;border-radius:11px;text-align:center;font-size:12px;color:#8b968e}
+.side-empty{margin:0;padding:14px;background:#f7f8f5;border-radius:9px;text-align:center;font-size:12px;color:#65756b}
 .gallery-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:10px}
 .tile-wrap{display:grid;gap:4px}
 .kind-select{width:100%;font-size:12px;padding:3px 4px}

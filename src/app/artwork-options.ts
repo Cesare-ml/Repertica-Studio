@@ -1,10 +1,12 @@
-/** Options of the technique and support menus (the same ones used by the Gestionale Opere). */
+/** Default options for the technique and support menus. */
 export const OTHER_CHOICE = 'Altro';
 
 export const TECHNIQUES: readonly string[] = [
   'Olio', 'Acrilico', 'Tecnica mista', 'Tecnica mista e olio', 'Acquerello', 'Acquerello e matita',
   'Acquerello e inchiostri', 'Grafite', 'Carboncino', 'Pastello', 'Pennarello',
   'Modellazione', 'Intaglio', 'Fusione', 'Assemblaggio',
+  'Mosaico', 'Stampa', 'Stampa digitale', 'Cianotipia', 'Serigrafia', 'Incisione',
+  'Litografia', 'Linoleografia', 'Xilografia', 'Monotipo', 'Fotografia', 'Collage',
 ];
 
 export const SUPPORTS: readonly string[] = [
@@ -25,6 +27,21 @@ export interface MenuState {
  */
 function optionKey(value: string): string {
   return value.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase();
+}
+
+/** Reuse techniques and supports from the archive, including free-text entries. */
+export function optionsByUsage(options: readonly string[], history: Iterable<string | null>): string[] {
+  const entries = new Map(options.map(label => [optionKey(label), { label, count: 0 }]));
+  const otherKey = optionKey(OTHER_CHOICE);
+  for (const value of history) {
+    const label = value?.trim() ?? '';
+    const key = optionKey(label);
+    if (!key || key === otherKey) continue;
+    const entry = entries.get(key);
+    if (entry) entry.count++;
+    else entries.set(key, { label, count: 1 });
+  }
+  return [...entries.values()].sort((a, b) => b.count - a.count).map(entry => entry.label);
 }
 
 /** Work out what the menu should show for a stored value; values that are not in the list become "Altro". */

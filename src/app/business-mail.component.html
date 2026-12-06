@@ -263,7 +263,7 @@
           <button type="button" class="compose-icon" [attr.aria-label]="t('Remove attachment')" (click)="removeAttachment(path)" [disabled]="busy"><rp-mi name="close"></rp-mi></button></li>
       </ul>
       <p class="compose-hint">{{t('Sending requires confirmation. If SMTP returns an uncertain result, check Sent before retrying.')}} {{t('Max 5 files, 5 MiB each, 15 MiB total. Files stay on your computer until sent.')}}</p>
-      <footer class="compose-actions" rpImageDrop [dropMultiple]="true" [dropDisabled]="busy" [dropExtensions]="null" (imageDrop)="addAttachments($event)"><span class="drop-hint">{{t('Drop files here')}}</span>
+      <footer class="compose-actions" rpImageDrop [dropMultiple]="true" [dropDisabled]="busy" [dropExtensions]="null" (imageDrop)="addAttachments($event)">
         <button type="button" class="compose-send" (click)="send()" [disabled]="busy">{{t('Send with SMTP')}}</button>
         <button type="button" class="compose-icon" (click)="addAttachments()" [disabled]="busy" [attr.aria-label]="t('Attach files')" [title]="t('Attach files')"><rp-mi name="attach"></rp-mi></button>
         <button type="submit" class="compose-icon" [disabled]="busy" [attr.aria-label]="t('Save local draft')" [title]="t('Save local draft')"><rp-mi name="save"></rp-mi></button>

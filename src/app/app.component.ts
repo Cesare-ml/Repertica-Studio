@@ -23,7 +23,7 @@ import { ArtworkViewerComponent } from './artwork-viewer.component';
 import { AiAssistantComponent } from './ai-assistant.component';
 import { AiCostsComponent } from './ai-costs.component';
 import { AiStudioService } from './ai-studio.service';
-import { ArtworkThumbnailQueue } from './artwork-thumbnail-queue';
+import { ArtworkThumbnailQueue as ThumbnailQueue } from './artwork-thumbnail-queue';
 import { splitTranslations, translationRows, validateTranslations } from './artwork-translations';
 import { CertificateSheetComponent } from './certificate-sheet.component';
 import { CertificateDesignerComponent } from './certificate-designer.component';
@@ -33,7 +33,7 @@ import { emptyPayment, installmentRows, paymentToInput, toCents, type PaymentDra
 import { buildSaleIndexes, filterArtworks, filterCollectors } from './archive-filters';
 import type { ArtworkFilterStatus, ArtworkOrder, CollectorFilter } from './archive-filters';
 import { PHOTO_KINDS } from './models';
-import { MenuState, SUPPORTS, TECHNIQUES, menuStateFor, valueFor } from './artwork-options';
+import { MenuState, SUPPORTS, TECHNIQUES, menuStateFor, optionsByUsage, valueFor } from './artwork-options';
 import { EXAMPLE_SIZES, MAX_HOURLY_RATE_CENTS, examplePriceCents, hourlyRateFor, laborInputError, priceFieldsFor, priceModeOf, priceOf, validHours, valuePerHourCents } from './pricing';
 import type { PriceMethod, PriceMode, PriceRules } from './pricing';
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
@@ -45,7 +45,7 @@ import { confirmed } from './confirm-dialog';
 import { FIRST_UPDATE_CHECK_DELAY_MS, UPDATE_CHECK_INTERVAL_MS, isQuietStatus, progressPercent, updateMessage } from './updates';
 import { getVersion } from '@tauri-apps/api/app';
 import type {
-  Artwork, ArtworkInput, ArtworkStatus, ArtworkTranslation, Collector, CollectorInput, Sale,
+  Artwork, ArtworkFrame, ArtworkInput, ArtworkStatus, ArtworkTranslation, Collector, CollectorInput, Sale,
   Certificate, CertificateInput, Overview, BackupSummary, RestoreSummary,
   StudioSettings, Expense, ExpenseInput, FinanceOverview, GalleryImage,
   SaleReceipt, SaleReceiptInput, SaleReceiptMethod, SaleBalance, ReceiptYearOverview, ArtworkTransfer,
@@ -68,10 +68,12 @@ export const SETTINGS_TABS: readonly SettingsTabInfo[] = [
   { id: 'about', label: 'Aggiornamenti', title: 'Aggiornamenti e informazioni', description: 'Versione installata, aggiornamenti automatici e informazioni sul software.' },
 ];
 type Section = 'overview' | 'artworks' | 'media' | 'collectors' | 'sales' | 'certificates' | 'auctions' | 'brochures' | 'mail' | 'finance' | 'settings';
+const freshFrame = (): ArtworkFrame => ({ height_cm: null, width_cm: null, depth_cm: null, color: null, gilded: false });
 const freshArtwork = (): ArtworkInput => ({
   code: null, title: '', title_en: null, year: null, technique: null, support: null,
   is_sculpture: false, width_cm: null, height_cm: null, depth_cm: null, description: null, description_en: null, translations: [],
-  location: null, status: 'available', signed: false, final_varnish: false, framed: false,
+  location: null, status: 'available', signed: false, final_varnish: false, varnish_finish: null,
+  framed: false, frame_details: freshFrame(),
   artist_coefficient_override: null, fixed_price_cents: null,
   work_hours: null, hourly_rate_override_cents: null, price_method: null
 });
@@ -81,6 +83,7 @@ const freshCollector = (): CollectorInput => ({
   instagram: null, facebook: null, tiktok: null, website: null, linkedin: null
 });
 const today = () => new Date().toLocaleDateString('sv-SE');
+const SALE_COLLECTORS_PAGE_SIZE = 24;
 const statusLabels: Record<ArtworkStatus, string> = {
   available: 'Disponibile', reserved: 'Riservata', sold: 'Venduta', archived: 'In archivio'
 };
@@ -250,8 +253,8 @@ export class AppComponent implements OnInit {
   /** Index (in the filtered list) of the artwork shown in the full-screen viewer; null when closed. */
   viewerIndex: number | null = null;
   viewerArtworks: Artwork[] = [];
-  readonly techniqueOptions = TECHNIQUES;
-  readonly supportOptions = SUPPORTS;
+  techniqueOptions = TECHNIQUES;
+  supportOptions = SUPPORTS;
   techniqueMenu: MenuState = { choice: '', other: '' };
   supportMenu: MenuState = { choice: '', other: '' };
   expenseDialog = false;
@@ -288,7 +291,7 @@ export class AppComponent implements OnInit {
   mcpClients: McpClientStatus[] = [];
 
   thumbnails: Record<string, string> = {};
-  private readonly artworkThumbnailQueue = new ArtworkThumbnailQueue(
+  private readonly artworkThumbnailQueue = new ThumbnailQueue(
     async (id, path) => {
       const mediaId = await api.mediaIdForPath(path);
       return mediaId ? api.mediaThumbnail(mediaId) : api.artworkImage(id);
@@ -345,10 +348,23 @@ export class AppComponent implements OnInit {
     'fff', 'erf', 'kdc', 'dcr', 'mrw', 'x3f', 'iiq', 'rwl', 'raw', 'gpr', 'mef', 'mos', 'cap', 'rwz'];
   withSale = false;
   newSaleDraft = this.freshNewSale();
+  saleCollectorQuery = '';
+  saleCollectorMatches: Collector[] = [];
+  saleCollectorLimit = SALE_COLLECTORS_PAGE_SIZE;
+  get newSaleCollector(): Collector | undefined { return this.collectors.find(c => c.id === this.newSaleDraft.collector_id); }
   codePolicy: CodePolicy = { prefix: 'ART', scope: 'GLOBAL', padding: 4, separator: '-' };
   collectorDraft: CollectorInput = freshCollector();
   collectorFilter: CollectorFilter = 'all';
   collectorThumbs: Record<string, string> = {};
+  private readonly collectorThumbnailQueue = new ThumbnailQueue(
+    id => api.collectorImageThumbnail(id),
+    (id, _, image) => {
+      if (this.collectors.some(collector => collector.profile_image_id === id)) {
+        this.collectorThumbs[id] = image;
+        this.change.detectChanges();
+      }
+    }
+  );
   collectorImages: CollectorImage[] = [];
   collectorPreviews: Record<string, string> = {};
   newCollectorProfile: string | null = null;
@@ -785,10 +801,7 @@ export class AppComponent implements OnInit {
       this.errorMessage = '';
       this.queueArtworkThumbnails(this.artworks);
       const profiles = this.collectors.filter(c => c.profile_image_id && !this.collectorThumbs[c.profile_image_id]).slice(0, 60);
-      await Promise.all(profiles.map(async c => {
-        try { this.collectorThumbs[c.profile_image_id!] = await api.collectorImageData(c.profile_image_id!); }
-        catch { /* a missing photograph must not hide the list */ }
-      }));
+      this.queueCollectorThumbnails(profiles);
     } catch (error) {
       this.errorMessage = this.error(error);
     } finally {
@@ -804,6 +817,10 @@ export class AppComponent implements OnInit {
       .map(a => ({ id: a.id, path: a.image_path! })), priority);
   }
   prioritizeArtworkThumbnails(): void { this.queueArtworkThumbnails(this.visibleArtworks, true); }
+  private queueCollectorThumbnails(collectors: Collector[], priority = false): void {
+    const images = collectors.flatMap(({ profile_image_id: id }) => id && !this.collectorThumbs[id] ? [{ id, path: id }] : []);
+    this.collectorThumbnailQueue.enqueue(images, priority);
+  }
   private async run(action: () => Promise<unknown>, success: string): Promise<boolean> {
     if (this.busy) return false;
     this.busy = true; this.errorMessage = ''; this.notice = '';
@@ -910,6 +927,7 @@ export class AppComponent implements OnInit {
     try {
       this.lastRestore = await api.restoreBackup(candidate.directory);
       this.thumbnails = {};
+      this.collectorThumbs = {};
       this.closeGallery();
       this.restoreCandidate = null;
       await this.refresh();
@@ -1207,8 +1225,10 @@ export class AppComponent implements OnInit {
     return examplePriceCents(size, { rateCm2Cents: Math.round(this.rateEuro * 100), artistCoefficient: this.settingsDraft.artist_coefficient }, this.settingsDraft.artist_coefficient);
   }
   private syncMenus(): void {
-    this.techniqueMenu = menuStateFor(TECHNIQUES, this.artworkDraft.technique);
-    this.supportMenu = menuStateFor(SUPPORTS, this.artworkDraft.support);
+    this.techniqueOptions = optionsByUsage(TECHNIQUES, this.artworks.map(artwork => artwork.technique));
+    this.supportOptions = optionsByUsage(SUPPORTS, this.artworks.map(artwork => artwork.support));
+    this.techniqueMenu = menuStateFor(this.techniqueOptions, this.artworkDraft.technique);
+    this.supportMenu = menuStateFor(this.supportOptions, this.artworkDraft.support);
   }
   setTechniqueChoice(choice: string): void {
     this.techniqueMenu = { choice, other: choice === 'Altro' ? this.techniqueMenu.other : '' };
@@ -1435,6 +1455,24 @@ export class AppComponent implements OnInit {
       this.recalculateNewSaleTax();
     }
   }
+  searchSaleCollectors(query: string): void {
+    this.saleCollectorQuery = query;
+    this.saleCollectorLimit = SALE_COLLECTORS_PAGE_SIZE;
+    this.saleCollectorMatches = filterCollectors(this.collectors, query, {
+      byCollector: this.salesByCollector, byArtwork: this.salesByArtwork,
+    });
+    this.queueCollectorThumbnails(this.saleCollectorMatches.slice(0, this.saleCollectorLimit), true);
+  }
+  showMoreSaleCollectors(): void {
+    const previousLimit = this.saleCollectorLimit;
+    this.saleCollectorLimit += SALE_COLLECTORS_PAGE_SIZE;
+    this.queueCollectorThumbnails(this.saleCollectorMatches.slice(previousLimit, this.saleCollectorLimit), true);
+  }
+  chooseSaleCollector(id: string, picker: HTMLDetailsElement, trigger: HTMLElement): void {
+    this.newSaleDraft.collector_id = id;
+    picker.open = false;
+    trigger.focus();
+  }
   recalculateNewSaleTax(): void {
     const amount = this.newSaleDraft.amount_eur;
     if (amount === null || !Number.isFinite(amount) || amount < 0) return;
@@ -1457,7 +1495,8 @@ export class AppComponent implements OnInit {
       id: a.id, code: a.code, title: a.title, title_en: a.title_en ?? null, year: a.year, technique: a.technique,
       is_sculpture: a.is_sculpture, support: a.support, width_cm: a.width_cm, height_cm: a.height_cm,
       depth_cm: a.depth_cm, description: a.description, description_en: a.description_en ?? null, translations: a.translations ?? [], location: a.location, status: a.status,
-      signed: a.signed, final_varnish: a.final_varnish, framed: a.framed,
+      signed: a.signed, final_varnish: a.final_varnish, varnish_finish: a.varnish_finish ?? null,
+      framed: a.framed, frame_details: { ...freshFrame(), ...a.frame_details },
       artist_coefficient_override: a.artist_coefficient_override, fixed_price_cents: a.fixed_price_cents,
       work_hours: a.work_hours, hourly_rate_override_cents: a.hourly_rate_override_cents, price_method: a.price_method
     };

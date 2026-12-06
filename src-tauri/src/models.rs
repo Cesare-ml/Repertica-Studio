@@ -26,7 +26,9 @@ pub struct Artwork {
     pub signed: bool,
     /// A final protective varnish has been applied.
     pub final_varnish: bool,
+    pub varnish_finish: Option<String>,
     pub framed: bool,
+    pub frame_details: ArtworkFrame,
     /// Coefficient used for this artwork instead of the artist's one (None: the artist's coefficient).
     pub artist_coefficient_override: Option<f64>,
     /// A price set by hand, which wins over any calculation (None: the price is calculated).
@@ -41,6 +43,16 @@ pub struct Artwork {
     /// `coefficient` or `time` when this artwork does not follow the studio's default method.
     pub price_method: Option<String>,
 }
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct ArtworkFrame {
+    pub height_cm: Option<f64>,
+    pub width_cm: Option<f64>,
+    pub depth_cm: Option<f64>,
+    pub color: Option<String>,
+    #[serde(default)]
+    pub gilded: bool,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct ArtworkInput {
     /// Older callers omit the flag. Editing through them preserves the classification.
@@ -57,7 +69,9 @@ pub struct ArtworkInput {
     pub description: Option<String>, pub location: Option<String>, pub status: String,
     #[serde(default)] pub signed: bool,
     #[serde(default)] pub final_varnish: bool,
+    #[serde(default, deserialize_with = "optional_nullable")] pub varnish_finish: Option<Option<String>>,
     #[serde(default)] pub framed: bool,
+    pub frame_details: Option<ArtworkFrame>,
     #[serde(default)] pub artist_coefficient_override: Option<f64>,
     #[serde(default)] pub fixed_price_cents: Option<i64>,
     #[serde(default)] pub work_hours: Option<f64>,
