@@ -937,10 +937,11 @@
 
 <div class="overlay" *ngIf="photoEditor as pe" role="dialog" aria-modal="true" aria-labelledby="photo-edit-title">
   <div class="dialog wide"><div class="dialog-top"><h2 id="photo-edit-title">{{ tr('Modifica fotografia') }} · {{ pe.label }}</h2>
-    <button type="button" class="close" (click)="closePhotoEditor()" [attr.aria-label]="tr('Chiudi')">×</button></div>
-    <p class="form-note">{{ tr('Puoi saltare la modifica: l’originale resta nella libreria.') }}</p>
-    <rp-media-editor [src]="pe.source.data_url" [imageWidth]="pe.source.width" [imageHeight]="pe.source.height" [language]="language"
-      [previewFn]="previewLibraryEdit" (applied)="applyLibraryEdit($event)" (cancelled)="closePhotoEditor()"></rp-media-editor></div>
+    <button type="button" class="close" (click)="closePhotoEditor()" [disabled]="photoEditorSaving" [attr.aria-label]="tr('Chiudi')">×</button></div>
+    <p class="alert error" role="alert" *ngIf="errorMessage">{{ errorMessage }}</p>
+    <rp-media-editor [src]="pe.session.source.data_url" [imageWidth]="pe.session.source.width" [imageHeight]="pe.session.source.height" [language]="language"
+      [artworkDimensions]="pe.dimensions" [applying]="photoEditorSaving" [previewFn]="previewLibraryEdit" [initialSnapshot]="pe.session.snapshot" [cameraMetadata]="pe.session.cameraMetadata" [sessionToken]="pe.session" [canRestoreSource]="pe.session.sourceRevisionId !== pe.session.expectedRevisionId" [legacySources]="pe.session.legacyRecovery?.sources ?? []" (restartFromOriginal)="restartLibraryEdit()" (recoverLegacy)="recoverLibraryEdit($event)"
+      (applied)="applyLibraryEdit($event)" (cancelled)="closePhotoEditor()"></rp-media-editor></div>
 </div>
 
 <div class="overlay" *ngIf="libraryPicker" role="dialog" aria-modal="true" aria-label="Libreria immagini">

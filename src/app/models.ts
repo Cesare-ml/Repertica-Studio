@@ -167,12 +167,70 @@ export interface NewSaleInput {
   amount_cents: number; sold_at: string; notes: string | null;
   tax_cents: number; shipping_cents: number; payment?: PaymentInput | null;
 }
+export type ColorBand = 'red' | 'orange' | 'yellow' | 'green' | 'aqua' | 'blue' | 'purple' | 'magenta';
+export interface PhotoColorMix {
+  band: ColorBand;
+  hue: number;
+  saturation: number;
+  luminance: number;
+}
+export interface PhotoColorGrade {
+  exposure: number;
+  contrast: number;
+  highlights: number;
+  shadows: number;
+  whites: number;
+  blacks: number;
+  temperature: number;
+  tint: number;
+  vibrance: number;
+  saturation: number;
+  mixer_version?: number;
+  mixer: PhotoColorMix[];
+}
+
+export interface PhotoSharpening {
+  amount: number;
+  radius: number;
+  detail: number;
+  masking: number;
+}
+
+export interface PhotoEffects {
+  texture: number;
+  clarity: number;
+  dehaze: number;
+  noise: number;
+  moire: number;
+}
+
+export interface PhotoLensProfile {
+  model: 'poly3' | 'poly5' | 'ptlens';
+  coefficients: number[];
+  calibration_crop: number;
+  calibration_aspect: number;
+  camera_crop: number;
+}
+
+export interface PhotoCameraMetadata {
+  make: string | null;
+  model: string | null;
+  lens_make: string | null;
+  lens_model: string | null;
+  focal_length: number | null;
+}
+
 export type EditOperation =
   | { type: 'crop'; x: number; y: number; width: number; height: number }
   | { type: 'perspective'; points: { x: number; y: number }[]; outputAspectRatio: number | null }
   | { type: 'rotate'; degrees: number }
   | { type: 'flip'; horizontal: boolean; vertical: boolean }
-  | { type: 'adjust'; exposure: number; contrast: number; saturation: number };
+  | { type: 'adjust'; exposure: number; contrast: number; saturation: number }
+  | { type: 'color_grade'; settings: PhotoColorGrade }
+  | { type: 'sharpen'; settings: PhotoSharpening }
+  | { type: 'photo_effects'; settings: PhotoEffects }
+  | { type: 'lens_profile'; settings: PhotoLensProfile }
+  | { type: 'lens_correction'; distortion: number };
 /** A picture of a new artwork: a file (optionally edited first) or an item of the library. */
 export interface PhotoSource { path?: string | null; media_id?: string | null; operations: EditOperation[]; kind?: PhotoKind; }
 export interface NewArtworkInput {

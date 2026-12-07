@@ -378,9 +378,21 @@ pub(crate) fn read_media_file(directory: &Path, relative: &str) -> Result<Vec<u8
 }
 
 /// Create a new revision by applying `operations` to the current version. Returns the new file path.
-fn add_edit_revision(conn: &Connection, directory: &Path, media_id: &str, operations: &[Operation]) -> Result<String, String> {
-    let source = read_media_file(directory, &current_path(conn, media_id)?)?;
-    let processed = imaging::process(&source, operations)?;
+fn add_edit_revision(conn: &Connection, directory: &Path, media_id: &str, operations: &[Operation], source_revision: Option<&str>, snapshot: Option<&serde_json::Value>) -> Result<String, String> {
+    let path = match source_revision {
+        Some(revision) => conn.query_row("SELECT image_path FROM media_revisions WHERE id=?1 AND media_id=?2", params![revision, media_id], |row| row.get(0))
+            .optional().map_err(err)?.ok_or("Versione sorgente non trovata")?,
+        None => current_path(conn, media_id)?,
+    };
+    let source = read_media_file(directory, &path)?;
+    let processed = if operations.is_empty() && source_revision.is_some() && snapshot.is_some() {
+        // A disabled adjustment can be saved without recompressing or changing the source image.
+        let (extension, mime) = image_type(&source).ok_or("Formato immagine non valido")?;
+        let (width, height) = imaging::dimensions(&source)?;
+        imaging::Encoded { bytes: source, extension, mime, width, height }
+    } else {
+        imaging::process(&source, operations)?
+    };
     let relative = store_media(directory, &processed.bytes, processed.extension)?;
     let revision_id = Uuid::new_v4().to_string();
     let outcome = (|| -> Result<(), String> {
@@ -388,7 +400,10 @@ fn add_edit_revision(conn: &Connection, directory: &Path, media_id: &str, operat
         conn.execute("INSERT INTO media_revisions(id,media_id,number,kind,image_path,width,height,size_bytes,sha256,operations_json,created_at)
             VALUES(?1,?2,?3,'EDIT',?4,?5,?6,?7,?8,?9,?10)",
             params![revision_id, media_id, number, relative, processed.width, processed.height, processed.bytes.len() as i64,
-                sha256_hex(&processed.bytes), serde_json::to_string(operations).map_err(err)?, now()]).map_err(err)?;
+                sha256_hex(&processed.bytes), match (source_revision, snapshot) {
+                    (Some(source), Some(state)) => serde_json::to_string(&serde_json::json!({"version": 2, "source_revision_id": source, "snapshot": state, "operations": operations})).map_err(err)?,
+                    _ => serde_json::to_string(operations).map_err(err)?,
+                }, now()]).map_err(err)?;
         set_current(conn, media_id, &revision_id, &relative)
     })();
     if let Err(e) = outcome { let _ = fs::remove_file(directory.join(&relative)); return Err(e); }
@@ -403,10 +418,41 @@ pub fn apply_edit_core(db: &Database, media_id: &str, operations: &[Operation]) 
     let state: String = tx.query_row("SELECT state FROM media_items WHERE id=?1", params![media_id], |r| r.get(0)).optional().map_err(err)?
         .ok_or("Immagine non trovata nella libreria")?;
     if state != "ACTIVE" { return Err("Ripristina l'immagine dal cestino prima di modificarla".into()); }
-    let created = add_edit_revision(&tx, &db.directory, media_id, operations);
+    let created = add_edit_revision(&tx, &db.directory, media_id, operations, None, None);
     match created {
         Ok(_) => { tx.commit().map_err(err)?; }
         Err(e) => { return Err(e); } // the transaction rolls back on drop; the new file was removed
+    }
+    detail_core(&conn, media_id)
+}
+
+pub fn apply_editor_core(db: &Database, media_id: &str, operations: &[Operation], source_revision: &str, expected_revision: &str, snapshot: &serde_json::Value) -> Result<MediaDetail, String> {
+    if !operations.is_empty() { imaging::validate(operations)?; }
+    if !snapshot.get("state").is_some_and(serde_json::Value::is_object)
+        || !snapshot.get("tool").and_then(serde_json::Value::as_str).is_some_and(|tool| ["crop", "perspective", "adjust"].contains(&tool))
+        || serde_json::to_string(snapshot).map_err(err)?.len() > 64_000 {
+        return Err("Dati di modifica non validi".into());
+    }
+    sync_references(db)?;
+    let mut conn = db.conn.lock().map_err(err)?;
+    let tx = conn.transaction().map_err(err)?;
+    let (state, current): (String, String) = tx.query_row("SELECT state,current_revision_id FROM media_items WHERE id=?1", params![media_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional().map_err(err)?.ok_or("Immagine non trovata nella libreria")?;
+    if state != "ACTIVE" { return Err("Ripristina l'immagine dal cestino prima di modificarla".into()); }
+    if current != expected_revision { return Err("L’immagine è cambiata. Riapri la modifica per continuare.".into()); }
+    let preserve_empty = snapshot.get("preserve_empty").and_then(serde_json::Value::as_bool) == Some(true);
+    if operations.is_empty() && !preserve_empty {
+        let path: String = tx.query_row("SELECT image_path FROM media_revisions WHERE id=?1 AND media_id=?2", params![source_revision, media_id], |row| row.get(0))
+            .optional().map_err(err)?.ok_or("Versione sorgente non trovata")?;
+        regular_media_path(&db.directory, &path)?;
+        set_current(&tx, media_id, source_revision, &path)?;
+        tx.commit().map_err(err)?;
+        return detail_core(&conn, media_id);
+    }
+    let created = add_edit_revision(&tx, &db.directory, media_id, operations, Some(source_revision), Some(snapshot))?;
+    if let Err(error) = tx.commit() {
+        remove_file_unless_catalogued(&conn, &db.directory, &created);
+        return Err(err(error));
     }
     detail_core(&conn, media_id)
 }
@@ -435,7 +481,7 @@ pub fn materialize(conn: &Connection, directory: &Path, source: &PhotoSource, by
     let bytes = bytes.ok_or("Fotografia mancante")?;
     let (media_id, mut relative) = register_new(conn, directory, bytes, name)?;
     if !source.operations.is_empty() {
-        relative = add_edit_revision(conn, directory, &media_id, &source.operations)?;
+        relative = add_edit_revision(conn, directory, &media_id, &source.operations, None, None)?;
     }
     Ok((media_id, relative))
 }
@@ -616,16 +662,28 @@ pub fn thumbnail_core(db: &Database, media_id: &str) -> Result<String, String> {
     Ok(data_url(&thumb).data_url)
 }
 
+fn revision_path(conn: &Connection, media_id: &str, revision_id: Option<&str>) -> Result<String, String> {
+    match revision_id {
+        Some(revision) => conn.query_row("SELECT image_path FROM media_revisions WHERE id=?1 AND media_id=?2", params![revision, media_id], |r| r.get(0)).optional().map_err(err)?
+            .ok_or_else(|| "Versione non trovata".to_string()),
+        None => current_path(conn, media_id),
+    }
+}
+
 pub fn preview_core(db: &Database, media_id: &str, revision_id: Option<&str>, max_side: u32, operations: &[Operation]) -> Result<PreviewData, String> {
     let path = {
         let conn = db.conn.lock().map_err(err)?;
-        match revision_id {
-            Some(revision) => conn.query_row("SELECT image_path FROM media_revisions WHERE id=?1 AND media_id=?2", params![revision, media_id], |r| r.get(0)).optional().map_err(err)?
-                .ok_or("Versione non trovata")?,
-            None => current_path(&conn, media_id)?,
-        }
+        revision_path(&conn, media_id, revision_id)?
     };
     Ok(data_url(&imaging::preview(&read_media_file(&db.directory, &path)?, max_side.clamp(64, 3000), operations)?))
+}
+
+pub fn camera_metadata_core(db: &Database, media_id: &str, revision_id: Option<&str>) -> Result<imaging::CameraMetadata, String> {
+    let path = {
+        let conn = db.conn.lock().map_err(err)?;
+        revision_path(&conn, media_id, revision_id)?
+    };
+    imaging::camera_metadata(&read_media_file(&db.directory, &path)?)
 }
 
 /// Preview of a file on disk that is not in the archive yet (a photograph about to be added).
@@ -784,12 +842,20 @@ pub async fn media_preview(app: tauri::AppHandle, media_id: String, revision_id:
     blocking(app, move |db| preview_core(db, &media_id, revision_id.as_deref(), max_side.unwrap_or(1400), &operations.unwrap_or_default())).await
 }
 #[tauri::command]
+pub async fn media_camera_metadata(app: tauri::AppHandle, media_id: String, revision_id: Option<String>) -> Result<imaging::CameraMetadata, String> {
+    blocking(app, move |db| camera_metadata_core(db, &media_id, revision_id.as_deref())).await
+}
+#[tauri::command]
 pub async fn media_file_preview(path: String, max_side: Option<u32>, operations: Option<Vec<Operation>>) -> Result<PreviewData, String> {
     tauri::async_runtime::spawn_blocking(move || file_preview_core(&path, max_side.unwrap_or(1400), &operations.unwrap_or_default())).await.map_err(err)?
 }
 #[tauri::command]
-pub async fn media_apply_edit(app: tauri::AppHandle, media_id: String, operations: Vec<Operation>) -> Result<MediaDetail, String> {
-    blocking(app, move |db| apply_edit_core(db, &media_id, &operations)).await
+pub async fn media_apply_edit(app: tauri::AppHandle, media_id: String, operations: Vec<Operation>, source_revision_id: Option<String>, expected_revision_id: Option<String>, snapshot: Option<serde_json::Value>) -> Result<MediaDetail, String> {
+    blocking(app, move |db| match (source_revision_id, expected_revision_id, snapshot) {
+        (Some(source), Some(expected), Some(snapshot)) => apply_editor_core(db, &media_id, &operations, &source, &expected, &snapshot),
+        (None, None, None) => apply_edit_core(db, &media_id, &operations),
+        _ => Err("Dati di modifica incompleti".into()),
+    }).await
 }
 #[tauri::command]
 pub fn media_restore_revision(db: State<'_, Database>, media_id: String, revision_id: String) -> Result<MediaDetail, String> { restore_revision_core(&db, &media_id, &revision_id) }
@@ -887,6 +953,41 @@ mod tests {
     }
 
     #[test]
+    fn importing_a_photo_keeps_exif_available_for_the_matching_revision_only() {
+        use exif::{experimental::Writer, Field, In, Rational, Tag, Value};
+        use image::{ExtendedColorType, ImageEncoder};
+        let fields = [
+            Field { tag: Tag::Make, ifd_num: In::PRIMARY, value: Value::Ascii(vec![b"SONY".to_vec()]) },
+            Field { tag: Tag::Model, ifd_num: In::PRIMARY, value: Value::Ascii(vec![b"ILCE-7M2".to_vec()]) },
+            Field { tag: Tag::LensModel, ifd_num: In::PRIMARY, value: Value::Ascii(vec![b"FE 28-70mm F3.5-5.6 OSS".to_vec()]) },
+            Field { tag: Tag::FocalLength, ifd_num: In::PRIMARY, value: Value::Rational(vec![Rational { num: 35, denom: 1 }]) },
+        ];
+        let mut writer = Writer::new();
+        for field in &fields { writer.push_field(field); }
+        let mut chunk = std::io::Cursor::new(Vec::new());
+        writer.write(&mut chunk, true).unwrap();
+        let mut bytes = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new(&mut bytes);
+        encoder.set_exif_metadata(chunk.into_inner()).unwrap();
+        encoder.write_image(&[80, 90, 100], 1, 1, ExtendedColorType::Rgb8).unwrap();
+        let (dir, db) = setup();
+        let source = dir.path().join("camera.jpg");
+        let plain = dir.path().join("plain.jpg");
+        fs::write(&source, bytes).unwrap();
+        fs::write(&plain, jpeg(2, 2, [1, 2, 3])).unwrap();
+        let imported = import_core(&db, &[source.to_string_lossy().into(), plain.to_string_lossy().into()]).unwrap();
+        assert_eq!(imported.imported.len(), 2);
+        let photo = &imported.imported[0];
+        let other = &imported.imported[1];
+        let found = camera_metadata_core(&db, &photo.id, Some(&photo.current_revision_id)).unwrap();
+        assert_eq!(found.model.as_deref(), Some("ILCE-7M2"));
+        assert_eq!(found.lens_model.as_deref(), Some("FE 28-70mm F3.5-5.6 OSS"));
+        assert_eq!(found.focal_length, Some(35.0));
+        assert!(camera_metadata_core(&db, &other.id, Some(&photo.current_revision_id)).is_err());
+        assert_eq!(camera_metadata_core(&db, &other.id, None).unwrap(), imaging::CameraMetadata::default());
+    }
+
+    #[test]
     fn library_can_add_more_than_twenty_photos_to_an_artwork() {
         let (_dir, db) = setup();
         db.conn.lock().unwrap().execute("INSERT INTO artworks(id,code,title,created_at,updated_at) VALUES('a','A','A','t','t')", []).unwrap();
@@ -950,6 +1051,54 @@ mod tests {
         assert!(restore_revision_core(&db, &id, "inesistente").is_err());
         assert!(apply_edit_core(&db, &id, &[]).is_err());
         assert!(apply_edit_core(&db, "sconosciuto", &rotate()).is_err());
+    }
+
+    #[test]
+    fn editor_reopens_from_the_recorded_source_and_detects_concurrent_changes() {
+        let (_dir, db) = setup();
+        let cover = put(&db, "source.jpg", &split_jpeg(40, 20));
+        artwork_with_cover(&db, "a", &cover);
+        sync_references(&db).unwrap();
+        let id = first_item(&db);
+        let initial = detail_core(&db.conn.lock().unwrap(), &id).unwrap();
+        let original = initial.item.current_revision_id.clone();
+        let snapshot = serde_json::json!({"state": {}, "tool": "adjust"});
+        let first = apply_editor_core(&db, &id, &rotate(), &original, &original, &snapshot).unwrap();
+        let first_id = first.item.current_revision_id.clone();
+        let recipe: serde_json::Value = serde_json::from_str(first.revisions[0].operations_json.as_deref().unwrap()).unwrap();
+        assert_eq!(recipe["source_revision_id"], original);
+        assert_eq!(recipe["snapshot"], snapshot);
+        assert!(apply_editor_core(&db, &id, &rotate(), &original, &original, &snapshot).unwrap_err().contains("cambiata"));
+        let second = apply_editor_core(&db, &id, &[Operation::Rotate { degrees: 180 }], &original, &first_id, &snapshot).unwrap();
+        assert_eq!((second.item.width, second.item.height), (40, 20));
+        assert_eq!(second.revisions.len(), 3);
+        let restored = apply_editor_core(&db, &id, &[], &original, &second.item.current_revision_id, &snapshot).unwrap();
+        assert_eq!(restored.item.current_revision_id, original);
+        assert_eq!(restored.revisions.len(), 3);
+    }
+
+    #[test]
+    fn editor_can_save_disabled_groups_without_recompressing_the_original() {
+        let (_dir, db) = setup();
+        let bytes = split_jpeg(40, 20);
+        let cover = put(&db, "source.jpg", &bytes);
+        artwork_with_cover(&db, "a", &cover);
+        sync_references(&db).unwrap();
+        let id = first_item(&db);
+        let initial = detail_core(&db.conn.lock().unwrap(), &id).unwrap();
+        let original = initial.item.current_revision_id.clone();
+        let snapshot = serde_json::json!({"state": {"enabledGroups": {"tone": false}, "grade": {"exposure": 70}}, "tool": "adjust", "preserve_empty": true});
+        let disabled = apply_editor_core(&db, &id, &[], &original, &original, &snapshot).unwrap();
+        assert_ne!(disabled.item.current_revision_id, original);
+        assert_eq!(disabled.item.revision_number, 2);
+        assert_eq!(fs::read(db.directory.join(&disabled.item.image_path)).unwrap(), bytes);
+        let recipe: serde_json::Value = serde_json::from_str(disabled.revisions[0].operations_json.as_deref().unwrap()).unwrap();
+        assert_eq!(recipe["source_revision_id"], original);
+        assert_eq!(recipe["snapshot"]["state"]["grade"]["exposure"], 70);
+        assert_eq!(recipe["snapshot"]["state"]["enabledGroups"]["tone"], false);
+        assert_eq!(recipe["operations"], serde_json::json!([]));
+        assert!(apply_editor_core(&db, &id, &[], &original, &original, &snapshot).is_err());
+        assert!(apply_editor_core(&db, &id, &[], "unknown", &disabled.item.current_revision_id, &snapshot).is_err());
     }
 
     #[test]

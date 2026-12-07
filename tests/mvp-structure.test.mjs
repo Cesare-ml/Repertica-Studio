@@ -235,15 +235,21 @@ test('edits never overwrite the original: the engine only writes new revision fi
   assert.doesNotMatch(get('src-tauri/src/imaging.rs'), /std::net|TcpStream|reqwest/);
 });
 
-test('pictures always go through the library and can be edited right after they are chosen', () => {
+test('cover imports go through the library and editing starts only on request', () => {
   const ui = get('src/app/app.component.ts');
   const html = get('src/app/app.component.html');
   assert.match(ui, /importToLibrary/);
   assert.match(ui, /openPhotoEditor/);
   const pickCover = ui.slice(ui.indexOf('async pickCover('), ui.indexOf('async pickGalleryPhotos('));
-  assert.ok(pickCover.includes('importToLibrary') && pickCover.includes('openPhotoEditor'), 'the editor opens right after the cover is chosen');
+  const replaceCover = ui.slice(ui.indexOf('async chooseCoverPhoto('), ui.indexOf('async openGallery('));
+  for (const upload of [pickCover, replaceCover]) {
+    assert.match(upload, /importToLibrary/);
+    assert.doesNotMatch(upload, /openPhotoEditor/);
+  }
   assert.doesNotMatch(ui, /saveArtworkImageFromPath|addArtworkGalleryImageFromPath/, 'no path-based shortcut around the library');
   assert.match(html, /<rp-media-editor/);
+  assert.match(html, /\(click\)="editNewPhoto\(true\)"/);
+  assert.match(html, /\(click\)="editCoverPicture\(\)"/);
   assert.doesNotMatch(html, /Suggerimento: dopo aver creato/);
 });
 

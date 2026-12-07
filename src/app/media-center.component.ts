@@ -6,6 +6,8 @@ import { api } from './api';
 import { confirmed } from './confirm-dialog';
 import { AppLanguage, translate } from './i18n';
 import { MediaEditorComponent } from './media-editor.component';
+import { openMediaEditSession, recoverLegacyEdit, restartMediaEdit, type MediaEditSession } from './media-edit-session';
+import type { EditorResult } from './image-edit';
 import { ImageDropDirective } from './image-drop.directive';
 import type {
   Artwork, CopyrightStatus, DuplicateGroup, EditOperation, MediaCollection, MediaDetail, MediaItem, MediaTag, PreviewData, SimilarPair
@@ -196,8 +198,9 @@ type Tab = 'info' | 'usages' | 'versions' | 'edit' | 'export';
           </ng-container>
 
           <ng-container *ngIf="tab === 'edit' && !pickerMode">
-            <rp-media-editor *ngIf="editSource" [src]="editSource.data_url" [imageWidth]="d.item.width" [imageHeight]="d.item.height"
-              [language]="language" [previewFn]="previewEdit" (applied)="applyEdit($event)" (cancelled)="setTab('info')"></rp-media-editor>
+            <rp-media-editor *ngIf="editSession as session" [src]="session.source.data_url" [imageWidth]="session.source.width" [imageHeight]="session.source.height"
+              [artworkDimensions]="linkedArtwork" [applying]="busy" [language]="language" [previewFn]="previewEdit" [initialSnapshot]="session.snapshot" [cameraMetadata]="session.cameraMetadata" [sessionToken]="session" [canRestoreSource]="session.sourceRevisionId !== session.expectedRevisionId" [legacySources]="session.legacyRecovery?.sources ?? []" (restartFromOriginal)="restartEdit()" (recoverLegacy)="recoverEdit($event)"
+              (applied)="applyEdit($event)" (cancelled)="setTab('info')"></rp-media-editor>
             <p class="mc-hint" *ngIf="!editSource">{{ tr('Caricamento…') }}</p>
           </ng-container>
 
@@ -245,6 +248,12 @@ export class MediaCenterComponent implements OnInit {
   selected: MediaDetail | null = null;
   preview: PreviewData | null = null;
   editSource: PreviewData | null = null;
+  editSession: MediaEditSession | null = null;
+  get linkedArtwork(): Artwork | null {
+    const usages = this.selected?.usages.filter(usage => usage.kind === 'ARTWORK_COVER' || usage.kind === 'ARTWORK_GALLERY') ?? [];
+    const id = usages[0]?.owner_id;
+    return id && usages.every(usage => usage.owner_id === id) ? this.artworks.find(artwork => artwork.id === id) ?? null : null;
+  }
   tab: Tab = 'info';
   meta = { title: '' as string | null, description: '' as string | null, alt_text: '' as string | null, credits: '' as string | null, copyright_status: 'UNKNOWN' as CopyrightStatus };
   selectedTags = new Set<string>();
@@ -345,7 +354,7 @@ export class MediaCenterComponent implements OnInit {
   async select(id: string): Promise<void> {
     try {
       const detail = await api.mediaDetail(id);
-      this.selected = detail; this.preview = null; this.editSource = null; this.tab = 'info'; this.targetArtwork = '';
+      this.selected = detail; this.preview = null; this.editSource = null; this.editSession = null; this.tab = 'info'; this.targetArtwork = '';
       this.syncForm(detail);
       this.change.detectChanges();
       this.preview = await api.mediaPreview(id, 900);
@@ -361,15 +370,19 @@ export class MediaCenterComponent implements OnInit {
     this.selected = detail; this.syncForm(detail);
     const index = this.items.findIndex(i => i.id === detail.item.id);
     if (index >= 0) this.items[index] = detail.item;
-    if (refreshPreview) { this.preview = await api.mediaPreview(detail.item.id, 900); this.editSource = null; }
+    if (refreshPreview) { this.preview = await api.mediaPreview(detail.item.id, 900); this.editSource = null; this.editSession = null; }
     await this.loadThumbs([detail.item]);
     this.change.detectChanges();
   }
-  closeInspector(): void { this.selected = null; this.preview = null; this.editSource = null; }
+  closeInspector(): void { this.selected = null; this.preview = null; this.editSource = null; this.editSession = null; }
   async setTab(tab: Tab): Promise<void> {
     this.tab = tab; this.error = '';
     if (tab === 'edit' && this.selected && !this.editSource) {
-      try { this.editSource = await api.mediaPreview(this.selected.item.id, 1400); } catch (e) { this.fail(e); }
+      const mediaId = this.selected.item.id;
+      try {
+        const session = await openMediaEditSession(mediaId, this.linkedArtwork, this.selected);
+        if (this.selected?.item.id === mediaId && this.tab === 'edit') { this.editSource = session.source; this.editSession = session; }
+      } catch (e) { this.fail(e); }
       this.change.detectChanges();
     }
   }
@@ -409,13 +422,25 @@ export class MediaCenterComponent implements OnInit {
   }
 
   // ------------------------------------------------------------ editing and versions
-  readonly previewEdit = (operations: EditOperation[]): Promise<PreviewData> => api.mediaPreview(this.selected!.item.id, 1400, operations);
-  async applyEdit(operations: EditOperation[]): Promise<void> {
-    const d = this.selected; if (!d) return;
-    const detail = await this.run(() => api.mediaApplyEdit(d.item.id, operations));
+  readonly previewEdit = (operations: EditOperation[], maxSide = 1400): Promise<PreviewData> => api.mediaPreview(this.selected!.item.id, maxSide, operations, this.editSession!.sourceRevisionId);
+  async applyEdit(result: EditorResult): Promise<void> {
+    const d = this.selected, session = this.editSession; if (!d || !session) return;
+    const detail = await this.run(() => api.mediaApplyEdit(d.item.id, result.operations, session.sourceRevisionId, session.expectedRevisionId, result.snapshot));
     if (detail) {
       await this.replace(detail, true); this.tab = 'versions'; this.ok(this.tr('Nuova versione creata')); this.changed.emit();
     }
+  }
+  async restartEdit(): Promise<void> {
+    const d = this.selected, session = this.editSession;
+    if (!d || !session || this.busy) return;
+    const restarted = await this.run(() => restartMediaEdit(d.item.id, session));
+    if (restarted && this.selected?.item.id === d.item.id) { this.editSession = restarted; this.editSource = restarted.source; this.change.detectChanges(); }
+  }
+  async recoverEdit(sourceRevisionId: string): Promise<void> {
+    const d = this.selected, session = this.editSession;
+    if (!d || !session || this.busy) return;
+    const recovered = await this.run(() => recoverLegacyEdit(d.item.id, session, sourceRevisionId));
+    if (recovered && this.selected?.item.id === d.item.id) { this.editSession = recovered; this.editSource = recovered.source; this.change.detectChanges(); }
   }
   async restoreRevision(revisionId: string): Promise<void> {
     const d = this.selected; if (!d) return;

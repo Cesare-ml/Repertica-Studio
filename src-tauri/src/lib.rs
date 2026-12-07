@@ -13,6 +13,7 @@ mod export;
 mod finance;
 mod gallery;
 mod imaging;
+mod photo_presets;
 mod imported_details;
 mod imported_auctions;
 mod imported_business;
@@ -172,6 +173,11 @@ pub fn run() {
             media::media_update,
             media::media_thumbnail,
             media::media_preview,
+            media::media_camera_metadata,
+            imaging::lens_profile_catalogue,
+            photo_presets::photo_preset_list,
+            photo_presets::photo_preset_save,
+            photo_presets::photo_preset_delete,
             media::media_file_preview,
             media::media_apply_edit,
             media::media_restore_revision,
