@@ -1,0 +1,286 @@
+<div class="me" (window:resize)="resizeViewport()">
+  <div class="me-tools" role="group" [attr.aria-label]="tr('Strumenti di modifica')">
+    <button type="button" *ngFor="let item of tools" [class.active]="tool === item.key" [attr.aria-pressed]="tool === item.key"
+      [disabled]="applying" (click)="setTool(item.key)">{{ tr(item.label) }}</button>
+  </div>
+  <div class="me-legacy" *ngIf="legacySources.length">
+    <label>{{ tr('Sorgente della modifica precedente') }}
+      <select [(ngModel)]="selectedLegacySource" [ngModelOptions]="{standalone: true}">
+        <option value="">{{ tr('Seleziona una versione') }}</option>
+        <option *ngFor="let source of legacySources" [value]="source.id">{{ source.original ? tr('Originale') : tr('Versione') + ' ' + source.number }}</option>
+      </select>
+    </label>
+    <button type="button" (click)="recoverLegacy.emit(selectedLegacySource)" [disabled]="!selectedLegacySource || applying">{{ tr('Riprendi modifiche precedenti') }}</button>
+  </div>
+
+  <div class="me-layout" [class.me-adjust-layout]="tool === 'adjust'">
+    <div class="me-preview-column">
+      <div class="me-zoom me-presets" *ngIf="zoomable" role="group" [attr.aria-label]="tr('Zoom')">
+        <button type="button" [disabled]="zoom <= 1 || applying" [attr.aria-label]="tr('Riduci zoom')" (click)="changeZoom(1 / 1.25)">−</button>
+        <output>{{ zoomPercent }}%</output>
+        <button type="button" [disabled]="!canZoomIn || applying" [attr.aria-label]="tr('Aumenta zoom')" (click)="changeZoom(1.25)">+</button>
+        <button type="button" [disabled]="zoom <= 1 || applying" (click)="fitImage()">{{ tr('Adatta alla finestra') }}</button>
+        <span class="me-hint">{{ tr('Ctrl + rotellina per zoomare') }}</span>
+      </div>
+      <div class="me-stage" #stage [class.me-can-pan]="zoomable && zoom > 1" [class.me-panning]="panning"
+        (wheel)="zoomWithWheel($event)" (pointerdown)="startPan($event)" (pointermove)="moveDrag($event)"
+        (pointerup)="stopDrag($event)" (pointercancel)="stopDrag($event)" (lostpointercapture)="stopDrag($event)">
+        <div class="me-frame" #frame [style.transform]="viewportTransform" [style.--me-inverse-zoom]="1 / zoom"
+          [style.--me-aspect]="displayedAspectRatio">
+          <img [src]="displayedPreview?.data_url || src" [alt]="tr('Anteprima')" draggable="false" (load)="resizeViewport()">
+          <div class="me-lens-grid" *ngIf="tool === 'adjust' && showLensGrid" aria-hidden="true"></div>
+          <ng-container *ngIf="tool !== 'adjust' && editingGeometry">
+            <div class="me-crop-mask" *ngIf="tool === 'crop'">
+              <div class="me-crop" [style.left.%]="state.crop.x * 100" [style.top.%]="state.crop.y * 100"
+                [style.width.%]="state.crop.width * 100" [style.height.%]="state.crop.height * 100"></div>
+            </div>
+            <svg *ngIf="tool === 'perspective'" class="me-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+              <polygon [attr.points]="polygon"></polygon>
+              <line *ngFor="let l of gridLines" [attr.x1]="l.x1" [attr.y1]="l.y1" [attr.x2]="l.x2" [attr.y2]="l.y2"></line>
+            </svg>
+            <button type="button" class="me-handle" *ngFor="let index of corners" [disabled]="applying"
+              [style.left.%]="cornerPoint(tool, index).x * 100" [style.top.%]="cornerPoint(tool, index).y * 100"
+              [attr.aria-label]="tr(tool === 'crop' ? 'Angolo di ritaglio' : 'Punto') + ' ' + (index + 1)"
+              (pointerdown)="startCorner($event, tool, index)" (keydown)="nudgeCorner($event, tool, index)">
+              {{ tool === 'perspective' ? index + 1 : '' }}
+            </button>
+          </ng-container>
+        </div>
+        <div class="me-badge" *ngIf="resultPreview">
+          <span>{{ tr('Anteprima del risultato') }}</span>
+          <button type="button" (click)="leaveResult()">{{ tr('Torna alla modifica') }}</button>
+        </div>
+        <span class="me-preview-status" role="status" *ngIf="previewUpdating">{{ tr(lensPending ? 'Preparazione della foto corretta…' : 'Aggiornamento anteprima…') }}</span>
+      </div>
+      <div class="me-presets" *ngIf="lensPending && !previewUpdating && error">
+        <button type="button" (click)="retryLensPreview()">{{ tr('Riprova anteprima') }}</button>
+      </div>
+      <div class="me-presets" *ngIf="tool === 'adjust' && (colorPreview || resultPreview)">
+        <button type="button" [attr.aria-pressed]="showOriginal" (click)="showOriginal = !showOriginal">{{ tr('Mostra originale') }}</button>
+      </div>
+    </div>
+
+    <ng-container *ngIf="tool === 'adjust'">
+      <fieldset class="me-adjust-settings" [disabled]="applying">
+        <legend class="me-sr-only">{{ tr('Regolazioni foto') }}</legend>
+        <ng-template #gradeSlider let-item>
+          <label class="me-slider">
+            <span>{{ tr(item.label) }}<small *ngIf="item.field === 'exposure'"> · EV</small></span>
+            <input type="range" [min]="item.field === 'exposure' ? -300 : -100" [max]="item.field === 'exposure' ? 300 : 100"
+              [attr.aria-label]="tr(item.label)" [attr.data-tone]="item.field"
+              [ngModel]="gradeValue(item.field)" (ngModelChange)="changeGrade(item.field, $event)" (dblclick)="changeGrade(item.field, 0)">
+            <input class="me-value" type="number" [attr.aria-label]="tr('Valore') + ' ' + tr(item.label)" [value]="item.field === 'exposure' ? gradeValue(item.field) / 100 : gradeValue(item.field)"
+              [step]="item.field === 'exposure' ? 0.01 : 1" (change)="commitGrade($event, item.field)">
+          </label>
+        </ng-template>
+        <p class="me-hint me-slider-hint">{{ tr('Doppio clic su un cursore per ripristinare il valore iniziale.') }}</p>
+        <details class="me-panel" [class.me-panel-off]="!state.enabledGroups.legacy" *ngIf="state.legacyAdjust as previous" open>
+          <summary>{{ tr('Regolazioni precedenti') }}<input class="me-group-toggle" type="checkbox" [checked]="state.enabledGroups.legacy" [attr.aria-label]="tr('Attiva gruppo') + ': ' + tr('Regolazioni precedenti')" (click)="$event.stopPropagation()" (change)="setGroupEnabled('legacy', $any($event.target).checked)"></summary>
+          <fieldset class="me-panel-body me-group-fields" [disabled]="!state.enabledGroups.legacy">
+            <label class="me-slider" *ngFor="let item of legacyControls">
+              <span>{{ tr(item.label) }}</span>
+              <input type="range" min="-100" max="100" [attr.aria-label]="tr('Precedente') + ' ' + tr(item.label)" [ngModel]="previous[item.field]"
+                (ngModelChange)="changeLegacy(item.field, $event)" (dblclick)="changeLegacy(item.field, 0)">
+              <input class="me-value" type="number" [attr.aria-label]="tr('Valore precedente') + ' ' + tr(item.label)" [value]="previous[item.field]" (change)="commitLegacy($event, item.field)">
+            </label>
+          </fieldset>
+        </details>
+        <details class="me-panel">
+          <summary>{{ tr('Profili di regolazione') }}</summary>
+          <div class="me-panel-body me-profile">
+            <label>{{ tr('Profilo salvato') }}
+              <select [(ngModel)]="selectedPreset" [ngModelOptions]="{standalone: true}">
+                <option value="">{{ tr('Seleziona profilo') }}</option>
+                <optgroup [label]="tr('Profili predefiniti')">
+                  <option *ngFor="let preset of builtinPresets" [value]="preset.id">{{ tr(preset.label) }}</option>
+                </optgroup>
+                <optgroup *ngIf="photoPresets.length" [label]="tr('I miei profili')">
+                  <option *ngFor="let preset of photoPresets" [value]="preset.id">{{ preset.name }}</option>
+                </optgroup>
+              </select>
+            </label>
+            <div class="me-presets">
+              <button type="button" (click)="applyPhotoPreset()" [disabled]="!selectedPreset || presetBusy">{{ tr('Applica profilo') }}</button>
+              <button type="button" (click)="deletePhotoPreset()" [disabled]="!selectedPreset || presetBusy || isBuiltinPreset">{{ tr('Elimina profilo') }}</button>
+            </div>
+            <label>{{ tr('Nome del profilo') }}<input type="text" maxlength="80" [(ngModel)]="presetName" [ngModelOptions]="{standalone: true}"></label>
+            <div class="me-presets"><button type="button" (click)="savePhotoPreset()" [disabled]="!presetName.trim() || presetBusy">{{ tr('Salva profilo') }}</button></div>
+            <p class="me-hint" role="status" *ngIf="presetMessage">{{ tr(presetMessage) }}</p>
+          </div>
+        </details>
+        <details class="me-panel" [class.me-panel-off]="!state.enabledGroups.tone" open>
+          <summary>{{ tr('Tono') }}<input class="me-group-toggle" type="checkbox" [checked]="state.enabledGroups.tone" [attr.aria-label]="tr('Attiva gruppo') + ': ' + tr('Tono')" (click)="$event.stopPropagation()" (change)="setGroupEnabled('tone', $any($event.target).checked)"></summary>
+          <fieldset class="me-panel-body me-group-fields" [disabled]="!state.enabledGroups.tone">
+            <ng-container *ngFor="let item of toneControls" [ngTemplateOutlet]="gradeSlider" [ngTemplateOutletContext]="{ $implicit: item }"></ng-container>
+          </fieldset>
+        </details>
+        <details class="me-panel" [class.me-panel-off]="!state.enabledGroups.effects">
+          <summary>{{ tr('Presenza e dettaglio') }}<input class="me-group-toggle" type="checkbox" [checked]="state.enabledGroups.effects" [attr.aria-label]="tr('Attiva gruppo') + ': ' + tr('Presenza e dettaglio')" (click)="$event.stopPropagation()" (change)="setGroupEnabled('effects', $any($event.target).checked)"></summary>
+          <fieldset class="me-panel-body me-group-fields" [disabled]="!state.enabledGroups.effects">
+            <label class="me-slider" *ngFor="let item of effectControls">
+              <span>{{ tr(item.label) }}</span>
+              <input type="range" [min]="item.min" max="100" [attr.aria-label]="tr(item.label)" [attr.data-tone]="item.field"
+                [ngModel]="state.effects[item.field]" (ngModelChange)="changeEffect(item.field, $event)" (dblclick)="changeEffect(item.field, 0)">
+              <input class="me-value" type="number" [attr.aria-label]="tr('Valore') + ' ' + tr(item.label)" [value]="state.effects[item.field]" step="1" (change)="commitEffect($event, item.field, item.min)">
+            </label>
+            <div class="me-presets"><button type="button" (click)="resetEffects()">{{ tr('Ripristina presenza e dettaglio') }}</button></div>
+          </fieldset>
+        </details>
+        <details class="me-panel" [class.me-panel-off]="!state.enabledGroups.sharpening">
+          <summary>{{ tr('Nitidezza') }}<input class="me-group-toggle" type="checkbox" [checked]="state.enabledGroups.sharpening" [attr.aria-label]="tr('Attiva gruppo') + ': ' + tr('Nitidezza')" (click)="$event.stopPropagation()" (change)="setGroupEnabled('sharpening', $any($event.target).checked)"></summary>
+          <fieldset class="me-panel-body me-group-fields" [disabled]="!state.enabledGroups.sharpening">
+            <label class="me-slider" *ngFor="let item of sharpeningControls">
+              <span>{{ tr(item.label) }}<small *ngIf="item.field === 'radius'"> · px</small></span>
+              <input type="range" [min]="item.min" [max]="item.max" [step]="item.step" [ngModel]="state.sharpening[item.field]"
+                [attr.aria-label]="tr(item.label)"
+                (ngModelChange)="changeSharpening(item.field, $event)" (dblclick)="resetSharpeningSlider(item.field)">
+              <input class="me-value" type="number" [attr.aria-label]="tr('Valore') + ' ' + tr(item.label)" [value]="state.sharpening[item.field]"
+                [step]="item.step" (change)="commitSharpening($event, item.field, item.min, item.max)">
+            </label>
+            <div class="me-presets"><button type="button" (click)="resetSharpening()">{{ tr('Ripristina nitidezza') }}</button></div>
+          </fieldset>
+        </details>
+        <details class="me-panel" [class.me-panel-off]="!state.enabledGroups.lens" (toggle)="loadLensCatalogue()">
+          <summary>{{ tr('Correzione obiettivo') }}<input class="me-group-toggle" type="checkbox" [checked]="state.enabledGroups.lens" [attr.aria-label]="tr('Attiva gruppo') + ': ' + tr('Correzione obiettivo')" (click)="$event.stopPropagation()" (change)="setGroupEnabled('lens', $any($event.target).checked)"></summary>
+          <fieldset class="me-panel-body me-group-fields" [disabled]="!state.enabledGroups.lens">
+            <p class="me-hint" *ngIf="lensCatalogueLoading">{{ tr('Caricamento profili…') }}</p>
+            <div class="me-presets" *ngIf="lensCatalogueError">
+              <span class="me-error">{{ tr('Impossibile caricare i profili obiettivo.') }}</span>
+              <button type="button" (click)="loadLensCatalogue()">{{ tr('Riprova') }}</button>
+            </div>
+            <div class="me-profile" *ngIf="lensCatalogue">
+              <p class="me-hint" *ngIf="metadataDetected">{{ tr('Dati fotografici rilevati dai metadati') }} · {{ selectedCamera?.display || selectedCamera?.label }}</p>
+              <p class="me-hint" *ngIf="metadataDetected && !selectedLens && cameraMetadata?.lens_model">{{ tr('Obiettivo indicato nei metadati') }} · {{ cameraMetadata?.lens_model }}</p>
+              <div class="me-presets" *ngIf="state.lensProfile && !selectedLens">
+                <span class="me-hint">{{ tr('Profilo obiettivo salvato attivo') }}</span>
+                <button type="button" (click)="removeLensProfile()">{{ tr('Rimuovi profilo obiettivo') }}</button>
+              </div>
+              <label>{{ tr('Cerca fotocamera') }}
+                <input type="search" [ngModel]="cameraSearch" [ngModelOptions]="{standalone: true}" (ngModelChange)="cameraSearch = $event; filterCameras()" [placeholder]="tr('Marca o modello')">
+              </label>
+              <label>{{ tr('Fotocamera') }}
+                <select size="5" [attr.aria-label]="tr('Fotocamera')" [ngModel]="selectedCamera" [ngModelOptions]="{standalone: true}" (ngModelChange)="selectCamera($event)">
+                  <option [ngValue]="null">{{ tr('Seleziona fotocamera') }}</option>
+                  <option *ngFor="let camera of filteredCameras" [ngValue]="camera">{{ camera.display || camera.label }}<ng-container *ngIf="camera.variant"> · {{ camera.variant }}</ng-container> · {{ camera.mount }} · {{ camera.crop }}×</option>
+                </select>
+              </label>
+              <p class="me-hint" *ngIf="!filteredCameras.length">{{ tr('Nessuna fotocamera trovata.') }}</p>
+              <ng-container *ngIf="selectedCamera">
+                <label>{{ tr('Cerca obiettivo') }}
+                  <input type="search" [ngModel]="lensSearch" [ngModelOptions]="{standalone: true}" (ngModelChange)="lensSearch = $event; filterLenses()" [placeholder]="tr('Marca o modello')">
+                </label>
+                <label>{{ tr('Obiettivo') }}
+                  <select size="5" [attr.aria-label]="tr('Obiettivo')" [ngModel]="selectedLens" [ngModelOptions]="{standalone: true}" (ngModelChange)="selectLens($event)">
+                    <option [ngValue]="null">{{ tr('Seleziona obiettivo') }}</option>
+                    <option *ngFor="let lens of filteredLenses" [ngValue]="lens">{{ lens.label }} · {{ lens.mounts.join(', ') }}</option>
+                  </select>
+                </label>
+                <p class="me-hint" *ngIf="!filteredLenses.length">{{ tr('Nessun obiettivo trovato.') }}</p>
+              </ng-container>
+              <ng-container *ngIf="selectedLens">
+                <label class="me-lens-option"><input type="checkbox" [ngModel]="lensEnabled" [ngModelOptions]="{standalone: true}" (ngModelChange)="lensEnabled = $event; updateLensProfile()">{{ tr('Applica profilo obiettivo') }}</label>
+                <label>{{ tr('Lunghezza focale (mm)') }}
+                  <input type="number" min="0.1" max="1000" step="0.1" [ngModel]="lensFocal" (ngModelChange)="lensFocal = $event; updateLensProfile()">
+                </label>
+                <p class="me-hint">{{ tr('Focali calibrate') }} · {{ focalRange }}</p>
+                <p class="me-hint" *ngIf="unlistedMount">{{ tr('Attacco non indicato tra quelli compatibili: verifica l’eventuale adattatore.') }}</p>
+                <p class="me-hint" *ngIf="focalOutsideCalibration">{{ tr('Fuori dalle focali calibrate viene usata la più vicina.') }}</p>
+                <p class="me-error" *ngIf="incompatibleLens">{{ tr('Il profilo non copre il sensore della fotocamera selezionata.') }}</p>
+                <p class="me-hint" *ngIf="lensEnabled && !incompatibleLens && !state.lensProfile">{{ tr('Inserisci la focale usata per lo scatto.') }}</p>
+                <p class="me-hint" *ngIf="state.lensProfile">{{ tr('Profilo applicato') }}</p>
+              </ng-container>
+            </div>
+            <label class="me-slider">
+              <span>{{ tr('Distorsione') }}</span>
+              <input type="range" min="-100" max="100" [ngModel]="state.lensDistortion"
+                [attr.aria-label]="tr('Distorsione')"
+                (ngModelChange)="changeLensDistortion($event)" (dblclick)="changeLensDistortion(0)">
+              <input class="me-value" type="number" [attr.aria-label]="tr('Valore') + ' ' + tr('Distorsione')" [value]="state.lensDistortion" (change)="commitLens($event)">
+            </label>
+            <div class="me-lens-scale"><span>{{ tr('Cuscinetto') }}</span><span>{{ tr('Barilotto') }}</span></div>
+            <label class="me-lens-option"><input type="checkbox" [(ngModel)]="showLensGrid">{{ tr('Mostra griglia di allineamento') }}</label>
+          </fieldset>
+        </details>
+        <details class="me-panel" [class.me-panel-off]="!state.enabledGroups.color" open>
+          <summary>{{ tr('Bilanciamento del bianco e colore') }}<input class="me-group-toggle" type="checkbox" [checked]="state.enabledGroups.color" [attr.aria-label]="tr('Attiva gruppo') + ': ' + tr('Bilanciamento del bianco e colore')" (click)="$event.stopPropagation()" (change)="setGroupEnabled('color', $any($event.target).checked)"></summary>
+          <fieldset class="me-panel-body me-group-fields" [disabled]="!state.enabledGroups.color">
+            <ng-container *ngFor="let item of colorControls" [ngTemplateOutlet]="gradeSlider" [ngTemplateOutletContext]="{ $implicit: item }"></ng-container>
+          </fieldset>
+        </details>
+        <details class="me-panel" [class.me-panel-off]="!state.enabledGroups.mixer">
+          <summary>{{ tr('Mixer colore') }}<input class="me-group-toggle" type="checkbox" [checked]="state.enabledGroups.mixer" [attr.aria-label]="tr('Attiva gruppo') + ': ' + tr('Mixer colore')" (click)="$event.stopPropagation()" (change)="setGroupEnabled('mixer', $any($event.target).checked)"></summary>
+          <fieldset class="me-panel-body me-group-fields" [disabled]="!state.enabledGroups.mixer">
+            <div class="me-swatches" role="group" [attr.aria-label]="tr('Colore da regolare')">
+              <button type="button" *ngFor="let band of bands" [style.--me-swatch]="band.color" [class.active]="activeBand.key === band.key"
+                [attr.aria-pressed]="activeBand.key === band.key" [attr.aria-label]="tr(band.label)" [title]="tr(band.label)"
+                (click)="activeBand = band"></button>
+            </div>
+            <span class="me-band-name">{{ tr(activeBand.label) }}</span>
+            <label class="me-slider" *ngFor="let item of mixerControls">
+              <span>{{ tr(item.label) }}</span>
+              <input type="range" min="-100" max="100" [ngModel]="mixValue(item.field)" [attr.aria-label]="tr(item.label)" [attr.data-tone]="item.field"
+                (ngModelChange)="changeMix(item.field, $event)" (dblclick)="changeMix(item.field, 0)">
+              <input class="me-value" type="number" [attr.aria-label]="tr('Valore') + ' ' + tr(item.label)" [value]="mixValue(item.field)" (change)="commitMix($event, item.field)">
+            </label>
+            <div class="me-presets"><button type="button" (click)="resetMix()">{{ tr('Ripristina questo colore') }}</button></div>
+          </fieldset>
+        </details>
+        <details class="me-panel" [class.me-panel-off]="!state.enabledGroups.orientation">
+          <summary>{{ tr('Orientamento') }}<input class="me-group-toggle" type="checkbox" [checked]="state.enabledGroups.orientation" [attr.aria-label]="tr('Attiva gruppo') + ': ' + tr('Orientamento')" (click)="$event.stopPropagation()" (change)="setGroupEnabled('orientation', $any($event.target).checked)"></summary>
+          <fieldset class="me-panel-body me-group-fields me-grid" [disabled]="!state.enabledGroups.orientation">
+            <label>{{ tr('Rotazione') }}
+              <select [(ngModel)]="state.rotation" (ngModelChange)="adjustmentsChanged()">
+                <option [ngValue]="0">{{ tr('Nessuna') }}</option><option [ngValue]="90">90°</option>
+                <option [ngValue]="180">180°</option><option [ngValue]="270">270°</option>
+              </select>
+            </label>
+            <label class="me-check"><input type="checkbox" [(ngModel)]="state.flipHorizontal" (ngModelChange)="adjustmentsChanged()">{{ tr('Specchia in orizzontale') }}</label>
+            <label class="me-check"><input type="checkbox" [(ngModel)]="state.flipVertical" (ngModelChange)="adjustmentsChanged()">{{ tr('Specchia in verticale') }}</label>
+          </fieldset>
+        </details>
+        <div class="me-presets me-reset"><button type="button" (click)="resetGrade()">{{ tr('Ripristina luce e colore') }}</button></div>
+      </fieldset>
+    </ng-container>
+  </div>
+
+  <ng-container *ngIf="tool === 'crop'">
+    <p class="me-hint">{{ tr('Trascina gli angoli per scegliere l’area da conservare.') }}</p>
+    <div class="me-presets">
+      <button type="button" (click)="resetCrop()" [disabled]="applying">{{ tr('Libero') }}</button>
+      <button type="button" *ngFor="let preset of ratios" (click)="ratio(preset.value)" [disabled]="applying">{{ preset.label }}</button>
+      <button type="button" (click)="resetCrop()" [disabled]="applying">{{ tr('Ripristina') }}</button>
+    </div>
+  </ng-container>
+
+  <ng-container *ngIf="tool === 'perspective'">
+    <p class="me-hint">{{ tr('Porta i quattro punti sugli angoli dell’opera: alto a sinistra, alto a destra, basso a destra, basso a sinistra. L’immagine verrà raddrizzata.') }}</p>
+    <div class="me-grid">
+      <label>{{ tr('Proporzioni del risultato') }}
+        <select [ngModel]="state.perspectiveMode" (ngModelChange)="setPerspectiveMode($event)" [disabled]="applying">
+          <option value="auto">{{ tr('Automatiche') }}</option>
+          <option value="artwork" *ngIf="state.artworkRatio">{{ tr('Misure dell’opera') }} · {{ artworkDimensions?.width_cm | number:'1.0-2' }} × {{ artworkDimensions?.height_cm | number:'1.0-2' }} cm</option>
+          <option value="custom">{{ tr('Personalizzate') }}</option>
+          <option *ngFor="let preset of ratios" [value]="preset.label">{{ preset.label }}</option>
+        </select>
+      </label>
+      <ng-container *ngIf="state.perspectiveMode === 'custom'">
+        <label>{{ tr('Larghezza opera') }}
+          <input type="number" step="any" min="0.01" [ngModel]="state.customWidth" (ngModelChange)="setCustomDimension('customWidth', $event)" [disabled]="applying">
+        </label>
+        <label>{{ tr('Altezza opera') }}
+          <input type="number" step="any" min="0.01" [ngModel]="state.customHeight" (ngModelChange)="setCustomDimension('customHeight', $event)" [disabled]="applying">
+        </label>
+      </ng-container>
+    </div>
+    <div class="me-presets"><button type="button" (click)="resetPerspective()" [disabled]="applying">{{ tr('Ripristina') }}</button></div>
+  </ng-container>
+
+  <p class="me-hint">{{ tr('L’immagine originale resta sempre conservata: ogni modifica crea una nuova versione.') }}</p>
+  <p class="me-error" role="alert" *ngIf="error">{{ tr(error) }}</p>
+  <div class="me-actions">
+    <button type="button" (click)="restartFromOriginal.emit()" [disabled]="applying || busy">{{ tr('Riparti dall’immagine originale') }}</button>
+    <button type="button" (click)="cancelled.emit()" [disabled]="applying">{{ tr('Annulla') }}</button>
+    <button type="button" (click)="preview()" [disabled]="busy || applying || lensPending || !previewFn">{{ busy ? tr('Elaborazione…') : tr('Anteprima') }}</button>
+    <button type="button" class="primary" (click)="apply()" [disabled]="busy || applying || lensPending">{{ applying ? tr('Elaborazione…') : tr('Applica modifiche') }}</button>
+  </div>
+</div>

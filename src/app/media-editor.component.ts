@@ -1,211 +1,711 @@
 import { CommonModule } from '@angular/common';
-import { ChangeDetectorRef, Component, ElementRef, EventEmitter, Input, OnChanges, Output, SimpleChanges, ViewChild, ViewEncapsulation } from '@angular/core';
+import { ChangeDetectorRef, Component, ElementRef, EventEmitter, Input, OnChanges, OnDestroy, Output, SimpleChanges, ViewChild, ViewEncapsulation } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { api } from './api';
 import { AppLanguage, translate } from './i18n';
 import {
-  adjustmentFilter, adjustmentTransform, buildOperations, cropChanged, cropForRatio, defaultCrop, defaultPerspective,
-  emptyEditState, moveCropCorner, perspectiveChanged, clamp01, type EditorTool, type EditState, type PerspectiveMode
+  buildOperations, clamp01, clampPan, cropForRatio, defaultCrop, defaultPerspective, defaultSharpening, defaultEffects, emptyEditState,
+  lensOperations, moveCropCorner, neutralColorMix, neutralGrade, readAdjustments, readSnapshot, zoomAt,
+  type ArtworkDimensions, type ColorMixControl, type EditorResult, type EditorSnapshot, type EditorTool, type EditState, type GradeControl, type PerspectiveMode, type Pt, type PhotoAdjustments, type PhotoGroup,
 } from './image-edit';
-import type { EditOperation, PreviewData } from './models';
+import type { ColorBand, EditOperation, PhotoCameraMetadata, PhotoEffects, PhotoSharpening, PreviewData } from './models';
+import { cameraMounts, lensesForCamera, matchPhotoMetadata, matchesLensSearch, profileAtFocal, readLensSelection, type LensCamera, type LensCatalogue, type LensEntry, type LensSelection } from './lens-profiles';
 
-/**
- * Image editor: crop, perspective correction and light / colour adjustments on a picture.
- * It only collects what the user wants; the native engine applies it (and creates a new version).
- */
+type Drag = { kind: 'pan'; id: number; anchor: Pt } | { kind: 'crop' | 'perspective'; id: number; index: number; offset: Pt };
+type LivePreview = { version: number; operations: EditOperation[]; maxSide: number } &
+  ({ kind: 'adjust' } | { kind: 'lens'; key: string });
+
+const STAGE_PADDING = 12;
+const COLOR_PREVIEW_DELAY = 150;
+const MAX_ZOOM = 8;
+
 @Component({
   selector: 'rp-media-editor',
   standalone: true,
   imports: [CommonModule, FormsModule],
   encapsulation: ViewEncapsulation.None,
-  styles: [`
-    .me{display:grid;gap:12px}
-    .me-tools{display:flex;gap:6px;flex-wrap:wrap}
-    .me-tools button,.me-presets button,.me-actions button{font:inherit;font-size:12px;padding:7px 12px;border:1px solid #d9ddd5;border-radius:8px;background:#fff;cursor:pointer;color:#33433b}
-    .me-tools button.active{background:#263f3c;border-color:#263f3c;color:#fff}
-    .me-stage{display:grid;place-items:center;background:#1f2623;border-radius:10px;padding:12px;min-height:220px}
-    .me-frame{position:relative;max-width:100%;line-height:0;user-select:none;touch-action:none}
-    .me-frame img{display:block;max-width:100%;max-height:52vh;pointer-events:none}
-    .me-crop{position:absolute;border:2px solid #fff;box-shadow:0 0 0 9999px rgba(0,0,0,.45);pointer-events:none}
-    .me-handle{position:absolute;width:22px;height:22px;margin:-11px 0 0 -11px;border-radius:50%;border:2px solid #fff;background:#3f7d68;cursor:grab;padding:0;color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center;touch-action:none}
-    .me-handle:active{cursor:grabbing}
-    .me-svg{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
-    .me-svg polygon{fill:rgba(63,125,104,.18);stroke:#fff;stroke-width:.5;vector-effect:non-scaling-stroke}
-    .me-svg line{stroke:rgba(255,255,255,.55);stroke-width:.3;vector-effect:non-scaling-stroke}
-    .me-badge{position:absolute;top:8px;left:8px;background:#000b;color:#fff;font-size:12px;padding:5px 10px;border-radius:99px;display:flex;gap:8px;align-items:center;line-height:1.2}
-    .me-badge button{border:0;background:transparent;color:#fff;text-decoration:underline;cursor:pointer;font-size:12px}
-    .me-hint{font-size:12px;color:#66756d;margin:0}
-    .me-presets{display:flex;gap:6px;flex-wrap:wrap}
-    .me-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
-    .me-grid label{display:grid;gap:4px;font-size:12px;font-weight:600;color:#4d5f56}
-    .me-grid input[type=range]{width:100%}
-    .me-grid select,.me-grid input[type=number]{font:inherit;padding:7px 9px;border:1px solid #d9ddd5;border-radius:8px;background:#fff}
-    .me-actions{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap}
-    .me-actions .primary{background:#263f3c;color:#fff;border-color:#263f3c}
-    .me-error{color:#a3382c;font-size:12px;margin:0}
-  `],
-  template: `
-    <div class="me">
-      <div class="me-tools" role="tablist">
-        <button type="button" [class.active]="tool === 'crop'" (click)="setTool('crop')">{{ tr('Ritaglia') }}</button>
-        <button type="button" [class.active]="tool === 'perspective'" (click)="setTool('perspective')">{{ tr('Correggi prospettiva') }}</button>
-        <button type="button" [class.active]="tool === 'adjust'" (click)="setTool('adjust')">{{ tr('Luce e colore') }}</button>
-      </div>
-
-      <div class="me-stage">
-        <div class="me-frame" #frame>
-          <img [src]="resultPreview?.data_url || src" [alt]="tr('Anteprima')" draggable="false"
-            [style.filter]="tool === 'adjust' && !resultPreview ? filter : null"
-            [style.transform]="tool === 'adjust' && !resultPreview ? transform : null">
-          <ng-container *ngIf="!resultPreview">
-            <ng-container *ngIf="tool === 'crop'">
-              <div class="me-crop" [style.left.%]="state.crop.x * 100" [style.top.%]="state.crop.y * 100"
-                [style.width.%]="state.crop.width * 100" [style.height.%]="state.crop.height * 100"></div>
-              <button type="button" class="me-handle" *ngFor="let corner of corners"
-                [style.left.%]="(corner === 0 || corner === 3 ? state.crop.x : state.crop.x + state.crop.width) * 100"
-                [style.top.%]="(corner < 2 ? state.crop.y : state.crop.y + state.crop.height) * 100"
-                [attr.aria-label]="tr('Angolo di ritaglio') + ' ' + (corner + 1)"
-                (pointerdown)="startDrag($event, 'crop', corner)" (pointermove)="moveDrag($event)" (pointerup)="stopDrag($event)" (pointercancel)="stopDrag($event)"></button>
-            </ng-container>
-            <ng-container *ngIf="tool === 'perspective'">
-              <svg class="me-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
-                <polygon [attr.points]="polygon"></polygon>
-                <line *ngFor="let l of gridLines" [attr.x1]="l.x1" [attr.y1]="l.y1" [attr.x2]="l.x2" [attr.y2]="l.y2"></line>
-              </svg>
-              <button type="button" class="me-handle" *ngFor="let p of state.perspective; let i = index"
-                [style.left.%]="p.x * 100" [style.top.%]="p.y * 100" [attr.aria-label]="tr('Punto') + ' ' + (i + 1)"
-                (pointerdown)="startDrag($event, 'perspective', i)" (pointermove)="moveDrag($event)" (pointerup)="stopDrag($event)" (pointercancel)="stopDrag($event)">{{ i + 1 }}</button>
-            </ng-container>
-          </ng-container>
-          <div class="me-badge" *ngIf="resultPreview"><span>{{ tr('Anteprima del risultato') }}</span>
-            <button type="button" (click)="resultPreview = null">{{ tr('Torna alla modifica') }}</button></div>
-        </div>
-      </div>
-
-      <ng-container *ngIf="tool === 'crop'">
-        <p class="me-hint">{{ tr('Trascina gli angoli per scegliere l’area da conservare.') }}</p>
-        <div class="me-presets">
-          <button type="button" (click)="state.crop = defaultCropBox()">{{ tr('Libero') }}</button>
-          <button type="button" (click)="ratio(1)">1:1</button><button type="button" (click)="ratio(4 / 5)">4:5</button>
-          <button type="button" (click)="ratio(3 / 2)">3:2</button><button type="button" (click)="ratio(16 / 9)">16:9</button>
-          <button type="button" (click)="state.crop = defaultCropBox()">{{ tr('Ripristina') }}</button>
-        </div>
-      </ng-container>
-
-      <ng-container *ngIf="tool === 'perspective'">
-        <p class="me-hint">{{ tr('Porta i quattro punti sugli angoli dell’opera: alto a sinistra, alto a destra, basso a destra, basso a sinistra. L’immagine verrà raddrizzata.') }}</p>
-        <div class="me-grid">
-          <label>{{ tr('Proporzioni del risultato') }}
-            <select [(ngModel)]="state.perspectiveMode">
-              <option value="auto">{{ tr('Automatiche') }}</option><option value="custom">{{ tr('Misure dell’opera') }}</option>
-              <option value="1:1">1:1</option><option value="4:5">4:5</option><option value="3:2">3:2</option><option value="16:9">16:9</option></select></label>
-          <ng-container *ngIf="state.perspectiveMode === 'custom'">
-            <label>{{ tr('Larghezza opera') }}<input type="number" min="0.1" step="0.1" [(ngModel)]="state.customWidth"></label>
-            <label>{{ tr('Altezza opera') }}<input type="number" min="0.1" step="0.1" [(ngModel)]="state.customHeight"></label>
-          </ng-container>
-        </div>
-        <div class="me-presets"><button type="button" (click)="resetPerspective()">{{ tr('Ripristina') }}</button></div>
-      </ng-container>
-
-      <div class="me-grid" *ngIf="tool === 'adjust'">
-        <label>{{ tr('Rotazione') }}
-          <select [(ngModel)]="state.rotation"><option [ngValue]="0">{{ tr('Nessuna') }}</option><option [ngValue]="90">90°</option><option [ngValue]="180">180°</option><option [ngValue]="270">270°</option></select></label>
-        <label><span><input type="checkbox" [(ngModel)]="state.flipHorizontal"> {{ tr('Specchia in orizzontale') }}</span></label>
-        <label><span><input type="checkbox" [(ngModel)]="state.flipVertical"> {{ tr('Specchia in verticale') }}</span></label>
-        <label>{{ tr('Esposizione') }} ({{ state.exposure }})<input type="range" min="-80" max="100" [(ngModel)]="state.exposure"></label>
-        <label>{{ tr('Contrasto') }} ({{ state.contrast }})<input type="range" min="-80" max="100" [(ngModel)]="state.contrast"></label>
-        <label>{{ tr('Saturazione') }} ({{ state.saturation }})<input type="range" min="-100" max="100" [(ngModel)]="state.saturation"></label>
-      </div>
-
-      <p class="me-hint">{{ tr('L’immagine originale resta sempre conservata: ogni modifica crea una nuova versione.') }}</p>
-      <p class="me-error" *ngIf="error">{{ tr(error) }}</p>
-      <div class="me-actions">
-        <button type="button" (click)="cancelled.emit()">{{ tr('Annulla') }}</button>
-        <button type="button" (click)="preview()" [disabled]="busy || !previewFn">{{ busy ? tr('Elaborazione…') : tr('Anteprima') }}</button>
-        <button type="button" class="primary" (click)="apply()" [disabled]="busy">{{ tr('Applica modifiche') }}</button>
-      </div>
-    </div>`
+  templateUrl: './media-editor.component.html',
+  styleUrl: './media-editor.component.css',
 })
-export class MediaEditorComponent implements OnChanges {
-  /** The picture to edit, as a data URL (a reduced copy is enough). */
+export class MediaEditorComponent implements OnChanges, OnDestroy {
   @Input({ required: true }) src!: string;
-  /** Pixel size of the full picture (used for aspect ratios). */
   @Input() imageWidth = 1;
   @Input() imageHeight = 1;
+  @Input() artworkDimensions: ArtworkDimensions | null = null;
   @Input() language: AppLanguage = 'it';
-  /** Renders the result of the edits for the preview button. */
-  @Input() previewFn: ((operations: EditOperation[]) => Promise<PreviewData>) | null = null;
-  @Output() applied = new EventEmitter<EditOperation[]>();
+  @Input() applying = false;
+  @Input() previewFn: ((operations: EditOperation[], maxSide?: number) => Promise<PreviewData>) | null = null;
+  @Input() initialSnapshot: EditorSnapshot | null = null;
+  @Input() cameraMetadata: PhotoCameraMetadata | null = null;
+  @Input() sessionToken: unknown = null;
+  @Input() canRestoreSource = false;
+  @Input() legacySources: { id: string; number: number; original: boolean }[] = [];
+  @Output() applied = new EventEmitter<EditorResult>();
+  @Output() restartFromOriginal = new EventEmitter<void>();
+  @Output() recoverLegacy = new EventEmitter<string>();
   @Output() cancelled = new EventEmitter<void>();
-  @ViewChild('frame') frame?: ElementRef<HTMLElement>;
+  @ViewChild('stage') stage!: ElementRef<HTMLElement>;
+  @ViewChild('frame') frame!: ElementRef<HTMLElement>;
+
+  readonly tools: { key: EditorTool; label: string }[] = [
+    { key: 'crop', label: 'Ritaglia' }, { key: 'perspective', label: 'Correggi prospettiva' },
+    { key: 'adjust', label: 'Regolazioni foto' },
+  ];
+  readonly corners = [0, 1, 2, 3];
+  readonly ratios = [
+    { label: '1:1', value: 1 }, { label: '4:5', value: 4 / 5 }, { label: '3:2', value: 3 / 2 }, { label: '16:9', value: 16 / 9 },
+  ];
+  readonly toneControls: { field: GradeControl; label: string }[] = [
+    { field: 'exposure', label: 'Esposizione' }, { field: 'contrast', label: 'Contrasto' },
+    { field: 'highlights', label: 'Alte luci' }, { field: 'shadows', label: 'Ombre' },
+    { field: 'whites', label: 'Bianchi' }, { field: 'blacks', label: 'Neri' },
+  ];
+  readonly colorControls: { field: GradeControl; label: string }[] = [
+    { field: 'temperature', label: 'Temperatura' }, { field: 'tint', label: 'Tinta' },
+    { field: 'vibrance', label: 'Vividezza' }, { field: 'saturation', label: 'Saturazione' },
+  ];
+  readonly bands: { key: ColorBand; label: string; color: string }[] = [
+    { key: 'red', label: 'Rosso', color: '#cf4548' },
+    { key: 'orange', label: 'Arancione', color: '#df7c35' },
+    { key: 'yellow', label: 'Giallo', color: '#dbaf34' },
+    { key: 'green', label: 'Verde', color: '#63924b' },
+    { key: 'aqua', label: 'Acquamarina', color: '#3a9d97' },
+    { key: 'blue', label: 'Blu', color: '#4c77c6' },
+    { key: 'purple', label: 'Viola', color: '#8663ad' },
+    { key: 'magenta', label: 'Magenta', color: '#bd5892' },
+  ];
+  readonly mixerControls: { field: ColorMixControl; label: string }[] = [
+    { field: 'hue', label: 'Tonalità' }, { field: 'saturation', label: 'Saturazione' },
+    { field: 'luminance', label: 'Luminanza' },
+  ];
+  readonly sharpeningControls: { field: keyof PhotoSharpening; label: string; min: number; max: number; step: number }[] = [
+    { field: 'amount', label: 'Quantità', min: 0, max: 150, step: 1 },
+    { field: 'radius', label: 'Raggio', min: 0.5, max: 3, step: 0.1 },
+    { field: 'detail', label: 'Dettaglio', min: 0, max: 100, step: 1 },
+    { field: 'masking', label: 'Mascheratura', min: 0, max: 100, step: 1 },
+  ];
+  readonly effectControls: { field: keyof PhotoEffects; label: string; min: number }[] = [
+    { field: 'texture', label: 'Texture', min: -100 },
+    { field: 'clarity', label: 'Chiarezza', min: -100 },
+    { field: 'dehaze', label: 'Rimozione foschia', min: -100 },
+    { field: 'noise', label: 'Riduzione rumore', min: 0 },
+    { field: 'moire', label: 'Moiré', min: 0 },
+  ];
+  readonly legacyControls: { field: 'exposure' | 'contrast' | 'saturation'; label: string }[] = [
+    { field: 'exposure', label: 'Esposizione' }, { field: 'contrast', label: 'Contrasto' }, { field: 'saturation', label: 'Saturazione' },
+  ];
+  readonly builtinPresets: { id: string; label: string; settings: Partial<PhotoAdjustments> }[] = [
+    { id: 'builtin:neutral', label: 'Riproduzione neutra', settings: { mixerVersion: 2, sharpening: { amount: 40, radius: 1, detail: 25, masking: 35 } } },
+    { id: 'builtin:soft', label: 'Luce morbida', settings: { mixerVersion: 2, grade: { ...neutralGrade(), highlights: -12, shadows: 12, contrast: -5 }, sharpening: { amount: 35, radius: 1, detail: 25, masking: 30 } } },
+    { id: 'builtin:detail', label: 'Dettagli accentuati', settings: { mixerVersion: 2, effects: { ...defaultEffects(), texture: 18, clarity: 8 }, sharpening: { amount: 65, radius: 1, detail: 35, masking: 45 } } },
+    { id: 'builtin:mono', label: 'Bianco e nero', settings: { mixerVersion: 2, grade: { ...neutralGrade(), saturation: -100, contrast: 8 }, sharpening: { amount: 45, radius: 1, detail: 25, masking: 30 } } },
+  ];
 
   tool: EditorTool = 'crop';
   state: EditState = emptyEditState();
-  readonly corners = [0, 1, 2, 3];
+  zoom = 1;
+  pan: Pt = { x: 0, y: 0 };
+  activeBand = this.bands[0];
   resultPreview: PreviewData | null = null;
+  colorPreview: PreviewData | null = null;
+  showLensGrid = false;
+  lensCatalogue: LensCatalogue | null = null;
+  lensCatalogueLoading = false;
+  lensCatalogueError = false;
+  cameraSearch = '';
+  lensSearch = '';
+  filteredCameras: LensCamera[] = [];
+  filteredLenses: LensEntry[] = [];
+  selectedCamera: LensCamera | null = null;
+  selectedLens: LensEntry | null = null;
+  lensFocal: number | null = null;
+  lensEnabled = true;
+  metadataDetected = false;
+  photoPresets: { id: string; name: string; settings: unknown }[] = [];
+  selectedPreset = '';
+  presetName = '';
+  presetMessage = '';
+  presetBusy = false;
+  selectedLegacySource = '';
+  showOriginal = false;
+  previewUpdating = false;
   error = '';
   busy = false;
-  private drag: { kind: 'crop' | 'perspective'; index: number } | null = null;
+
+  private drag: Drag | null = null;
+  private lensPreview: { key: string; image: PreviewData } | null = null;
+  private pendingLensSelection: LensSelection | null = null;
+  private pendingPhotoMetadata: PhotoCameraMetadata | null = null;
+  private metadataFocal: number | null = null;
+  private previewVersion = 0;
+  private liveTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingLive: LivePreview | null = null;
+  private liveInFlight = false;
+  private destroyed = false;
 
   constructor(private readonly change: ChangeDetectorRef) {}
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (changes['src']) { this.state = emptyEditState(); this.resultPreview = null; this.error = ''; this.tool = 'crop'; }
+    if (!changes['src'] && !changes['sessionToken']) return;
+    const restored = readSnapshot(this.initialSnapshot, this.artworkDimensions);
+    this.state = restored?.state ?? emptyEditState(this.artworkDimensions);
+    this.clearPreview();
+    this.cancelLive();
+    this.colorPreview = null;
+    this.lensPreview = null;
+    this.pendingLensSelection = restored?.lensSelection ?? null;
+    this.pendingPhotoMetadata = restored ? null : this.cameraMetadata;
+    this.metadataFocal = this.pendingPhotoMetadata?.focal_length ?? null;
+    this.selectedCamera = null;
+    this.selectedLens = null;
+    this.cameraSearch = '';
+    this.lensSearch = '';
+    this.lensFocal = null;
+    this.lensEnabled = restored?.lensSelection ? !!this.state.lensProfile : true;
+    this.metadataDetected = false;
+    this.selectedLegacySource = '';
+    this.filteredCameras = this.lensCatalogue?.cameras ?? [];
+    this.filteredLenses = [];
+    this.showLensGrid = false;
+    this.showOriginal = false;
+    this.tool = restored?.tool ?? 'crop';
+    this.zoom = 1;
+    this.pan = { x: 0, y: 0 };
+    this.activeBand = this.bands[0];
+    this.drag = null;
+    this.restoreLensSelection();
+    if (this.pendingPhotoMetadata?.model) void this.loadLensCatalogue();
+    if (restored) { this.scheduleLive(); if (this.tool === 'adjust') void this.loadPhotoPresets(); }
+  }
+
+  ngOnDestroy(): void {
+    this.destroyed = true;
+    this.cancelLive();
   }
 
   tr(key: string): string { return translate(key, this.language); }
-  defaultCropBox() { return defaultCrop(); }
-  get filter(): string { return adjustmentFilter(this.state); }
-  get transform(): string { return adjustmentTransform(this.state); }
-  setTool(tool: EditorTool): void { this.tool = tool; this.resultPreview = null; }
-  ratio(value: number): void { this.state.crop = cropForRatio(value, this.imageWidth, this.imageHeight); }
-  resetPerspective(): void { this.state.perspective = defaultPerspective(); this.state.perspectiveMode = 'auto'; }
 
-  get polygon(): string { return this.state.perspective.map(p => `${p.x * 100},${p.y * 100}`).join(' '); }
+  private get lensKey(): string { return JSON.stringify(lensOperations(this.state)); }
+  private get correctedInput(): PreviewData | null {
+    return this.lensPreview?.key === this.lensKey ? this.lensPreview.image : null;
+  }
+  get lensPending(): boolean { return this.tool !== 'adjust' && lensOperations(this.state).length > 0 && !this.correctedInput; }
+  get zoomable(): boolean { return !this.resultPreview && !this.lensPending; }
+  get editingGeometry(): boolean { return this.tool !== 'adjust' && this.zoomable; }
+  get panning(): boolean { return this.drag?.kind === 'pan'; }
+  get displayedPreview(): PreviewData | null {
+    if (this.tool === 'adjust' && this.showOriginal) return null;
+    return this.resultPreview ?? (this.tool === 'adjust' ? this.colorPreview : this.correctedInput);
+  }
+  get displayedAspectRatio(): number {
+    const preview = this.displayedPreview;
+    return (preview?.width ?? this.imageWidth) / (preview?.height ?? this.imageHeight);
+  }
+  get viewportTransform(): string | null {
+    return this.zoomable ? 'translate(' + this.pan.x + 'px, ' + this.pan.y + 'px) scale(' + this.zoom + ')' : null;
+  }
+  get zoomPercent(): number { return Math.round(this.zoom * 100); }
+  get canZoomIn(): boolean { return this.zoom < MAX_ZOOM; }
+  get polygon(): string { return this.state.perspective.map(point => (point.x * 100) + ',' + (point.y * 100)).join(' '); }
   get gridLines(): { x1: number; y1: number; x2: number; y2: number }[] {
     const [a, b, c, d] = this.state.perspective;
-    const mix = (p: { x: number; y: number }, q: { x: number; y: number }, t: number) => ({ x: (p.x + (q.x - p.x) * t) * 100, y: (p.y + (q.y - p.y) * t) * 100 });
+    const mix = (p: Pt, q: Pt, t: number) => ({ x: (p.x + (q.x - p.x) * t) * 100, y: (p.y + (q.y - p.y) * t) * 100 });
     return [1 / 3, 2 / 3].flatMap(t => {
       const top = mix(a, b, t), bottom = mix(d, c, t), left = mix(a, d, t), right = mix(b, c, t);
       return [{ x1: top.x, y1: top.y, x2: bottom.x, y2: bottom.y }, { x1: left.x, y1: left.y, x2: right.x, y2: right.y }];
     });
   }
 
-  startDrag(event: PointerEvent, kind: 'crop' | 'perspective', index: number): void {
-    (event.target as HTMLElement).setPointerCapture(event.pointerId);
-    this.drag = { kind, index };
+  setTool(tool: EditorTool): void {
+    if (tool === this.tool || this.applying) return;
+    if (tool === 'adjust' || this.tool === 'adjust') this.fitImage();
+    this.tool = tool;
+    if (tool === 'crop' || tool === 'perspective') this.state.geometryTool = tool;
+    if (tool === 'adjust') void this.loadPhotoPresets();
+    this.drag = null;
+    this.clearPreview();
+    this.showOriginal = false;
+    this.scheduleLive();
+  }
+
+  ratio(value: number): void {
+    this.state.crop = cropForRatio(value, this.imageWidth, this.imageHeight);
+    this.clearPreview();
+  }
+  resetCrop(): void {
+    this.state.crop = defaultCrop();
+    this.clearPreview();
+  }
+  setPerspectiveMode(mode: PerspectiveMode): void {
+    this.state.perspectiveMode = mode;
+    this.clearPreview();
+  }
+  setCustomDimension(key: 'customWidth' | 'customHeight', value: number | null): void {
+    this.state[key] = value;
+    this.clearPreview();
+  }
+  resetPerspective(): void {
+    const defaults = emptyEditState(this.artworkDimensions);
+    this.state.perspective = defaultPerspective();
+    this.state.perspectiveMode = defaults.perspectiveMode;
+    this.state.customWidth = defaults.customWidth;
+    this.state.customHeight = defaults.customHeight;
+    this.clearPreview();
+  }
+
+  private boundPan(pan: Pt, zoom: number): Pt {
+    const stage = this.stage.nativeElement;
+    const frame = this.frame.nativeElement;
+    return clampPan(pan, { width: frame.offsetWidth, height: frame.offsetHeight }, {
+      width: stage.clientWidth - 2 * STAGE_PADDING, height: stage.clientHeight - 2 * STAGE_PADDING,
+    }, zoom);
+  }
+  resizeViewport(): void {
+    if (this.zoomable && this.stage && this.frame) this.pan = this.boundPan(this.pan, this.zoom);
+  }
+  changeZoom(factor: number, anchor: Pt = { x: 0, y: 0 }): void {
+    if (!this.zoomable || this.applying) return;
+    const previousSize = this.livePreviewSize;
+    const next = Math.min(MAX_ZOOM, Math.max(1, this.zoom * factor));
+    this.pan = this.boundPan(zoomAt(this.pan, anchor, this.zoom, next), next);
+    this.zoom = next;
+    if (this.tool === 'adjust' && previousSize !== this.livePreviewSize) {
+      this.previewVersion++;
+      this.scheduleLive();
+    }
+  }
+  fitImage(): void {
+    this.zoom = 1;
+    this.pan = { x: 0, y: 0 };
+  }
+  zoomWithWheel(event: WheelEvent): void {
+    if (!this.zoomable || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    const rect = this.stage.nativeElement.getBoundingClientRect();
+    this.changeZoom(event.deltaY < 0 ? 1.2 : 1 / 1.2, {
+      x: event.clientX - rect.left - rect.width / 2,
+      y: event.clientY - rect.top - rect.height / 2,
+    });
+  }
+
+  private pointOnImage(event: PointerEvent): Pt {
+    const rect = this.frame.nativeElement.getBoundingClientRect();
+    return { x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height };
+  }
+  cornerPoint(kind: 'crop' | 'perspective', index: number): Pt {
+    if (kind === 'perspective') return this.state.perspective[index];
+    const { x, y, width, height } = this.state.crop;
+    return { x: index === 0 || index === 3 ? x : x + width, y: index < 2 ? y : y + height };
+  }
+  private moveCorner(kind: 'crop' | 'perspective', index: number, point: Pt): void {
+    if (kind === 'crop') this.state.crop = moveCropCorner(this.state.crop, index, point);
+    else this.state.perspective[index] = { x: clamp01(point.x), y: clamp01(point.y) };
+    this.clearPreview();
+  }
+  nudgeCorner(event: KeyboardEvent, kind: 'crop' | 'perspective', index: number): void {
+    const direction: Record<string, Pt> = {
+      ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 },
+      ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 },
+    };
+    const delta = direction[event.key];
+    if (!delta || this.applying) return;
+    event.preventDefault();
+    const point = this.cornerPoint(kind, index);
+    const step = event.shiftKey ? 10 : 1;
+    this.moveCorner(kind, index, { x: point.x + delta.x * step / this.imageWidth, y: point.y + delta.y * step / this.imageHeight });
+  }
+  startCorner(event: PointerEvent, kind: 'crop' | 'perspective', index: number): void {
+    if (event.button !== 0 || this.drag || this.applying) return;
+    event.stopPropagation();
+    const pointer = this.pointOnImage(event);
+    const point = this.cornerPoint(kind, index);
+    this.drag = { kind, id: event.pointerId, index, offset: { x: pointer.x - point.x, y: pointer.y - point.y } };
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  }
+  startPan(event: PointerEvent): void {
+    if (event.button !== 0 || this.drag || !this.zoomable || this.zoom <= 1 || this.applying) return;
+    this.drag = { kind: 'pan', id: event.pointerId, anchor: { x: event.clientX - this.pan.x, y: event.clientY - this.pan.y } };
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
     event.preventDefault();
   }
   moveDrag(event: PointerEvent): void {
-    if (!this.drag || !this.frame) return;
-    const rect = this.frame.nativeElement.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const point = { x: clamp01((event.clientX - rect.left) / rect.width), y: clamp01((event.clientY - rect.top) / rect.height) };
-    if (this.drag.kind === 'crop') this.state.crop = moveCropCorner(this.state.crop, this.drag.index, point);
-    else this.state.perspective = this.state.perspective.map((p, i) => i === this.drag!.index ? point : p);
+    const drag = this.drag;
+    if (!drag || drag.id !== event.pointerId) return;
+    if (drag.kind === 'pan') {
+      this.pan = this.boundPan({ x: event.clientX - drag.anchor.x, y: event.clientY - drag.anchor.y }, this.zoom);
+    } else {
+      const point = this.pointOnImage(event);
+      this.moveCorner(drag.kind, drag.index, { x: point.x - drag.offset.x, y: point.y - drag.offset.y });
+    }
   }
   stopDrag(event: PointerEvent): void {
-    if (!this.drag) return;
-    try { (event.target as HTMLElement).releasePointerCapture(event.pointerId); } catch { /* already released */ }
-    this.drag = null;
+    if (this.drag?.id === event.pointerId) this.drag = null;
+  }
+
+  gradeValue(field: GradeControl): number { return this.state.grade[field]; }
+  changeGrade(field: GradeControl, value: number): void {
+    this.state.grade[field] = value;
+    this.adjustmentsChanged();
+  }
+  mixValue(field: ColorMixControl): number {
+    return this.state.mixer[this.activeBand.key]?.[field] ?? 0;
+  }
+  changeMix(field: ColorMixControl, value: number): void {
+    this.state.mixerVersion = 2;
+    const band = this.activeBand.key;
+    const mix = this.state.mixer[band] ?? neutralColorMix();
+    mix[field] = value;
+    this.state.mixer[band] = mix;
+    this.adjustmentsChanged();
+  }
+  resetMix(): void {
+    this.state.mixerVersion = 2;
+    delete this.state.mixer[this.activeBand.key];
+    this.adjustmentsChanged();
+  }
+  resetGrade(): void {
+    this.state.grade = neutralGrade();
+    this.state.legacyAdjust = null;
+    this.state.mixer = {};
+    this.state.mixerVersion = 2;
+    this.adjustmentsChanged();
+  }
+  changeSharpening(field: keyof PhotoSharpening, value: number): void {
+    this.state.sharpening[field] = value;
+    this.adjustmentsChanged();
+  }
+  resetSharpeningSlider(field: keyof PhotoSharpening): void {
+    this.changeSharpening(field, defaultSharpening()[field]);
+  }
+  resetSharpening(): void {
+    this.state.sharpening = defaultSharpening();
+    this.adjustmentsChanged();
+  }
+  changeEffect(field: keyof PhotoEffects, value: number): void {
+    this.state.effects[field] = value;
+    this.adjustmentsChanged();
+  }
+  resetEffects(): void {
+    this.state.effects = defaultEffects();
+    this.adjustmentsChanged();
+  }
+  private currentAdjustments(): PhotoAdjustments {
+    const { grade, legacyAdjust, mixer, mixerVersion, sharpening, effects, lensProfile, lensDistortion, enabledGroups } = this.state;
+    return { grade, legacyAdjust, mixer, mixerVersion, sharpening, effects, lensProfile, lensDistortion, enabledGroups };
+  }
+  async loadPhotoPresets(): Promise<void> {
+    try { this.photoPresets = await api.photoPresetList(); }
+    catch (error) { this.error = typeof error === 'string' ? error : 'Operazione non riuscita'; }
+    if (!this.destroyed) this.change.detectChanges();
+  }
+  async savePhotoPreset(): Promise<void> {
+    if (this.presetBusy || !this.presetName.trim()) return;
+    this.presetBusy = true; this.presetMessage = ''; this.error = '';
+    try {
+      await api.photoPresetSave(this.presetName.trim(), { ...this.currentAdjustments(), lensSelection: this.currentLensSelection() });
+      await this.loadPhotoPresets();
+      this.selectedPreset = this.photoPresets.find(item => item.name === this.presetName.trim())?.id ?? '';
+      this.presetName = '';
+      this.presetMessage = 'Profilo salvato';
+    } catch (error) { this.error = typeof error === 'string' ? error : 'Operazione non riuscita'; }
+    finally { this.presetBusy = false; if (!this.destroyed) this.change.detectChanges(); }
+  }
+  get isBuiltinPreset(): boolean { return this.builtinPresets.some(item => item.id === this.selectedPreset); }
+  applyPhotoPreset(): void {
+    const builtin = this.builtinPresets.find(item => item.id === this.selectedPreset);
+    const preset = builtin ?? this.photoPresets.find(item => item.id === this.selectedPreset);
+    const settings = readAdjustments(preset?.settings);
+    if (!settings) { this.error = 'Profilo non valido'; return; }
+    const optics = { lensProfile: this.state.lensProfile, lensDistortion: this.state.lensDistortion };
+    const previousGroups = this.state.enabledGroups;
+    Object.assign(this.state, settings);
+    // Presets do not change the photograph's geometry; keep the orientation switch too.
+    this.state.enabledGroups.orientation = previousGroups.orientation;
+    if (builtin) {
+      Object.assign(this.state, optics);
+      this.state.enabledGroups.lens = previousGroups.lens;
+    } else {
+      this.selectedCamera = null; this.selectedLens = null; this.lensFocal = null;
+      this.cameraSearch = ''; this.lensSearch = '';
+      this.pendingLensSelection = readLensSelection((preset?.settings as { lensSelection?: unknown })?.lensSelection);
+      this.lensEnabled = this.pendingLensSelection ? !!settings.lensProfile : true;
+      this.metadataDetected = false;
+      this.restoreLensSelection();
+      this.filterCameras();
+    }
+    this.presetMessage = 'Profilo applicato';
+    this.adjustmentsChanged();
+  }
+  async deletePhotoPreset(): Promise<void> {
+    if (this.presetBusy || !this.selectedPreset || this.isBuiltinPreset) return;
+    this.presetBusy = true; this.presetMessage = ''; this.error = '';
+    try {
+      await api.photoPresetDelete(this.selectedPreset);
+      this.selectedPreset = '';
+      await this.loadPhotoPresets();
+      this.presetMessage = 'Profilo eliminato';
+    } catch (error) { this.error = typeof error === 'string' ? error : 'Operazione non riuscita'; }
+    finally { this.presetBusy = false; if (!this.destroyed) this.change.detectChanges(); }
+  }
+  removeLensProfile(): void {
+    this.selectedLens = null; this.lensFocal = null; this.state.lensProfile = null; this.pendingLensSelection = null;
+    this.adjustmentsChanged();
+  }
+
+  commitNumber(event: Event, current: number, min: number, max: number, update: (value: number) => void): void {
+    const input = event.target as HTMLInputElement;
+    const parsed = input.value.trim() ? Number(input.value) : current;
+    const value = Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : current;
+    input.value = String(value);
+    update(value);
+  }
+  commitGrade(event: Event, field: GradeControl): void {
+    const exposure = field === 'exposure';
+    this.commitNumber(event, this.gradeValue(field) / (exposure ? 100 : 1), exposure ? -3 : -100, exposure ? 3 : 100,
+      value => this.changeGrade(field, exposure ? Math.round(value * 100) : Math.round(value)));
+  }
+  commitSharpening(event: Event, field: keyof PhotoSharpening, min: number, max: number): void {
+    this.commitNumber(event, this.state.sharpening[field], min, max, value => this.changeSharpening(field, field === 'radius' ? value : Math.round(value)));
+  }
+  commitEffect(event: Event, field: keyof PhotoEffects, min: number): void {
+    this.commitNumber(event, this.state.effects[field], min, 100, value => this.changeEffect(field, Math.round(value)));
+  }
+  commitMix(event: Event, field: ColorMixControl): void {
+    this.commitNumber(event, this.mixValue(field), -100, 100, value => this.changeMix(field, Math.round(value)));
+  }
+  commitLens(event: Event): void {
+    this.commitNumber(event, this.state.lensDistortion, -100, 100, value => this.changeLensDistortion(Math.round(value)));
+  }
+  changeLegacy(field: 'exposure' | 'contrast' | 'saturation', value: number): void {
+    if (!this.state.legacyAdjust) return;
+    this.state.legacyAdjust[field] = value;
+    this.adjustmentsChanged();
+  }
+  commitLegacy(event: Event, field: 'exposure' | 'contrast' | 'saturation'): void {
+    this.commitNumber(event, this.state.legacyAdjust?.[field] ?? 0, -100, 100, value => this.changeLegacy(field, Math.round(value)));
+  }
+  changeLensDistortion(value: number): void {
+    this.state.lensDistortion = value;
+    this.adjustmentsChanged();
+  }
+  setGroupEnabled(group: PhotoGroup, enabled: boolean): void {
+    this.state.enabledGroups[group] = enabled;
+    this.adjustmentsChanged();
+  }
+
+  async loadLensCatalogue(): Promise<void> {
+    if (this.lensCatalogue) { this.applyPhotoMetadata(); return; }
+    if (this.lensCatalogueLoading) return;
+    this.lensCatalogueLoading = true;
+    this.lensCatalogueError = false;
+    try {
+      this.lensCatalogue = JSON.parse(await api.lensProfiles()) as LensCatalogue;
+      this.restoreLensSelection();
+      this.applyPhotoMetadata();
+      this.filterCameras();
+    } catch {
+      this.lensCatalogueError = true;
+    } finally {
+      this.lensCatalogueLoading = false;
+      if (!this.destroyed) this.change.detectChanges();
+    }
+  }
+
+  filterCameras(): void {
+    this.filteredCameras = (this.lensCatalogue?.cameras ?? []).filter(camera =>
+      matchesLensSearch(`${camera.label} ${camera.display ?? ''} ${camera.variant} ${camera.search} ${camera.mount}`, this.cameraSearch));
+  }
+  filterLenses(): void {
+    const catalogue = this.lensCatalogue, camera = this.selectedCamera;
+    if (!catalogue || !camera) { this.filteredLenses = []; return; }
+    this.filteredLenses = lensesForCamera(catalogue, camera, true).filter(lens =>
+      matchesLensSearch(`${lens.label} ${lens.search} ${lens.mounts.join(' ')}`, this.lensSearch));
+  }
+  selectCamera(camera: LensCamera | null): void {
+    this.pendingLensSelection = null;
+    this.pendingPhotoMetadata = null; this.metadataDetected = false; this.lensEnabled = true;
+    this.selectedCamera = camera;
+    this.selectedLens = null;
+    this.lensSearch = '';
+    this.lensFocal = null;
+    this.filterCameras();
+    this.filterLenses();
+    this.updateLensProfile();
+  }
+  selectLens(lens: LensEntry | null): void {
+    this.pendingLensSelection = null;
+    this.pendingPhotoMetadata = null; this.metadataDetected = false; this.lensEnabled = true;
+    this.selectedLens = lens;
+    this.lensFocal = lens ? (this.metadataFocal ?? (lens.samples[0].focal === lens.samples[lens.samples.length - 1].focal ? lens.samples[0].focal : null)) : null;
+    this.filterLenses();
+    this.updateLensProfile();
+  }
+  get focalRange(): string {
+    if (!this.selectedLens) return '';
+    const samples = this.selectedLens.samples;
+    return samples[0].focal === samples[samples.length - 1].focal
+      ? `${samples[0].focal} mm` : `${samples[0].focal}–${samples[samples.length - 1].focal} mm`;
+  }
+  get incompatibleLens(): boolean {
+    return !!this.selectedCamera && !!this.selectedLens && this.selectedCamera.crop / this.selectedLens.crop < 0.96;
+  }
+  get unlistedMount(): boolean {
+    if (!this.selectedCamera || !this.selectedLens || !this.lensCatalogue) return false;
+    const mounts = cameraMounts(this.selectedCamera, this.lensCatalogue);
+    return !this.selectedLens.mounts.some(mount => mounts.has(mount));
+  }
+  get focalOutsideCalibration(): boolean {
+    if (!this.selectedLens || this.lensFocal === null || this.lensFocal <= 0) return false;
+    const samples = this.selectedLens.samples;
+    return this.lensFocal < samples[0].focal || this.lensFocal > samples[samples.length - 1].focal;
+  }
+  updateLensProfile(): void {
+    const camera = this.selectedCamera, lens = this.selectedLens, focal = this.lensFocal;
+    this.state.lensProfile = this.lensEnabled && camera && lens && focal !== null ? profileAtFocal(camera, lens, focal) : null;
+    this.adjustmentsChanged();
+  }
+  private applyPhotoMetadata(): void {
+    const catalogue = this.lensCatalogue, metadata = this.pendingPhotoMetadata;
+    if (!catalogue || !metadata || this.selectedCamera || this.state.lensProfile) return;
+    this.pendingPhotoMetadata = null;
+    const match = matchPhotoMetadata(catalogue, metadata);
+    if (!match.camera) return;
+    this.selectedCamera = match.camera;
+    this.selectedLens = match.lens;
+    this.lensFocal = match.lens ? match.focal : null;
+    this.metadataDetected = true;
+    this.filterCameras();
+    this.filterLenses();
+    if (this.selectedLens && this.lensFocal !== null) this.updateLensProfile();
+  }
+  private currentLensSelection(): LensSelection | null {
+    const camera = this.selectedCamera, lens = this.selectedLens;
+    if (!camera || !lens) return this.pendingLensSelection;
+    return { camera: { label: camera.label, variant: camera.variant, mount: camera.mount, crop: camera.crop },
+      lens: { label: lens.label, mounts: [...lens.mounts], crop: lens.crop }, focal: this.lensFocal };
+  }
+  private restoreLensSelection(): void {
+    const catalogue = this.lensCatalogue, selection = this.pendingLensSelection;
+    if (!catalogue || !selection) return;
+    const camera = catalogue.cameras.find(item => item.label === selection.camera.label && item.variant === selection.camera.variant
+      && item.mount === selection.camera.mount && item.crop === selection.camera.crop);
+    const lens = catalogue.lenses.find(item => item.label === selection.lens.label && item.crop === selection.lens.crop
+      && item.mounts.join('|') === selection.lens.mounts.join('|'));
+    if (!camera || !lens) return;
+    this.selectedCamera = camera; this.selectedLens = lens; this.lensFocal = selection.focal;
+    this.pendingLensSelection = null;
+    this.filterCameras(); this.filterLenses();
+  }
+  retryLensPreview(): void {
+    this.clearPreview();
+    this.scheduleLive();
+  }
+  adjustmentsChanged(): void {
+    this.clearPreview();
+    this.showOriginal = false;
+    this.scheduleLive();
+  }
+
+  private clearPreview(): void {
+    this.previewVersion++;
+    this.resultPreview = null;
+    this.error = '';
+  }
+  private cancelLive(): void {
+    if (this.liveTimer !== null) clearTimeout(this.liveTimer);
+    this.liveTimer = null;
+    this.pendingLive = null;
+    this.previewUpdating = false;
+  }
+
+  private get livePreviewSize(): number { return this.zoom >= 2.5 ? 2200 : this.zoom >= 1.5 ? 1400 : 900; }
+
+  private scheduleLive(): void {
+    this.cancelLive();
+    if (!this.previewFn) return;
+    const version = this.previewVersion;
+    let request: LivePreview;
+    if (this.tool === 'adjust') {
+      const built = buildOperations(this.state);
+      if (!built.ok) {
+        this.colorPreview = null;
+        return;
+      }
+      request = { kind: 'adjust', version, operations: built.operations, maxSide: this.livePreviewSize };
+    } else {
+      const operations = lensOperations(this.state);
+      if (!operations.length || !this.lensPending) return;
+      request = { kind: 'lens', key: this.lensKey, version, operations, maxSide: 2400 };
+    }
+    this.previewUpdating = true;
+    this.liveTimer = setTimeout(() => {
+      this.liveTimer = null;
+      this.pendingLive = request;
+      void this.renderLive();
+    }, request.kind === 'adjust' ? COLOR_PREVIEW_DELAY : 0);
+  }
+  private async renderLive(): Promise<void> {
+    const request = this.pendingLive;
+    const render = this.previewFn;
+    if (this.liveInFlight || !request || !render) return;
+    this.pendingLive = null;
+    this.liveInFlight = true;
+    const isCurrent = () => !this.destroyed && request.version === this.previewVersion;
+    try {
+      const preview = await render(request.operations, request.maxSide);
+      if (isCurrent()) {
+        if (request.kind === 'lens') this.lensPreview = { key: request.key, image: preview };
+        else this.colorPreview = preview;
+      }
+    } catch (error) {
+      if (isCurrent()) this.error = typeof error === 'string' ? error : 'Operazione non riuscita';
+    } finally {
+      this.liveInFlight = false;
+      if (isCurrent()) {
+        this.previewUpdating = false;
+        this.change.detectChanges();
+      }
+      if (!this.destroyed && this.pendingLive) void this.renderLive();
+    }
   }
 
   async preview(): Promise<void> {
-    const built = buildOperations(this.state);
+    if (this.busy || this.applying || this.lensPending || !this.previewFn) return;
+    const built = buildOperations(this.state, this.tool);
     if (!built.ok) { this.error = built.error; return; }
-    if (!this.previewFn) return;
-    this.error = ''; this.busy = true;
-    try { this.resultPreview = await this.previewFn(built.operations); }
-    catch (e) { this.error = typeof e === 'string' ? e : 'Operazione non riuscita'; }
-    this.busy = false;
-    this.change.detectChanges();
+    this.clearPreview();
+    this.cancelLive();
+    this.showOriginal = false;
+    const version = this.previewVersion;
+    this.busy = true;
+    try {
+      const result = await this.previewFn(built.operations, this.state.sharpening.amount ? 2400 : undefined);
+      if (version === this.previewVersion && !this.destroyed) this.resultPreview = result;
+    } catch (error) {
+      if (version === this.previewVersion && !this.destroyed) this.error = typeof error === 'string' ? error : 'Operazione non riuscita';
+    } finally {
+      this.busy = false;
+      if (!this.destroyed) this.change.detectChanges();
+    }
+  }
+  leaveResult(): void {
+    this.resultPreview = null;
+    this.scheduleLive();
   }
   apply(): void {
-    const built = buildOperations(this.state);
-    if (!built.ok) { this.error = built.error; return; }
+    if (this.busy || this.applying || this.lensPending) return;
+    const built = buildOperations(this.state, this.tool);
+    if (!built.ok) {
+      if (built.error === 'Nessuna modifica da applicare' && Object.values(this.state.enabledGroups).some(enabled => !enabled)) {
+        this.error = '';
+        this.applied.emit({ operations: [], snapshot: structuredClone({ state: this.state, tool: this.tool, lensSelection: this.currentLensSelection(), preserve_empty: true }) });
+      } else if (built.error === 'Nessuna modifica da applicare' && this.canRestoreSource) {
+        this.error = '';
+        this.applied.emit({ operations: [], snapshot: structuredClone({ state: this.state, tool: this.tool, lensSelection: this.currentLensSelection() }) });
+      } else this.error = built.error;
+      return;
+    }
     this.error = '';
-    this.applied.emit(built.operations);
+    this.applied.emit({ operations: built.operations, snapshot: structuredClone({ state: this.state, tool: this.tool, lensSelection: this.currentLensSelection() }) });
   }
-  protected readonly cropChanged = cropChanged;
-  protected readonly perspectiveChanged = perspectiveChanged;
-  protected readonly modes: PerspectiveMode[] = ['auto', 'custom', '1:1', '4:5', '3:2', '16:9'];
 }

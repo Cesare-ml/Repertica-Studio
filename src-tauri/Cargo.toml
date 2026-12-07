@@ -24,6 +24,7 @@ chrono = { version = "0.4", features = ["serde", "clock"] }
 base64 = "0.22"
 minisign-verify = "0.3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+kamadak-exif = "0.6.1"
 sha2 = "0.10"
 imap = "2.4.1"
 native-tls = "0.2"

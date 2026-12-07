@@ -13,6 +13,8 @@ import { StudioDownloadComponent } from './studio-download.component';
 import { MediaCenterComponent } from './media-center.component';
 import { ImageDropDirective } from './image-drop.directive';
 import { MediaEditorComponent } from './media-editor.component';
+import { openMediaEditSession, recoverLegacyEdit, restartMediaEdit, type MediaEditSession } from './media-edit-session';
+import type { EditorResult } from './image-edit';
 import { BrochuresComponent } from './brochures.component';
 import { AuctionsComponent } from './auctions.component';
 import { AuctionOnlineService } from './auction-online.service';
@@ -34,6 +36,7 @@ import { buildSaleIndexes, filterArtworks, filterCollectors } from './archive-fi
 import type { ArtworkFilterStatus, ArtworkOrder, CollectorFilter } from './archive-filters';
 import { PHOTO_KINDS } from './models';
 import { MenuState, SUPPORTS, TECHNIQUES, menuStateFor, optionsByUsage, valueFor } from './artwork-options';
+import type { ArtworkDimensions } from './image-edit';
 import { EXAMPLE_SIZES, MAX_HOURLY_RATE_CENTS, examplePriceCents, hourlyRateFor, laborInputError, priceFieldsFor, priceModeOf, priceOf, validHours, valuePerHourCents } from './pricing';
 import type { PriceMethod, PriceMode, PriceRules } from './pricing';
 import { isPermissionGranted, requestPermission, sendNotification } from '@tauri-apps/plugin-notification';
@@ -338,7 +341,8 @@ export class AppComponent implements OnInit {
   newGallery: PendingPhoto[] = [];
   newRawPath: string | null = null;
   /** Library picture being edited (cover chosen for a new artwork, stored cover or gallery photo). */
-  photoEditor: { mediaId: string; label: string; source: PreviewData; done: () => Promise<void> | void } | null = null;
+  photoEditor: { mediaId: string; label: string; session: MediaEditSession; dimensions: ArtworkDimensions; done: () => Promise<void> | void } | null = null;
+  photoEditorSaving = false;
   /** Pictures imported while the artwork dialog is open: unused ones are moved to the trash afterwards. */
   private readonly sessionImports = new Set<string>();
   libraryPicker: { purpose: 'new-cover' | 'new-gallery' | 'existing-cover' | 'existing-gallery'; artworkId?: string } | null = null;
@@ -1264,7 +1268,7 @@ export class AppComponent implements OnInit {
     try { this.nextCode = await api.nextArchiveCode(this.artworkDraft.year); } catch { this.nextCode = ''; }
     this.change.detectChanges();
   }
-  // Every picture goes through the library, so it can be cropped and corrected right away.
+  // Pending photos already reference their library entry, including any later edits.
   private async toPending(id: string, label: string, large: boolean): Promise<PendingPhoto> {
     let thumb = '';
     try { thumb = large ? (await api.mediaPreview(id, 720)).data_url : await api.mediaThumbnail(id); }
@@ -1278,28 +1282,50 @@ export class AppComponent implements OnInit {
     for (const item of result.imported) this.sessionImports.add(item.id);
     return result.imported;
   }
-  async openPhotoEditor(mediaId: string, label: string, done: () => Promise<void> | void): Promise<void> {
+  async openPhotoEditor(mediaId: string, label: string, dimensions: ArtworkDimensions, done: () => Promise<void> | void): Promise<void> {
+    if (this.busy || this.photoEditor) return;
+    this.busy = true;
+    this.errorMessage = '';
     try {
-      this.photoEditor = { mediaId, label, source: await api.mediaPreview(mediaId, 1400), done };
+      const { width_cm, height_cm } = dimensions;
+      this.photoEditor = { mediaId, label, session: await openMediaEditSession(mediaId, dimensions), dimensions: { width_cm, height_cm }, done };
     } catch (error) { this.errorMessage = this.error(error); }
-    this.change.detectChanges();
+    finally { this.busy = false; this.change.detectChanges(); }
   }
-  readonly previewLibraryEdit = (operations: EditOperation[]): Promise<PreviewData> =>
-    api.mediaPreview(this.photoEditor!.mediaId, 1400, operations);
-  async applyLibraryEdit(operations: EditOperation[]): Promise<void> {
+  readonly previewLibraryEdit = (operations: EditOperation[], maxSide = 1400): Promise<PreviewData> =>
+    api.mediaPreview(this.photoEditor!.mediaId, maxSide, operations, this.photoEditor!.session.sourceRevisionId);
+  async applyLibraryEdit(result: EditorResult): Promise<void> {
     const editor = this.photoEditor;
-    if (!editor) return;
+    if (!editor || this.photoEditorSaving) return;
+    this.photoEditorSaving = true;
+    this.errorMessage = '';
     try {
-      await api.mediaApplyEdit(editor.mediaId, operations);
+      await api.mediaApplyEdit(editor.mediaId, result.operations, editor.session.sourceRevisionId, editor.session.expectedRevisionId, result.snapshot);
       this.photoEditor = null;
       await editor.done();
     } catch (error) { this.errorMessage = this.error(error); }
-    this.change.detectChanges();
+    finally { this.photoEditorSaving = false; this.change.detectChanges(); }
   }
-  async closePhotoEditor(): Promise<void> {
+  async restartLibraryEdit(): Promise<void> {
     const editor = this.photoEditor;
+    if (!editor || this.photoEditorSaving) return;
+    this.photoEditorSaving = true;
+    try { this.photoEditor = { ...editor, session: await restartMediaEdit(editor.mediaId, editor.session) }; }
+    catch (error) { this.errorMessage = this.error(error); }
+    finally { this.photoEditorSaving = false; this.change.detectChanges(); }
+  }
+  async recoverLibraryEdit(sourceRevisionId: string): Promise<void> {
+    const editor = this.photoEditor;
+    if (!editor || this.photoEditorSaving) return;
+    this.photoEditorSaving = true;
+    try { this.photoEditor = { ...editor, session: await recoverLegacyEdit(editor.mediaId, editor.session, sourceRevisionId) }; }
+    catch (error) { this.errorMessage = this.error(error); }
+    finally { this.photoEditorSaving = false; this.change.detectChanges(); }
+  }
+  closePhotoEditor(): void {
+    if (this.photoEditorSaving) return;
     this.photoEditor = null;
-    if (editor) await editor.done();
+    this.errorMessage = '';
     this.change.detectChanges();
   }
   async pickCover(droppedPath?: string): Promise<void> {
@@ -1312,8 +1338,6 @@ export class AppComponent implements OnInit {
       if (item) {
         const label = item.title || item.original_name;
         this.newCover = await this.toPending(item.id, label, true);
-        this.busy = false;
-        await this.openPhotoEditor(item.id, label, async () => { this.newCover = await this.toPending(item.id, label, true); });
       }
     } catch (error) { this.errorMessage = this.error(error); }
     finally { this.busy = false; }
@@ -1338,7 +1362,7 @@ export class AppComponent implements OnInit {
   async editNewPhoto(cover: boolean, index = 0): Promise<void> {
     const photo = cover ? this.newCover : this.newGallery[index];
     if (!photo) return;
-    await this.openPhotoEditor(photo.mediaId, photo.label, async () => {
+    await this.openPhotoEditor(photo.mediaId, photo.label, this.artworkDraft, async () => {
       const refreshed = { ...(await this.toPending(photo.mediaId, photo.label, cover)), kind: photo.kind };
       if (cover) this.newCover = refreshed;
       else this.newGallery = this.newGallery.map(p => p.mediaId === photo.mediaId ? refreshed : p);
@@ -1379,23 +1403,23 @@ export class AppComponent implements OnInit {
     this.change.detectChanges();
   }
   /** Edit a picture that is already stored (the artwork shows the new version straight away). */
-  private async editStoredPicture(path: string | null, done: () => Promise<void>): Promise<void> {
+  private async editStoredPicture(path: string | null, dimensions: ArtworkDimensions, done: () => Promise<void>): Promise<void> {
     if (!path) return;
     try {
       const id = await api.mediaIdForPath(path);
       if (!id) { this.errorMessage = this.tr('Immagine non trovata nella libreria'); return; }
-      await this.openPhotoEditor(id, this.fileName(path), done);
+      await this.openPhotoEditor(id, this.fileName(path), dimensions, done);
     } catch (error) { this.errorMessage = this.error(error); }
   }
   async editCoverPicture(): Promise<void> {
     const artwork = this.editingArtwork;
     if (!artwork) return;
-    await this.editStoredPicture(artwork.image_path, async () => { delete this.thumbnails[artwork.id]; await this.refresh(); });
+    await this.editStoredPicture(artwork.image_path, this.artworkDraft, async () => { delete this.thumbnails[artwork.id]; await this.refresh(); });
   }
   async editGalleryPicture(image: GalleryImage): Promise<void> {
     const artwork = this.galleryArtwork;
     if (!artwork) return;
-    await this.editStoredPicture(image.image_path, async () => {
+    await this.editStoredPicture(image.image_path, artwork, async () => {
       this.galleryPreviews = {};
       this.galleryImages = await api.listArtworkGallery(artwork.id);
       await this.refresh();
@@ -1661,21 +1685,15 @@ export class AppComponent implements OnInit {
     try {
       const path = droppedPath ?? await this.pickPhoto(this.tr('Foto'));
       if (!path || this.busy) return;
-      let item: MediaItem | undefined;
-      let applied = false;
       const isCurrent = () => !wasEditing || (this.artworkDialog && this.artworkDialogVersion === dialogVersion && this.editingArtwork?.id === artwork.id);
-      if (!(await this.run(async () => {
-        [item] = await this.importToLibrary([path]);
-        if (!item) return;
+      await this.run(async () => {
+        const [item] = await this.importToLibrary([path]);
+        if (!item) throw new Error(this.errorMessage || this.tr('Operazione non riuscita'));
         this.sessionImports.delete(item.id);
         if (!isCurrent()) return;
         await api.artworkSetCoverFromMedia(artwork.id, item.id);
-        applied = true;
-      }, this.tr('Immagine principale salvata'))) || !item || !applied) return;
-      const savedItem = item as MediaItem;
-      const reload = async () => { delete this.thumbnails[artwork.id]; await this.refresh(); };
-      await reload();
-      if (isCurrent()) await this.openPhotoEditor(savedItem.id, savedItem.title || savedItem.original_name, reload);
+        delete this.thumbnails[artwork.id];
+      }, this.tr('Immagine principale salvata'));
     } catch (error) { this.errorMessage = this.error(error); }
     this.change.detectChanges();
   }

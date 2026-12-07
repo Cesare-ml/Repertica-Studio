@@ -1,5 +1,5 @@
-//! Image processing for the media center: crop, perspective correction, rotation, mirroring and
-//! light/colour adjustments, plus previews, thumbnails, export and a perceptual hash for finding
+//! Image processing for the media center: lens and perspective correction, crop, orientation,
+//! light, colour and sharpening, plus previews, thumbnails, export and a perceptual hash for finding
 //! similar pictures. Everything runs locally; originals are never modified here.
 //!
 //! Edits are described as a list of [`Operation`]s using coordinates relative to the image
@@ -11,6 +11,15 @@ use image::{
 };
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
+
+mod color;
+mod detail;
+mod effects;
+mod lens;
+pub use color::ColorGrade;
+pub use detail::Sharpening;
+pub use effects::PhotoEffects;
+pub use lens::LensProfile;
 
 /// Largest picture that will be decoded (width × height).
 pub const MAX_PIXELS: u64 = 120_000_000;
@@ -30,6 +39,15 @@ pub enum Operation {
     Rotate { degrees: i32 },
     Flip { #[serde(default)] horizontal: bool, #[serde(default)] vertical: bool },
     Adjust { #[serde(default)] exposure: f64, #[serde(default)] contrast: f64, #[serde(default)] saturation: f64 },
+    #[serde(rename = "color_grade")]
+    ColorGrade { settings: ColorGrade },
+    Sharpen { settings: Sharpening },
+    #[serde(rename = "photo_effects")]
+    PhotoEffects { settings: PhotoEffects },
+    #[serde(rename = "lens_correction")]
+    LensCorrection { distortion: f64 },
+    #[serde(rename = "lens_profile")]
+    LensProfile { settings: LensProfile },
 }
 
 #[derive(Debug)]
@@ -39,6 +57,48 @@ pub struct Encoded {
     pub mime: &'static str,
     pub width: u32,
     pub height: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct CameraMetadata {
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub lens_make: Option<String>,
+    pub lens_model: Option<String>,
+    pub focal_length: Option<f64>,
+}
+
+/// Read only the photographic fields needed to identify an optical profile.
+pub fn camera_metadata(bytes: &[u8]) -> Result<CameraMetadata, String> {
+    use exif::{In, Tag, Value};
+    let mut decoder = reader(bytes)?.into_decoder().map_err(|error| error.to_string())?;
+    let chunk = match decoder.exif_metadata() {
+        Ok(Some(chunk)) => chunk,
+        _ => return Ok(CameraMetadata::default()),
+    };
+    let data = match exif::Reader::new().read_raw(chunk) {
+        Ok(data) => data,
+        Err(_) => return Ok(CameraMetadata::default()),
+    };
+    let string = |tag| data.get_field(tag, In::PRIMARY).and_then(|field| match &field.value {
+        Value::Ascii(values) => values.first().and_then(|value| {
+            let text = String::from_utf8_lossy(value).trim_matches(char::from(0)).trim().chars().take(240).collect::<String>();
+            (!text.is_empty()).then_some(text)
+        }),
+        _ => None,
+    });
+    let focal_length = data.get_field(Tag::FocalLength, In::PRIMARY).and_then(|field| match &field.value {
+        Value::Rational(values) => values.first().filter(|value| value.denom != 0).map(|value| value.to_f64()),
+        _ => None,
+    }).filter(|value| value.is_finite() && (0.1..=2000.0).contains(value));
+    Ok(CameraMetadata { make: string(Tag::Make), model: string(Tag::Model), lens_make: string(Tag::LensMake),
+        lens_model: string(Tag::LensModel), focal_length })
+}
+
+/// A local, bundled calibration catalogue. No image or metadata leaves the computer.
+#[tauri::command]
+pub fn lens_profile_catalogue() -> &'static str {
+    include_str!("../../src/assets/lensfun/profiles.json")
 }
 
 fn unit(v: f64) -> bool { v.is_finite() && (0.0..=1.0).contains(&v) }
@@ -57,6 +117,11 @@ pub fn validate(operations: &[Operation]) -> Result<(), String> {
             Operation::Flip { .. } => true,
             Operation::Adjust { exposure, contrast, saturation } =>
                 [exposure, contrast, saturation].iter().all(|v| v.is_finite() && (-1.0..=1.0).contains(*v)),
+            Operation::ColorGrade { settings } => settings.valid(),
+            Operation::Sharpen { settings } => settings.valid(),
+            Operation::PhotoEffects { settings } => settings.valid(),
+            Operation::LensCorrection { distortion } => (-1.0..=1.0).contains(distortion),
+            Operation::LensProfile { settings } => settings.valid(),
         };
         if !valid { return Err("Parametri di modifica non validi".into()); }
     }
@@ -210,7 +275,7 @@ fn adjust(image: &mut RgbImage, exposure: f64, contrast: f64, saturation: f64) {
     }
 }
 
-fn apply(mut image: RgbImage, operations: &[Operation]) -> Result<RgbImage, String> {
+fn apply(mut image: RgbImage, operations: &[Operation], resolution_scale: f32) -> Result<RgbImage, String> {
     for operation in operations {
         image = match operation {
             Operation::Crop { x, y, width, height } => crop(&image, *x, *y, *width, *height),
@@ -224,6 +289,13 @@ fn apply(mut image: RgbImage, operations: &[Operation]) -> Result<RgbImage, Stri
                 image
             }
             Operation::Adjust { exposure, contrast, saturation } => { adjust(&mut image, *exposure, *contrast, *saturation); image }
+            Operation::ColorGrade { settings } => { settings.apply(&mut image); image }
+            Operation::Sharpen { settings } => { settings.apply(&mut image, resolution_scale); image }
+            Operation::PhotoEffects { settings } => { settings.apply(&mut image, resolution_scale); image }
+            Operation::LensCorrection { distortion } => {
+                if *distortion == 0.0 { image } else { lens::correct(&image, *distortion) }
+            }
+            Operation::LensProfile { settings } => lens::correct_profile(&image, settings),
         };
     }
     Ok(image)
@@ -235,16 +307,18 @@ fn apply(mut image: RgbImage, operations: &[Operation]) -> Result<RgbImage, Stri
 pub fn process(bytes: &[u8], operations: &[Operation]) -> Result<Encoded, String> {
     validate(operations)?;
     let (image, format) = decode(bytes)?;
-    encode(&apply(image, operations)?, format == ImageFormat::Png)
+    encode(&apply(image, operations, 1.0)?, format == ImageFormat::Png)
 }
 
 /// A JPEG preview no larger than `max_side`; edits are applied to the reduced copy.
 pub fn preview(bytes: &[u8], max_side: u32, operations: &[Operation]) -> Result<Encoded, String> {
     let (image, _) = decode(bytes)?;
+    let original_side = image.width().max(image.height());
     let mut image = limit_side(image, max_side);
     if !operations.is_empty() {
         validate(operations)?;
-        image = limit_side(apply(image, operations)?, max_side);
+        let resolution_scale = image.width().max(image.height()) as f32 / original_side as f32;
+        image = limit_side(apply(image, operations, resolution_scale)?, max_side);
     }
     encode(&image, false)
 }
@@ -298,6 +372,33 @@ mod tests {
         RgbImage::from_fn(w, h, |x, y| Rgb([(x * 255 / (w - 1)) as u8, (y * 255 / (h - 1)) as u8, 90]))
     }
     fn png(image: &RgbImage) -> Vec<u8> { encode(image, true).unwrap().bytes }
+
+    #[test]
+    fn reads_photographic_exif_from_supported_images_without_private_fields() {
+        use exif::{experimental::Writer, Field, In, Rational, Tag, Value};
+        let fields = [
+            Field { tag: Tag::Make, ifd_num: In::PRIMARY, value: Value::Ascii(vec![b"SONY".to_vec()]) },
+            Field { tag: Tag::Model, ifd_num: In::PRIMARY, value: Value::Ascii(vec![b"ILCE-7M2".to_vec()]) },
+            Field { tag: Tag::LensMake, ifd_num: In::PRIMARY, value: Value::Ascii(vec![b"Sony".to_vec()]) },
+            Field { tag: Tag::LensModel, ifd_num: In::PRIMARY, value: Value::Ascii(vec![b"FE 28-70mm F3.5-5.6 OSS".to_vec()]) },
+            Field { tag: Tag::FocalLength, ifd_num: In::PRIMARY, value: Value::Rational(vec![Rational { num: 35, denom: 1 }]) },
+        ];
+        for little_endian in [false, true] {
+            let mut writer = Writer::new();
+            for field in &fields { writer.push_field(field); }
+            let mut chunk = Cursor::new(Vec::new());
+            writer.write(&mut chunk, little_endian).unwrap();
+            let mut bytes = Vec::new();
+            let mut encoder = JpegEncoder::new(&mut bytes);
+            encoder.set_exif_metadata(chunk.into_inner()).unwrap();
+            encoder.write_image(&[80, 90, 100], 1, 1, ExtendedColorType::Rgb8).unwrap();
+            assert_eq!(camera_metadata(&bytes).unwrap(), CameraMetadata {
+                make: Some("SONY".into()), model: Some("ILCE-7M2".into()), lens_make: Some("Sony".into()),
+                lens_model: Some("FE 28-70mm F3.5-5.6 OSS".into()), focal_length: Some(35.0),
+            });
+        }
+        assert_eq!(camera_metadata(&png(&RgbImage::from_pixel(1, 1, Rgb([1, 2, 3])))).unwrap(), CameraMetadata::default());
+    }
     fn decoded(encoded: &Encoded) -> RgbImage { decode(&encoded.bytes).unwrap().0 }
     fn close(a: Rgb<u8>, b: [u8; 3], tolerance: i32) -> bool { (0..3).all(|c| (i32::from(a[c]) - i32::from(b[c])).abs() <= tolerance) }
 

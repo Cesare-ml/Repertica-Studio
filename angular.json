@@ -22,7 +22,10 @@
             "styles": [
               "src/styles.css"
             ],
-            "assets": [{ "glob": "**/*.svg", "input": "src/assets/icons", "output": "assets/icons" }]
+            "assets": [
+              { "glob": "**/*.svg", "input": "src/assets/icons", "output": "assets/icons" },
+              { "glob": "*.txt", "input": "src/assets/lensfun", "output": "assets/lensfun" }
+            ]
           },
           "configurations": {
             "production": {

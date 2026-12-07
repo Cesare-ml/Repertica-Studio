@@ -10,10 +10,11 @@ import type {
   NewArtworkInput, PhotoKind, CodePolicy, McpClientStatus, CollectorImage, NewCollectorInput,
   AllocationPlan, AllocationPlanInput, BackupScheduleStatus, BackupScheduleInput,
   Installment, InstallmentLineInput, PlanLine,
-  EditOperation, RawFile, MediaTag, MediaDetail, MediaPage, MediaCollection, MediaMetadataInput, PreviewData, ImportResult,
+  EditOperation, RawFile, MediaTag, MediaDetail, MediaPage, MediaCollection, MediaMetadataInput, PreviewData, ImportResult, PhotoCameraMetadata,
   DuplicateGroup, SimilarPair, MediaExportOptions, UpdateReply, DownloadProgress, ImportedArtworkDetails, ImportedArtworkRevision, ImportedArtworkEdit
 } from './models';
 import type { CsvRegisterKind } from './csv-registers';
+import type { EditorSnapshot } from './image-edit';
 
 // No HTTP endpoint, API token or cloud state exists in the desktop MVP.
 export const api = {
@@ -134,9 +135,15 @@ export const api = {
   mediaThumbnail: (mediaId: string) => invoke<string>('media_thumbnail', { mediaId }),
   mediaPreview: (mediaId: string, maxSide = 1400, operations: EditOperation[] | null = null, revisionId: string | null = null) =>
     invoke<PreviewData>('media_preview', { mediaId, revisionId, maxSide, operations }),
+  mediaCameraMetadata: (mediaId: string, revisionId: string | null = null) => invoke<PhotoCameraMetadata>('media_camera_metadata', { mediaId, revisionId }),
+  lensProfiles: () => invoke<string>('lens_profile_catalogue'),
+  photoPresetList: () => invoke<{ id: string; name: string; settings: unknown }[]>('photo_preset_list'),
+  photoPresetSave: (name: string, settings: unknown) => invoke<void>('photo_preset_save', { name, settings }),
+  photoPresetDelete: (id: string) => invoke<void>('photo_preset_delete', { id }),
   mediaFilePreview: (path: string, maxSide = 1400, operations: EditOperation[] | null = null) =>
     invoke<PreviewData>('media_file_preview', { path, maxSide, operations }),
-  mediaApplyEdit: (mediaId: string, operations: EditOperation[]) => invoke<MediaDetail>('media_apply_edit', { mediaId, operations }),
+  mediaApplyEdit: (mediaId: string, operations: EditOperation[], sourceRevisionId: string | null = null, expectedRevisionId: string | null = null, snapshot: EditorSnapshot | null = null) =>
+    invoke<MediaDetail>('media_apply_edit', { mediaId, operations, sourceRevisionId, expectedRevisionId, snapshot }),
   mediaRestoreRevision: (mediaId: string, revisionId: string) => invoke<MediaDetail>('media_restore_revision', { mediaId, revisionId }),
   mediaImport: (paths: string[]) => invoke<ImportResult>('media_import', { paths }),
   mediaTags: () => invoke<MediaTag[]>('media_tags'),

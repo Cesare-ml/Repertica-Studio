@@ -1,0 +1,10 @@
+Camera and lens distortion calibration data adapted from the Lensfun database,
+copyright Lensfun contributors, https://github.com/lensfun/lensfun.
+Source revision ae7230e47705d2f970df946171b544125c739642.
+
+This catalogue extracts camera models, mounts and lens distortion calibrations
+from the original XML and converts them to JSON. It is licensed under Creative
+Commons Attribution-ShareAlike 3.0 Unported. The full licence is in LICENSE.txt
+and at https://creativecommons.org/licenses/by-sa/3.0/.
+
+Source and update script: scripts/update-lensfun-profiles.py.
