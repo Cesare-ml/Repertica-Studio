@@ -26,13 +26,14 @@ const CACHE_LIMIT = 6;
   encapsulation: ViewEncapsulation.None,
   styles: [`
     .av-overlay{position:fixed;inset:0;z-index:1000;display:flex;align-items:stretch;justify-content:center;padding:24px;background:rgba(3,7,18,.86);backdrop-filter:blur(10px)}
-    .av-shell{position:relative;width:min(1480px,100%);height:calc(100vh - 48px);border-radius:24px;overflow:auto;background:#0f172a;color:#f8fafc;box-shadow:0 24px 80px rgba(0,0,0,.45)}
-    .av-layout{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(320px,400px);min-height:100%}
-    .av-main{position:relative;min-width:0;display:flex;flex-direction:column}
+    .av-shell{position:relative;width:min(1480px,100%);height:calc(100vh - 48px);border-radius:24px;overflow:hidden;background:#0f172a;color:#f8fafc;box-shadow:0 24px 80px rgba(0,0,0,.45)}
+    /* Constrain the desktop columns so long details scroll without moving the image. */
+    .av-layout{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(320px,400px);grid-template-rows:minmax(0,1fr);height:100%;min-height:0}
+    .av-main{position:relative;min-width:0;min-height:0;display:flex;flex-direction:column}
     .av-main>.av-media{flex:1}
-    .av-media{display:flex;flex-direction:column;padding:28px 32px 28px;background:radial-gradient(circle at top,rgba(148,163,184,.18),transparent 40%),#020617;overflow:auto;min-width:0}
+    .av-media{display:flex;flex-direction:column;padding:28px 32px 28px;background:radial-gradient(circle at top,rgba(148,163,184,.18),transparent 40%),#020617;overflow:auto;min-width:0;min-height:0}
     .av-counter{align-self:flex-start;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#94a3b8;margin-bottom:10px}
-    .av-frame{position:relative;display:flex;align-items:center;justify-content:center;flex:1;min-height:52vh;padding:8px 64px}
+    .av-frame{position:relative;display:flex;align-items:center;justify-content:center;flex:1 0 auto;min-height:52vh;padding:8px 64px}
     .av-stage{position:relative;display:flex;align-items:center;justify-content:center;max-width:100%}
     .av-image{display:block;max-width:100%;max-height:64vh;border-radius:14px;object-fit:contain;box-shadow:0 24px 60px rgba(0,0,0,.45)}
     .av-lens{position:absolute;border-radius:999px;border:1px solid rgba(255,255,255,.75);background:rgba(255,255,255,.18);box-shadow:0 8px 30px rgba(0,0,0,.35);pointer-events:none}
@@ -40,11 +41,11 @@ const CACHE_LIMIT = 6;
     .av-loading{display:flex;align-items:center;justify-content:center;min-height:50vh;color:#cbd5e1;text-align:center}
     .av-caption{margin-top:14px;color:#e5e7eb;font-size:14px}
     .av-caption small{display:block;color:#94a3b8;margin-top:2px}
-    .av-thumbs{display:flex;gap:10px;margin-top:14px;padding-bottom:6px;overflow-x:auto}
+    .av-thumbs{display:flex;flex-shrink:0;gap:10px;margin-top:14px;padding-bottom:6px;overflow-x:auto}
     .av-thumb{flex:0 0 auto;width:68px;height:68px;padding:0;border-radius:12px;border:2px solid transparent;overflow:hidden;background:#111827;cursor:pointer}
     .av-thumb img{width:100%;height:100%;object-fit:cover}
     .av-thumb.active{border-color:#f8fafc}
-    .av-side{display:flex;flex-direction:column;gap:14px;padding:32px 28px;background:linear-gradient(180deg,rgba(30,41,59,.96) 0%,#0f172a 100%);overflow:auto;min-width:0}
+    .av-side{display:flex;flex-direction:column;gap:14px;padding:32px 28px;background:linear-gradient(180deg,rgba(30,41,59,.96) 0%,#0f172a 100%);overflow:auto;min-width:0;min-height:0}
     .av-eyebrow{font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:#94a3b8}
     .av-title{margin:0;font:500 30px/1.1 Georgia,'Times New Roman',serif;overflow-wrap:anywhere}
     .av-sub{color:#cbd5e1;font-size:13px}
@@ -77,8 +78,8 @@ const CACHE_LIMIT = 6;
     .av-imgnav button:disabled{opacity:.3;cursor:default}
     @media (hover:none),(pointer:coarse){.av-lens,.av-pane{display:none!important}}
     @media (max-width:1024px){
-      .av-overlay{padding:0}.av-shell{height:100dvh;border-radius:0}
-      .av-layout{grid-template-columns:1fr}
+      .av-overlay{padding:0}.av-shell{height:100dvh;border-radius:0;overflow:auto}
+      .av-layout{grid-template-columns:1fr;grid-template-rows:auto;height:auto;min-height:100%}
       .av-media{padding:64px 14px 14px}.av-frame{padding:8px 44px;min-height:40vh}.av-image{max-height:56vh}
       .av-side{padding:20px}
     }
