@@ -270,8 +270,8 @@
     </section>
 
 
-    <section *ngIf="section === 'mail'" class="page mail-section">
-      <rp-business-mail [language]="language" [collectors]="collectors" [sync]="mailSync" [notifications]="settings.mail_notifications" (notificationsChange)="setMailNotifications($event)" [prefill]="mailPrefill" (prefillUsed)="mailPrefill = null"></rp-business-mail>
+    <section *ngIf="mailVisited" [hidden]="section !== 'mail'" class="page mail-section">
+      <rp-business-mail [active]="section === 'mail'" [language]="language" [collectors]="collectors" [sync]="mailSync" [notifications]="settings.mail_notifications" (notificationsChange)="setMailNotifications($event)" [prefill]="mailPrefill" (prefillUsed)="mailPrefill = null"></rp-business-mail>
     </section>
 
     <section *ngIf="section === 'auctions'" class="page">

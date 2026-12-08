@@ -109,13 +109,20 @@ test('mail confirmation cannot authorize a changed message or account or duplica
   for (const scenario of ['cancel', 'reject', 'accept', 'account', 'body', 'attachment', 'busy', 'double']) {
     let answer, reject, prompts = 0;
     const calls = [];
+    const saved = [];
     const blank = () => ({ id: null, revision: null, to: '', cc: '', bcc: '', subject: '', body: '', attachments: [] });
     globalThis.window = { confirm: () => { prompts++; return new Promise((resolve, fail) => { answer = resolve; reject = fail; }); } };
     const send = handler(source, '  async send()', null, '():Promise<void>', 'send',
-      { mailSend: async input => { calls.push(input); return { delivery: 'accepted', sent_copy: 'saved' }; } }, blank);
+      { mailSend: async input => { calls.push(input); return { delivery: 'accepted', sent_copy: 'saved', draft_cleanup_failed: false }; } }, blank);
     const ctx = { busy: false, sendConfirmationPending: false, selectedId: 'account-A', composeOpen: true,
       composer: { ...blank(), to: 'recipient@example.test', body: 'original', attachments: ['original.pdf'] },
-      t: value => value, operation: async fn => fn() };
+      drafts: [], t: value => value, operation: async fn => fn(),
+      persistComposer: async (accountId, composer) => {
+        const draft = { ...composer, account_id: accountId, id: 'draft-A', revision: 1, delivery_uncertain: false };
+        saved.push(draft);
+        return draft;
+      },
+      adoptSavedDraft(draft) { Object.assign(this.composer, { id: draft.id, revision: draft.revision }); } };
     try {
       const pending = send.call(ctx);
       assert.deepEqual(calls, [], scenario);
@@ -128,10 +135,13 @@ test('mail confirmation cannot authorize a changed message or account or duplica
       else answer(scenario !== 'cancel');
       await pending;
       assert.equal(calls.length, ['accept', 'double'].includes(scenario) ? 1 : 0, scenario);
+      assert.equal(saved.length, calls.length, scenario);
       if (calls.length) {
         assert.equal(calls[0].account_id, 'account-A');
-        assert.equal(calls[0].body, 'original');
-        assert.deepEqual(calls[0].attachments, ['original.pdf']);
+        assert.equal(calls[0].draft_id, 'draft-A');
+        assert.equal(calls[0].draft_revision, 1);
+        assert.equal(saved[0].body, 'original');
+        assert.deepEqual(saved[0].attachments, ['original.pdf']);
       }
       assert.equal(ctx.sendConfirmationPending, false, scenario);
     } finally { delete globalThis.window; }

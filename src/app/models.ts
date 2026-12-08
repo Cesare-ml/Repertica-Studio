@@ -21,6 +21,12 @@ export interface MailFolder {
 }
 /** Folders and the messages of one folder, loaded together. */
 export interface MailOverview { folders: MailFolder[]; listing: MailList | null; }
+export interface MailConnectionCheck {
+  ok: boolean;
+  folders: number;
+  imap_error: string | null;
+  smtp_error: string | null;
+}
 export interface MailAccountSync {
   account_id: string; email: string; unread: number; exists: number; uid_validity: number; uid_next: number;
   /** The last check failed (the previous figures are kept). */
@@ -39,25 +45,75 @@ export interface MailHeader {
   flagged: boolean; size: number;
 }
 export interface MailList {
-  folder: string; uid_validity: number; exists: number; items: MailHeader[];
+  folder: string; uid_validity: number; exists: number; has_older: boolean; items: MailHeader[];
+}
+export interface MailPageCursor {
+  before_uid: number;
+  uid_validity: number;
+}
+export interface MailInlineImage {
+  content_id: string;
+  data_uri: string;
+}
+export interface MailAttachment {
+  part: number[];
+  name: string;
+}
+export interface MailAttachmentDownload {
+  account_id: string;
+  folder: string;
+  uid: number;
+  uid_validity: number;
+  part: number[];
+  destination: string;
 }
 export interface MailDetail {
-  header: MailHeader; body: string; html_only: boolean; attachment_count: number;
+  header: MailHeader;
+  reply_to: string[];
+  to_addresses: string[];
+  message_id: string | null;
+  references: string[];
+  body: string;
+  html: string | null;
+  inline_images: MailInlineImage[];
+  attachment_count: number;
+  attachments: MailAttachment[];
+  preview_limited: boolean;
+}
+export interface MailForwardAttachment extends MailAttachment {
+  folder: string;
+  uid: number;
+  uid_validity: number;
 }
 export interface MailDraft {
   id: string; account_id: string; to: string; cc: string; bcc: string;
   subject: string; body: string; revision: number; updated_at: string;
   attachments: string[];
+  forwarded_attachments: MailForwardAttachment[];
+  in_reply_to: string | null;
+  references: string[];
+  source_preview_limited: boolean;
+  delivery_uncertain: boolean;
 }
-export type MailDraftInput = Omit<MailDraft,'updated_at'|'revision'|'id'> & {
+export type MailDraftInput = Omit<MailDraft,'updated_at'|'revision'|'id'|'delivery_uncertain'> & {
   id?: string | null; revision?: number | null;
 };
 export interface MailSendInput {
-  account_id: string; to: string; cc: string; bcc: string;
-  subject: string; body: string; confirm: boolean; attachments: string[];
+  account_id: string;
+  draft_id: string;
+  draft_revision: number;
+  request_id: string;
+  confirm: boolean;
+  confirm_uncertain: boolean;
 }
+export type MailSentCopyStatus = 'pending' | 'saved' | 'not_saved' | 'not_configured';
 export interface MailSendResult {
-  delivery: 'accepted'; sent_copy: 'saved'|'not_saved'|'not_configured';
+  delivery: 'accepted'; sent_copy: MailSentCopyStatus;
+  draft_cleanup_failed: boolean;
+}
+export interface MailSentCopyUpdate {
+  request_id: string;
+  status: 'saved' | 'not_saved';
 }
 
 export type ArtworkStatus = 'available' | 'reserved' | 'sold' | 'archived';

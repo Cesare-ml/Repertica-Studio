@@ -3664,6 +3664,7 @@ dependencies = [
  "html2text",
  "image",
  "imap",
+ "imap-proto",
  "keyring",
  "lettre",
  "mailparse",
