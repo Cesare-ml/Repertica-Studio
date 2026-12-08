@@ -3679,6 +3679,7 @@ dependencies = [
  "html2text",
  "image",
  "imap",
+ "imap-proto",
  "kamadak-exif",
  "keyring",
  "lettre",

@@ -649,12 +649,14 @@ export class AppComponent implements OnInit {
   }
   /** Draft of an e-mail to an auction winner: opens the mail window to read and edit it; nothing is sent. */
   mailPrefill: WinnerMailDraft | null = null;
+  mailVisited = false;
   startWinnerMail(draft: WinnerMailDraft): void {
     this.mailPrefill = draft;
     this.navigate('mail');
   }
   navigate(section: Section): void {
     this.section = section;
+    if (section === 'mail') this.mailVisited = true;
     this.mediaOpenId = null;
     this.search = '';
     this.errorMessage = '';

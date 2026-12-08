@@ -2,7 +2,7 @@
 //! background, the unread counter is kept up to date and new mail is reported to the interface (which
 //! shows the badge in the menu and, if enabled, a system notification).
 //!
-//! Only the inbox is checked (a TLS connection per account and minute): the first check of a session just
+//! Only the inbox is checked: the first check of a mailbox just
 //! records where the mailbox stands, so opening the application never floods the desktop with
 //! notifications for mail that was already there.
 use crate::business_mail::{accounts, inbox_snapshot, sender_name, MailAccount};
@@ -27,6 +27,8 @@ pub struct FreshMail {
 pub struct AccountSync {
     pub account_id: String,
     pub email: String,
+    #[serde(skip_serializing)]
+    account_version: String,
     pub unread: u32,
     pub exists: u32,
     pub uid_validity: u32,
@@ -46,19 +48,46 @@ pub struct SyncState {
 #[derive(Default)]
 struct Inner {
     state: SyncState,
-    /// `(UIDVALIDITY, UIDNEXT)` seen at the previous check, per account.
-    baselines: HashMap<String, (u32, u32)>,
+    /// `(UIDVALIDITY, UIDNEXT)` per account and configuration version.
+    baselines: HashMap<(String, String), (u32, u32)>,
+}
+
+#[derive(Default)]
+struct PollRequests {
+    running: bool,
+    pending: bool,
+}
+
+impl PollRequests {
+    fn start(&mut self) -> bool {
+        if self.running {
+            self.pending = true;
+            return false;
+        }
+        self.running = true;
+        true
+    }
+
+    fn take_followup(&mut self) -> bool {
+        self.running = std::mem::take(&mut self.pending);
+        self.running
+    }
 }
 #[derive(Default)]
-pub struct MailWatch { inner: Mutex<Inner>, polling: Mutex<()> }
+pub struct MailWatch { inner: Mutex<Inner>, polling: Mutex<PollRequests> }
+
+fn same_version(row: &AccountSync, account: &MailAccount) -> bool {
+    row.account_id == account.id && row.account_version == account.updated_at
+}
 
 /// Merge one account's result into the figures: a failed check keeps the previous numbers of that account.
 fn merge(previous: &[AccountSync], account: &MailAccount, checked: Result<AccountSync, ()>) -> AccountSync {
     match checked {
         Ok(fresh) => fresh,
         Err(()) => {
-            let mut kept = previous.iter().find(|a| a.account_id == account.id).cloned().unwrap_or(AccountSync {
-                account_id: account.id.clone(), email: account.email.clone(), ..Default::default()
+            let mut kept = previous.iter().find(|row| same_version(row, account)).cloned().unwrap_or(AccountSync {
+                account_id: account.id.clone(), email: account.email.clone(),
+                account_version: account.updated_at.clone(), ..Default::default()
             });
             kept.error = true;
             kept
@@ -67,12 +96,23 @@ fn merge(previous: &[AccountSync], account: &MailAccount, checked: Result<Accoun
 }
 fn total(accounts: &[AccountSync]) -> u32 { accounts.iter().map(|a| a.unread).sum() }
 
-/// One check of every account. Never runs twice at the same time; a second caller gets the last figures.
+/// A manual check during a poll requests one follow-up, so read-state changes are not lost.
 pub fn poll(app: &AppHandle) -> SyncState {
     let watch = app.state::<MailWatch>();
-    let Ok(_running) = watch.polling.try_lock() else { return snapshot(&watch) };
+    if !watch.polling.lock().expect("mail poll").start() {
+        return snapshot(&watch);
+    }
+    loop {
+        let state = poll_accounts(app, &watch);
+        if !watch.polling.lock().expect("mail poll").take_followup() {
+            return state;
+        }
+    }
+}
+
+fn poll_accounts(app: &AppHandle, watch: &MailWatch) -> SyncState {
     let database = app.state::<Database>();
-    let list = accounts(&database).unwrap_or_default();
+    let Ok(list) = accounts(&database) else { return snapshot(watch) };
     let (previous, baselines) = {
         let inner = watch.inner.lock().expect("mail watch state");
         (inner.state.accounts.clone(), inner.baselines.clone())
@@ -81,9 +121,10 @@ pub fn poll(app: &AppHandle) -> SyncState {
     let mut rows = Vec::new();
     let mut fresh = Vec::new();
     for account in &list {
-        let baseline = baselines.get(&account.id).copied();
+        let key = (account.id.clone(), account.updated_at.clone());
+        let baseline = baselines.get(&key).copied();
         let checked = inbox_snapshot(account, baseline).map(|snap| {
-            next_baselines.insert(account.id.clone(), (snap.uid_validity, snap.uid_next));
+            next_baselines.insert(key.clone(), (snap.uid_validity, snap.uid_next));
             for message in &snap.fresh {
                 fresh.push(FreshMail {
                     account_id: account.id.clone(), account_email: account.email.clone(), uid: message.uid,
@@ -92,15 +133,22 @@ pub fn poll(app: &AppHandle) -> SyncState {
             }
             AccountSync {
                 account_id: account.id.clone(), email: account.email.clone(), unread: snap.unseen, exists: snap.exists,
-                uid_validity: snap.uid_validity, uid_next: snap.uid_next, error: false,
+                account_version: account.updated_at.clone(), uid_validity: snap.uid_validity, uid_next: snap.uid_next, error: false,
             }
         }).map_err(|_| ());
         if checked.is_err() {
             // Keep the old baseline so mail that arrives during an outage is still reported afterwards.
-            if let Some(old) = baseline { next_baselines.insert(account.id.clone(), old); }
+            if let Some(old) = baseline { next_baselines.insert(key, old); }
         }
         rows.push(merge(&previous, account, checked));
     }
+    // A provider can take seconds to answer. Discard its result if the account changed or was removed.
+    let Ok(current) = accounts(&database) else { return snapshot(watch) };
+    rows.retain(|row| current.iter().any(|account| same_version(row, account)));
+    next_baselines.retain(|(id, version), _| {
+        current.iter().any(|account| &account.id == id && &account.updated_at == version)
+    });
+    fresh.retain(|message| rows.iter().any(|row| row.account_id == message.account_id));
     let state = SyncState { unread_total: total(&rows), accounts: rows, checked_at: Some(chrono::Utc::now().to_rfc3339()), fresh };
     {
         let mut inner = watch.inner.lock().expect("mail watch state");
@@ -145,6 +193,25 @@ mod tests {
             imap_username: String::new(), smtp_host: String::new(), smtp_port: 465, smtp_username: String::new(), sent_folder: String::new(),
             signature: String::new(), created_at: String::new(), updated_at: String::new(),
         }
+    }
+
+    #[test]
+    fn overlapping_checks_request_one_followup() {
+        let mut requests = PollRequests::default();
+        assert!(requests.start());
+        assert!(!requests.start());
+        assert!(!requests.start());
+        assert!(requests.take_followup());
+        assert!(!requests.take_followup());
+        assert!(requests.start());
+    }
+
+    #[test]
+    fn a_changed_account_does_not_inherit_the_previous_unread_count() {
+        let previous = [AccountSync { account_id: "a".into(), unread: 11, ..Default::default() }];
+        let mut current = account("a");
+        current.updated_at = "new settings".into();
+        assert_eq!(merge(&previous, &current, Err(())).unread, 0);
     }
     #[test]
     fn a_failed_check_keeps_the_previous_figures_and_flags_the_error() {

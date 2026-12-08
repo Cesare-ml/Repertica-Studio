@@ -2,7 +2,7 @@ import type { DeletionImpact } from './deletion-impact';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type {
   Artwork, ArtworkInput, ArtworkText, Brochure, Collector, CollectorInput, Sale, SaleInput,
-  MailAccount, MailAccountInput, MailFolder, MailList, MailDetail, MailDraft, MailSyncState, MailOverview,
+  MailAccount, MailAccountInput, MailAttachmentDownload, MailConnectionCheck, MailFolder, MailList, MailPageCursor, MailDetail, MailDraft, MailSyncState, MailOverview,
   MailDraftInput, MailSendInput, MailSendResult,
   Certificate, CertificateInput, Overview, BackupSummary, RestoreSummary,
   StudioSettings, Expense, ExpenseInput, FinanceOverview, GalleryImage,
@@ -21,12 +21,17 @@ export const api = {
   mailListAccounts: () => invoke<MailAccount[]>('mail_list_accounts'),
   mailSaveAccount: (input: MailAccountInput) => invoke<MailAccount>('mail_save_account', {input}),
   mailRemoveAccount: (accountId: string) => invoke<void>('mail_remove_account', {accountId}),
-  mailTestAccount: (accountId: string) => invoke<{ok: boolean; folders: number}>('mail_test_account', {accountId}),
+  mailTestAccount: (accountId: string) => invoke<MailConnectionCheck>('mail_test_account', {accountId}),
   mailListFolders: (accountId: string) => invoke<MailFolder[]>('mail_list_folders', {accountId}),
   mailOverview: (accountId: string, folder: string | null) => invoke<MailOverview>('mail_overview',{accountId,folder}),
-  mailListMessages: (accountId: string, folder: string) => invoke<MailList>('mail_list_messages',{accountId,folder}),
+  mailListMessages: (accountId: string, folder: string, cursor?: MailPageCursor) =>
+    invoke<MailList>('mail_list_messages', {accountId, folder, cursor}),
+  mailSearchMessages: (accountId: string, folder: string, query: string, cursor?: MailPageCursor) =>
+    invoke<MailList>('mail_search_messages', {accountId, folder, query, cursor}),
   mailReadMessage: (accountId: string, folder: string, uid: number, uidValidity: number) =>
     invoke<MailDetail>('mail_read_message',{accountId,folder,uid,uidValidity}),
+  mailSaveAttachment: (input: MailAttachmentDownload) => invoke<string>('mail_save_attachment', {input}),
+  mailOpenLink: (url: string) => invoke<void>('mail_open_link', {url}),
   mailSetSeen: (accountId: string, folder: string, uid: number, uidValidity: number, seen: boolean) =>
     invoke<void>('mail_set_seen',{accountId,folder,uid,uidValidity,seen}),
   mailSyncState: () => invoke<MailSyncState>('mail_sync_state'),

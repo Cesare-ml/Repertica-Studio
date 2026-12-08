@@ -27,6 +27,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 kamadak-exif = "0.6.1"
 sha2 = "0.10"
 imap = "2.4.1"
+imap-proto = "0.10.2"
 native-tls = "0.2"
 mailparse = "0.15"
 html2text = "0.15.3"
@@ -42,5 +43,4 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 ring = "0.17"
 tokio = { version = "1", features = ["sync"] }
 
-[dev-dependencies]
 tempfile = "3"

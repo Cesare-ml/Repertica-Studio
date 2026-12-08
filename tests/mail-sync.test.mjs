@@ -111,10 +111,10 @@ test('only one mailbox can be connected', () => {
   assert.doesNotMatch(html, /account-select|selectAccount/, 'no mailbox selector');
 });
 
-test('the mail section is fast: one kept IMAP session, one command for folders and messages, remembered lists', () => {
+test('the mail section reuses IMAP sessions and shows remembered lists while refreshing', () => {
   const rust = get('src-tauri/src/business_mail.rs');
   assert.match(rust, /fn kept_sessions\(\)/, 'a logged-in session is kept per mailbox');
-  assert.match(rust, /const IDLE_LIMIT:Duration=Duration::from_secs\(4\*60\)/);
+  assert.match(rust, /const IDLE_LIMIT:\s*Duration\s*=\s*Duration::from_secs\(4\s*\*\s*60\)/);
   assert.match(rust, /CONNECT_TIMEOUT/);
   assert.match(rust, /IO_TIMEOUT/);
   assert.doesNotMatch(rust, /let _=session\.logout\(\);\s*result/, 'sessions are no longer closed after every command');
