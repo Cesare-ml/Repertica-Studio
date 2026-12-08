@@ -137,7 +137,7 @@ pub struct ArtworkText { language: String, subtitle: Option<String>, poetic_text
 
 /// Subtitle and poetic text per language. For artworks imported from Gestionale Opere, Italian and English stay in
 /// the imported record (where they already are and can be edited); everything else lives in `artwork_texts`.
-fn texts(conn: &Connection, id: &str) -> Result<Vec<ArtworkText>, String> {
+pub(crate) fn texts(conn: &Connection, id: &str) -> Result<Vec<ArtworkText>, String> {
     let mut statement = conn.prepare("SELECT language,subtitle,poetic_text FROM artwork_texts WHERE artwork_id=?1 ORDER BY language").map_err(err)?;
     let mut rows: Vec<ArtworkText> = statement
         .query_map([id], |r| Ok(ArtworkText { language: r.get(0)?, subtitle: r.get(1)?, poetic_text: r.get(2)? }))
@@ -163,7 +163,7 @@ fn text_of(rows: &[ArtworkText], language: &str) -> (Option<String>, Option<Stri
 }
 
 /// `None` leaves a value as it is; `Some(None)` clears it.
-fn write_text(conn: &Connection, id: &str, language: &str, subtitle: Option<Option<&str>>, poem: Option<Option<&str>>) -> Result<(), String> {
+pub(crate) fn write_text(conn: &Connection, id: &str, language: &str, subtitle: Option<Option<&str>>, poem: Option<Option<&str>>) -> Result<(), String> {
     if subtitle.is_none() && poem.is_none() { return Ok(()); }
     let keys = match language { "it" => Some(("sottotitolo", "testo_poetico")), "en" => Some(("sottotitolo_en", "testo_poetico_en")), _ => None };
     if let Some((subtitle_key, poem_key)) = keys {

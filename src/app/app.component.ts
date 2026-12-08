@@ -4,7 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { locale as osLocale } from '@tauri-apps/plugin-os';
-import { AppLanguage, chooseLanguage, translate } from './i18n';
+import { APP_LANGUAGES, AppLanguage, chooseLanguage, translate } from './i18n';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
 import { csvRegisterOptions, type CsvRegisterKind } from './csv-registers';
@@ -24,7 +24,7 @@ import { AiAssistantComponent } from './ai-assistant.component';
 import { AiCostsComponent } from './ai-costs.component';
 import { AiStudioService } from './ai-studio.service';
 import { ArtworkThumbnailQueue } from './artwork-thumbnail-queue';
-import { splitTranslations, translationRows, validateTranslations } from './artwork-translations';
+import { artworkLanguageCode, artworkLanguageName, changedArtworkTexts, isArtworkLanguage, normalizedTranslations, validateTranslations } from './artwork-translations';
 import { CertificateSheetComponent } from './certificate-sheet.component';
 import { CertificateDesignerComponent } from './certificate-designer.component';
 import { DEFAULT_CERTIFICATE_LAYOUT, layoutFor, loadLayoutStore, rememberLayout, saveLayoutStore } from './certificate-layout';
@@ -45,7 +45,7 @@ import { confirmed } from './confirm-dialog';
 import { FIRST_UPDATE_CHECK_DELAY_MS, UPDATE_CHECK_INTERVAL_MS, isQuietStatus, progressPercent, updateMessage } from './updates';
 import { getVersion } from '@tauri-apps/api/app';
 import type {
-  Artwork, ArtworkInput, ArtworkStatus, ArtworkTranslation, Collector, CollectorInput, Sale,
+  Artwork, ArtworkInput, ArtworkStatus, ArtworkText, ArtworkTranslation, Collector, CollectorInput, Sale,
   Certificate, CertificateInput, Overview, BackupSummary, RestoreSummary,
   StudioSettings, Expense, ExpenseInput, FinanceOverview, GalleryImage,
   SaleReceipt, SaleReceiptInput, SaleReceiptMethod, SaleBalance, ReceiptYearOverview, ArtworkTransfer,
@@ -69,7 +69,8 @@ export const SETTINGS_TABS: readonly SettingsTabInfo[] = [
 ];
 type Section = 'overview' | 'artworks' | 'media' | 'collectors' | 'sales' | 'certificates' | 'auctions' | 'brochures' | 'mail' | 'finance' | 'settings';
 const freshArtwork = (): ArtworkInput => ({
-  code: null, title: '', title_en: null, year: null, technique: null, support: null,
+  code: null, title: '', title_en: null, original_language: null, year: null,
+  technique: null, support: null, technique_en: null, support_en: null,
   is_sculpture: false, width_cm: null, height_cm: null, depth_cm: null, description: null, description_en: null, translations: [],
   location: null, status: 'available', signed: false, final_varnish: false, framed: false,
   artist_coefficient_override: null, fixed_price_cents: null,
@@ -151,15 +152,8 @@ export class AppComponent implements OnInit {
   readonly statusLabels = statusLabels;
   language: AppLanguage = 'en';
   systemLanguage: AppLanguage = chooseLanguage(typeof navigator !== 'undefined' ? navigator.language : 'en');
-  languageChoice = 'system';
-  readonly languageOptions = [
-    {code:'system',name:'System / Sistema'},
-    {code:'en',name:'English'},
-    {code:'it',name:'Italiano'},
-    {code:'es',name:'Español'},
-    {code:'fr',name:'Français'},
-    {code:'de',name:'Deutsch'}
-  ];
+  languageChoice: AppLanguage | 'system' = 'system';
+  readonly languageOptions = Object.entries(APP_LANGUAGES).map(([code, name]) => ({ code, name }));
   section: Section = 'overview';
   initialized = false;
   loading = true;
@@ -316,10 +310,68 @@ export class AppComponent implements OnInit {
   certificateDialog = false;
   artworkDraft: ArtworkInput = freshArtwork();
   artworkTranslationRows: ArtworkTranslation[] = [];
+  customArtworkLanguage = false;
+  artworkTextsLoading = false;
+  artworkTextsFailed = false;
+  artworkTexts = new Map<string, ArtworkText>();
+  private savedArtworkTexts = new Map<string, ArtworkText>();
+  readonly artworkLanguageName = artworkLanguageName;
+
+  get originalArtworkLanguage(): string {
+    // Historic subtitles and poems store their original text under the Italian locale.
+    const language = this.artworkDraft.original_language;
+    return language && isArtworkLanguage(language) ? artworkLanguageCode(language) : 'it';
+  }
+  get showEnglishArtworkFields(): boolean {
+    const draft = this.artworkDraft;
+    return this.originalArtworkLanguage !== 'en'
+      || !!(draft.title_en || draft.description_en || draft.technique_en || draft.support_en);
+  }
+  get otherArtworkTextLanguages(): string[] {
+    return [...this.artworkTexts.keys()].filter(language => language !== 'en' && language !== this.originalArtworkLanguage);
+  }
+  selectArtworkLanguage(choice: string): void {
+    this.customArtworkLanguage = choice === '__other';
+    this.artworkDraft.original_language = this.customArtworkLanguage ? '' : choice || null;
+  }
+  setArtworkText(language: string, field: 'subtitle' | 'poeticText', value: string): void {
+    const row = this.artworkTexts.get(language) ?? { language, subtitle: null, poeticText: null };
+    this.artworkTexts.set(language, { ...row, [field]: value });
+  }
+  async loadArtworkTexts(): Promise<void> {
+    const artworkId = this.artworkDraft.id;
+    if (!artworkId || this.artworkTextsLoading) return;
+    const version = this.artworkDialogVersion;
+    this.artworkTextsLoading = true;
+    this.artworkTextsFailed = false;
+    try {
+      const rows = await api.getArtworkTexts(artworkId);
+      if (version !== this.artworkDialogVersion) return;
+      this.savedArtworkTexts = new Map(rows.map(row => [artworkLanguageCode(row.language), row]));
+      this.artworkTexts = new Map(this.savedArtworkTexts);
+    } catch {
+      if (version === this.artworkDialogVersion) this.artworkTextsFailed = true;
+    } finally {
+      if (version === this.artworkDialogVersion) this.artworkTextsLoading = false;
+    }
+  }
+  private resetArtworkTexts(): void {
+    this.artworkTextsLoading = false;
+    this.artworkTextsFailed = false;
+    this.artworkTexts = new Map();
+    this.savedArtworkTexts = new Map();
+  }
   get artworkTranslationError(): string {
-    const error = validateTranslations(this.artworkTranslationRows);
+    const language = this.artworkDraft.original_language;
+    if (language !== null && !isArtworkLanguage(language)) {
+      return this.tr('Inserisci un codice lingua valido, per esempio en, fr o pt-BR.');
+    }
+    const textTooLong = [...(this.artworkDraft.title_en ?? '')].length > 240
+      || [...(this.artworkDraft.description_en ?? '')].length > 40_000;
+    const error = textTooLong ? 'length' : validateTranslations(this.artworkTranslationRows);
     const messages = {
       language: 'Inserisci un codice lingua valido, per esempio en, fr o pt-BR.',
+      english: 'Usa i campi della versione inglese.',
       duplicate: 'Ogni lingua può comparire una sola volta.',
       empty: 'Inserisci almeno un titolo o una descrizione per ogni lingua.',
       limit: 'Puoi aggiungere al massimo 100 lingue oltre all’inglese.',
@@ -797,7 +849,8 @@ export class AppComponent implements OnInit {
     }
   }
   private error(error: unknown): string {
-    return typeof error === 'string' ? error : error instanceof Error ? error.message : 'Operazione non riuscita';
+    const message = typeof error === 'string' ? error : error instanceof Error ? error.message : 'Operazione non riuscita.';
+    return this.tr(message);
   }
   private queueArtworkThumbnails(artworks: Artwork[], priority = false): void {
     this.artworkThumbnailQueue.enqueue(artworks.filter(a => !!a.image_path && !this.thumbnails[a.id])
@@ -960,10 +1013,9 @@ export class AppComponent implements OnInit {
     const draft: StudioSettings = {...this.settingsDraft,
       hourly_rate_cents:hourly,
       base_price_cm2_cents:base,default_tax_bp:tax,
-      ui_language:this.languageChoice==='system'?null:this.languageChoice as AppLanguage};
+      ui_language:this.settings.ui_language};
     if (await this.run(async()=>{this.settings=await api.saveSettings(draft);this.settingsDraft={...this.settings};},
       this.tr('Salva impostazioni'))) {
-      this.applyLanguage(this.languageChoice==='system'?this.systemLanguage:chooseLanguage(this.languageChoice));
       await this.loadFinanceYear();
     }
   }
@@ -1079,8 +1131,24 @@ export class AppComponent implements OnInit {
     const name = part ? ('name' in part ? part.name : '') : '';
     return name ? this.partName(fund, name) : fund;
   }
-  selectLanguage(): void {
-    this.applyLanguage(this.languageChoice === 'system' ? this.systemLanguage : chooseLanguage(this.languageChoice));
+  async selectLanguage(choice: AppLanguage | 'system'): Promise<void> {
+    const language = choice === 'system' ? null : choice;
+    if (this.busy || language === this.settings.ui_language) return;
+    this.busy = true;
+    this.errorMessage = '';
+    this.languageChoice = choice;
+    this.applyLanguage(language ?? this.systemLanguage);
+    try {
+      await api.saveUiLanguage(language);
+      this.settings.ui_language = language;
+      this.settingsDraft.ui_language = language;
+    } catch {
+      this.languageChoice = this.settings.ui_language ?? 'system';
+      this.applyLanguage(this.settings.ui_language ?? this.systemLanguage);
+      this.errorMessage = this.tr('Impossibile salvare la lingua dell’app.');
+    } finally {
+      this.busy = false;
+    }
   }
   newExpense(): void {
     this.expenseDraft={id:undefined,expense_date:today(),category:'painting-materials',description:'',amount_eur:null,
@@ -1233,7 +1301,11 @@ export class AppComponent implements OnInit {
   fileName(path: string): string { return path.split(/[\\/]/).pop() ?? path; }
   async newArtwork(): Promise<void> {
     this.artworkDialogVersion++;
-    this.artworkDraft = freshArtwork(); this.artworkTranslationRows = []; this.priceMode = 'auto'; this.syncMenus();
+    this.artworkDraft = { ...freshArtwork(), original_language: this.language };
+    this.artworkTranslationRows = [];
+    this.customArtworkLanguage = false;
+    this.resetArtworkTexts();
+    this.priceMode = 'auto'; this.syncMenus();
     this.newCover = null; this.newGallery = []; this.newRawPath = null; this.withSale = false; this.sessionImports.clear();
     this.newSaleDraft = this.freshNewSale(); this.newSalePayment = emptyPayment(today()); this.nextCode = '';
     this.artworkDialog = true;
@@ -1453,24 +1525,34 @@ export class AppComponent implements OnInit {
   }
   editArtwork(a: Artwork): void {
     this.artworkDialogVersion++;
+    this.resetArtworkTexts();
     this.artworkDraft = {
       id: a.id, code: a.code, title: a.title, title_en: a.title_en ?? null, year: a.year, technique: a.technique,
+      original_language: a.original_language ?? null, technique_en: a.technique_en ?? null, support_en: a.support_en ?? null,
       is_sculpture: a.is_sculpture, support: a.support, width_cm: a.width_cm, height_cm: a.height_cm,
       depth_cm: a.depth_cm, description: a.description, description_en: a.description_en ?? null, translations: a.translations ?? [], location: a.location, status: a.status,
       signed: a.signed, final_varnish: a.final_varnish, framed: a.framed,
       artist_coefficient_override: a.artist_coefficient_override, fixed_price_cents: a.fixed_price_cents,
       work_hours: a.work_hours, hourly_rate_override_cents: a.hourly_rate_override_cents, price_method: a.price_method
     };
-    this.artworkTranslationRows = translationRows(a);
+    this.artworkTranslationRows = (a.translations ?? []).map(row => ({ ...row }));
+    this.customArtworkLanguage = !!a.original_language && !Object.hasOwn(APP_LANGUAGES, a.original_language);
     this.syncMenus();
     this.priceMode = priceModeOf(a.artist_coefficient_override, a.fixed_price_cents, a.price_method, this.settings.price_method);
     this.artworkDialog = true;
+    void this.loadArtworkTexts();
   }
   async saveArtwork(): Promise<void> {
+    if (this.busy || this.artworkTextsLoading) return;
     if (this.artworkTranslationError) { this.errorMessage = this.artworkTranslationError; return; }
     const priced = this.priceFields();
     if (!priced) return;
-    this.artworkDraft = { ...this.artworkDraft, ...priced, ...splitTranslations(this.artworkTranslationRows) };
+    this.artworkDraft = {
+      ...this.artworkDraft,
+      ...priced,
+      translations: normalizedTranslations(this.artworkTranslationRows),
+      text_edits: changedArtworkTexts(this.savedArtworkTexts, this.artworkTexts),
+    };
     if (this.artworkDraft.id) {
       if (await this.run(() => api.saveArtwork(this.artworkDraft), this.tr('Opera salvata'))) this.artworkDialog = false;
       return;

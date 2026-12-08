@@ -855,21 +855,28 @@ mod tests {
         seed(&db);
         {
             let conn = db.conn.lock().unwrap();
-            conn.execute("UPDATE artworks SET title_en='Landscape',description_en='English' WHERE id='a'", []).unwrap();
+            conn.execute("UPDATE artworks SET title_en='Landscape',description_en='English',original_language='it',technique_en='Oil' WHERE id='a'", []).unwrap();
             conn.execute("INSERT INTO artwork_translations(artwork_id,language,title,description) VALUES('a','fr','Paysage','Texte')", []).unwrap();
+            conn.execute("INSERT INTO artwork_texts(artwork_id,language,subtitle,updated_at) VALUES('a','en','At dusk','t')", []).unwrap();
         }
         let destination = tmp.path().join("external"); fs::create_dir(&destination).unwrap();
         let backup = create_backup_core(&db, &destination).unwrap();
         {
             let conn = db.conn.lock().unwrap();
-            conn.execute("UPDATE artworks SET title_en='Changed' WHERE id='a'", []).unwrap();
+            conn.execute("UPDATE artworks SET title_en='Changed',original_language=NULL,technique_en=NULL WHERE id='a'", []).unwrap();
             conn.execute("DELETE FROM artwork_translations WHERE artwork_id='a'", []).unwrap();
+            conn.execute("DELETE FROM artwork_texts WHERE artwork_id='a'", []).unwrap();
         }
         restore_backup_core(&db, Path::new(&backup.directory)).unwrap();
         let conn = db.conn.lock().unwrap();
         let english: String = conn.query_row("SELECT title_en FROM artworks WHERE id='a'", [], |r| r.get(0)).unwrap();
         let french: String = conn.query_row("SELECT title FROM artwork_translations WHERE artwork_id='a' AND language='fr'", [], |r| r.get(0)).unwrap();
         assert_eq!((english.as_str(), french.as_str()), ("Landscape", "Paysage"));
+        let details: (String, String, String) = conn.query_row(
+            "SELECT original_language,technique_en,subtitle FROM artworks JOIN artwork_texts ON artwork_id=id AND language='en' WHERE id='a'",
+            [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).unwrap();
+        assert_eq!(details, ("it".into(), "Oil".into(), "At dusk".into()));
     }
     #[test]
     fn gallery_order_survives_verified_backup_and_restore() {

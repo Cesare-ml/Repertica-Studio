@@ -265,6 +265,11 @@ td.money{color:#234f3c;font-weight:700;font-variant-numeric:tabular-nums}
 .allocation-total{color:#4d6957;font-weight:700}
 .form-card{border:1px solid #e3e6e0;border-radius:12px;background:#fcfdfb;margin:14px 0 0;padding:14px 16px 16px}
 .form-card>h3{margin:0 0 12px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#4d5f56}
+.artwork-language-fields{display:grid;gap:14px}
+.artwork-language-fields.has-english{grid-template-columns:repeat(2,minmax(0,1fr))}
+.artwork-language-fields>.dialog-section{margin:0;min-width:0}
+.artwork-language-text{grid-template-columns:1fr;gap:12px}
+@media(max-width:680px){.artwork-language-fields.has-english{grid-template-columns:1fr}}
 .measures{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;align-items:stretch}
 .measures label{display:flex;flex-direction:column;gap:7px;min-width:0}
 .estimate{display:flex;flex-direction:column;justify-content:center;gap:2px;padding:8px 12px;border-radius:10px;border:1px dashed #cfd8cd;background:#f4f6f2;color:#7a867f;min-width:0}

@@ -77,7 +77,8 @@ Il workflow esegue anche compilazioni sul branch `main` quando il codice dell'ap
 
 ## Economia dello studio e lingue (in sviluppo)
 
-- **Multilingua**: italiano, inglese, spagnolo, francese e tedesco, con scelta automatica dalla lingua del sistema e fallback inglese. È possibile selezionare manualmente la lingua nelle impostazioni.
+- **Interfaccia multilingue**: inglese, italiano, francese, spagnolo e tedesco. In **Impostazioni → Profilo** puoi seguire la lingua del sistema oppure salvare una preferenza per Studio.
+- **Testi delle opere**: nella scheda dell’opera scegli la lingua originale e aggiungi titolo, descrizione, sottotitolo, testo poetico, tecnica e supporto o materiale in inglese. Il visualizzatore permette di passare tra le versioni disponibili.
 - **Coefficiente artista**: in Impostazioni → Prezzi delle opere, tariffa per cm² e moltiplicatore d'artista. Anteprima orientativa del prezzo su una scheda opera.
 - **Economia**: andamento mensile, ricavi lordi e netti registrati, ripartizione personale/attività/risparmio, spese e acquisti materiali con fornitore e categoria.
 - Le quote in percentuale vengono fissate per ogni nuova vendita; il programma non cambia retroattivamente la ripartizione delle vendite precedenti.

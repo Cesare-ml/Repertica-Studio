@@ -24,18 +24,25 @@ fn dim(value: Option<f64>) -> Result<Option<f64>, String> {
     }
     Ok(value)
 }
+fn artwork_language(value: &str) -> Result<String, String> {
+    let language = value.trim().to_ascii_lowercase();
+    let mut parts = language.split('-');
+    let first = parts.next().unwrap_or("");
+    let valid_first = (matches!(first, "x" | "i") || (2..=8).contains(&first.len()))
+        && first.bytes().all(|c| c.is_ascii_alphabetic());
+    if language.len() > 63 || !valid_first || matches!(language.as_str(), "x" | "i")
+        || !parts.all(|p| !p.is_empty() && p.len() <= 8 && p.bytes().all(|c| c.is_ascii_alphanumeric())) {
+        return Err("Codice lingua non valido".into());
+    }
+    Ok(language)
+}
+
 fn normalize_translations(values: &[ArtworkTranslation]) -> Result<Vec<ArtworkTranslation>, String> {
     if values.len() > 100 { return Err("Sono consentite al massimo 100 lingue aggiuntive".into()); }
     let mut seen = std::collections::HashSet::new();
     let mut result = Vec::new();
     for value in values {
-        let language = value.language.trim().to_ascii_lowercase();
-        let mut parts = language.split('-');
-        let first = parts.next().unwrap_or("");
-        let valid_first = (matches!(first, "x" | "i") || (2..=8).contains(&first.len())) && first.bytes().all(|c| c.is_ascii_alphabetic());
-        if language.len() > 63 || !valid_first || !parts.all(|p| !p.is_empty() && p.len() <= 8 && p.bytes().all(|c| c.is_ascii_alphanumeric())) || matches!(language.as_str(), "x" | "i") {
-            return Err("Codice lingua non valido".into());
-        }
+        let language = artwork_language(&value.language)?;
         if language == "en" { return Err("Usa i campi inglesi dedicati per la lingua en".into()); }
         if !seen.insert(language.clone()) { return Err("La stessa lingua è presente più volte".into()); }
         let title = clean(value.title.clone(), 240)?;
@@ -53,6 +60,21 @@ fn replace_translations(conn: &Connection, artwork_id: &str, values: Option<&[Ar
     }
     Ok(())
 }
+
+fn apply_artwork_text_edits(conn: &Connection, artwork_id: &str, edits: &[ArtworkTextEdit]) -> Result<(), String> {
+    if edits.len() > 102 { return Err("Sono consentite al massimo 100 lingue aggiuntive".into()); }
+    let mut seen = std::collections::HashSet::new();
+    for edit in edits {
+        let language = artwork_language(&edit.language)?;
+        if !seen.insert(language.clone()) { return Err("La stessa lingua è presente più volte".into()); }
+        let subtitle = edit.subtitle.as_ref().map(|value| clean(value.clone(), 400)).transpose()?;
+        let poem = edit.poetic_text.as_ref().map(|value| clean(value.clone(), 8_000)).transpose()?;
+        crate::ai_studio::write_text(conn, artwork_id, &language,
+            subtitle.as_ref().map(|value| value.as_deref()), poem.as_ref().map(|value| value.as_deref()))?;
+    }
+    Ok(())
+}
+
 fn artwork_row(row: &Row<'_>) -> rusqlite::Result<Artwork> {
     Ok(Artwork {
         is_sculpture: row.get(28)?,
@@ -68,10 +90,11 @@ fn artwork_row(row: &Row<'_>) -> rusqlite::Result<Artwork> {
         title_en: row.get(22)?, description_en: row.get(23)?,
         translations: serde_json::from_str(&row.get::<_, String>(24)?).map_err(|e| rusqlite::Error::FromSqlConversionFailure(24, rusqlite::types::Type::Text, Box::new(e)))?,
         work_hours: row.get(25)?, hourly_rate_override_cents: row.get(26)?, price_method: row.get(27)?,
+        original_language: row.get(29)?, technique_en: row.get(30)?, support_en: row.get(31)?,
     })
 }
 const ARTWORK_FIELDS: &str =
-    "id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,image_path,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,(SELECT source_status FROM imported_artwork_details WHERE artwork_id=artworks.id),(SELECT local_status FROM imported_artwork_details WHERE artwork_id=artworks.id),title_en,description_en,COALESCE((SELECT json_group_array(json_object('language',t.language,'title',t.title,'description',t.description)) FROM artwork_translations t WHERE t.artwork_id=artworks.id),'[]'),work_hours,hourly_rate_override_cents,price_method,is_sculpture";
+    "id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,image_path,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,(SELECT source_status FROM imported_artwork_details WHERE artwork_id=artworks.id),(SELECT local_status FROM imported_artwork_details WHERE artwork_id=artworks.id),title_en,description_en,COALESCE((SELECT json_group_array(json_object('language',t.language,'title',t.title,'description',t.description)) FROM artwork_translations t WHERE t.artwork_id=artworks.id),'[]'),work_hours,hourly_rate_override_cents,price_method,is_sculpture,original_language,technique_en,support_en";
 fn artwork_by_id(conn: &Connection, id: &str) -> Result<Artwork, String> {
     conn.query_row(
         &format!("SELECT {ARTWORK_FIELDS} FROM artworks WHERE id=?1"),
@@ -85,10 +108,18 @@ pub fn list_artworks(db: State<'_, Database>) -> Result<Vec<Artwork>, String> {
     let items = statement.query_map([], artwork_row).map_err(err)?.collect::<Result<Vec<_>,_>>().map_err(err)?;
     Ok(items)
 }
+#[tauri::command]
+pub fn get_artwork_texts(db: State<'_, Database>, artwork_id: String) -> Result<Vec<crate::ai_studio::ArtworkText>, String> {
+    let conn = db.conn.lock().map_err(err)?;
+    crate::ai_studio::texts(&conn, &artwork_id)
+}
+
 struct ArtworkFields {
     code: Option<String>, title: String, year: Option<String>, technique: Option<String>,
     support: Option<String>, width: Option<f64>, height: Option<f64>, depth: Option<f64>,
     description: Option<String>, title_en: Option<Option<String>>, description_en: Option<Option<String>>, translations: Option<Vec<ArtworkTranslation>>, location: Option<String>, status: String,
+    original_language: Option<Option<String>>,
+    technique_en: Option<Option<String>>, support_en: Option<Option<String>>,
     signed: bool, final_varnish: bool, framed: bool,
     coefficient: Option<f64>, fixed_price: Option<i64>,
     work_hours: Option<f64>, hourly_rate: Option<i64>, price_method: Option<String>,
@@ -107,6 +138,10 @@ fn normalize_artwork(input: &ArtworkInput) -> Result<ArtworkFields, String> {
         description: clean(input.description.clone(), 40_000)?,
         title_en: input.title_en.as_ref().map(|value| clean(value.clone(), 240)).transpose()?,
         description_en: input.description_en.as_ref().map(|value| clean(value.clone(), 40_000)).transpose()?,
+        original_language: input.original_language.as_ref()
+            .map(|language| language.as_deref().map(artwork_language).transpose()).transpose()?,
+        technique_en: input.technique_en.as_ref().map(|value| clean(value.clone(), 300)).transpose()?,
+        support_en: input.support_en.as_ref().map(|value| clean(value.clone(), 300)).transpose()?,
         translations: input.translations.as_ref().map(|values| normalize_translations(values)).transpose()?,
         location: clean(input.location.clone(), 300)?,
         status: input.status.clone(),
@@ -163,19 +198,27 @@ fn save_artwork_core(db: &Database, input: ArtworkInput) -> Result<Artwork, Stri
     let (title, year, technique, support, description, location) =
         (fields.title, fields.year, fields.technique, fields.support, fields.description, fields.location);
     if existing {
-        tx.execute("UPDATE artworks SET code=?2,title=?3,year=?4,technique=?5,support=?6,width_cm=?7,height_cm=?8,depth_cm=?9,description=?10,location=?11,status=?12,updated_at=?13,signed=?14,final_varnish=?15,framed=?16,artist_coefficient_override=?17,fixed_price_cents=?18,title_en=CASE WHEN ?19 THEN ?20 ELSE title_en END,description_en=CASE WHEN ?21 THEN ?22 ELSE description_en END,work_hours=?23,hourly_rate_override_cents=?24,price_method=?25,is_sculpture=COALESCE(?26,is_sculpture) WHERE id=?1",
-            params![id,code,title,year,technique,support,fields.width,fields.height,fields.depth,description,location,fields.status,stamp,fields.signed,fields.final_varnish,fields.framed,fields.coefficient,fields.fixed_price,fields.title_en.is_some(),fields.title_en.as_ref().and_then(|v| v.as_deref()),fields.description_en.is_some(),fields.description_en.as_ref().and_then(|v| v.as_deref()),fields.work_hours,fields.hourly_rate,fields.price_method, input.is_sculpture]).map_err(err)?;
+        tx.execute("UPDATE artworks SET code=?2,title=?3,year=?4,technique=?5,support=?6,width_cm=?7,height_cm=?8,depth_cm=?9,description=?10,location=?11,status=?12,updated_at=?13,signed=?14,final_varnish=?15,framed=?16,artist_coefficient_override=?17,fixed_price_cents=?18,title_en=CASE WHEN ?19 THEN ?20 ELSE title_en END,description_en=CASE WHEN ?21 THEN ?22 ELSE description_en END,work_hours=?23,hourly_rate_override_cents=?24,price_method=?25,is_sculpture=COALESCE(?26,is_sculpture),
+            original_language=CASE WHEN ?27 THEN ?28 ELSE original_language END,
+            technique_en=CASE WHEN ?29 THEN ?30 ELSE technique_en END,
+            support_en=CASE WHEN ?31 THEN ?32 ELSE support_en END WHERE id=?1",
+            params![id,code,title,year,technique,support,fields.width,fields.height,fields.depth,description,location,fields.status,stamp,fields.signed,fields.final_varnish,fields.framed,fields.coefficient,fields.fixed_price,fields.title_en.is_some(),fields.title_en.as_ref().and_then(|v| v.as_deref()),fields.description_en.is_some(),fields.description_en.as_ref().and_then(|v| v.as_deref()),fields.work_hours,fields.hourly_rate,fields.price_method, input.is_sculpture,
+                fields.original_language.is_some(), fields.original_language.flatten(),
+                fields.technique_en.is_some(), fields.technique_en.flatten(),
+                fields.support_en.is_some(), fields.support_en.flatten()]).map_err(err)?;
         if old_status.as_deref() != Some(fields.status.as_str()) {
             let local = match fields.status.as_str() { "available" => "DISPONIBILE", "reserved" => "RISERVATA", "sold" => "VENDUTA", _ => "ARCHIVIATA" };
             tx.execute("UPDATE imported_artwork_details SET local_status=?2 WHERE artwork_id=?1", params![id,local]).map_err(err)?;
         }
     } else {
-        tx.execute("INSERT INTO artworks(id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,title_en,description_en,work_hours,hourly_rate_override_cents,price_method,is_sculpture)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24)",
-            params![id,code,title,year,technique,support,fields.width,fields.height,fields.depth,description,location,fields.status,stamp,fields.signed,fields.final_varnish,fields.framed,fields.coefficient,fields.fixed_price,fields.title_en.as_ref().and_then(|v| v.as_deref()),fields.description_en.as_ref().and_then(|v| v.as_deref()),fields.work_hours,fields.hourly_rate,fields.price_method, input.is_sculpture.unwrap_or(false)]).map_err(err)?;
+        tx.execute("INSERT INTO artworks(id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,title_en,description_en,work_hours,hourly_rate_override_cents,price_method,is_sculpture,original_language,technique_en,support_en)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27)",
+            params![id,code,title,year,technique,support,fields.width,fields.height,fields.depth,description,location,fields.status,stamp,fields.signed,fields.final_varnish,fields.framed,fields.coefficient,fields.fixed_price,fields.title_en.as_ref().and_then(|v| v.as_deref()),fields.description_en.as_ref().and_then(|v| v.as_deref()),fields.work_hours,fields.hourly_rate,fields.price_method, input.is_sculpture.unwrap_or(false),
+                fields.original_language.flatten(), fields.technique_en.flatten(), fields.support_en.flatten()]).map_err(err)?;
     }
     replace_translations(&tx, &id, fields.translations.as_deref())?;
     crate::imported_details::sync_translations_from_artwork(&tx, &id)?;
+    apply_artwork_text_edits(&tx, &id, &input.text_edits)?;
     let saved = artwork_by_id(&tx, &id)?;
     tx.commit().map_err(err)?;
     Ok(saved)
@@ -280,13 +323,17 @@ fn create_artwork_full_core(db: &Database, input: NewArtworkInput) -> Result<Art
             cover_ref = Some(crate::media::materialize(&tx, &db.directory, source, loaded.as_ref().map(|(b, _)| b.as_slice()), loaded.as_ref().map(|(_, n)| n.as_str()).unwrap_or("immagine"))?);
         }
         let stamp = now();
-        tx.execute("INSERT INTO artworks(id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,image_path,image_media_id,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,title_en,description_en,work_hours,hourly_rate_override_cents,price_method,is_sculpture)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26)",
+        tx.execute("INSERT INTO artworks(id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,image_path,image_media_id,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,title_en,description_en,work_hours,hourly_rate_override_cents,price_method,is_sculpture,original_language,technique_en,support_en)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24,?25,?26,?27,?28,?29)",
             params![id, code, fields.title, fields.year, fields.technique, fields.support, fields.width, fields.height,
                 fields.depth, fields.description, fields.location, fields.status,
                 cover_ref.as_ref().map(|r| r.1.clone()), cover_ref.as_ref().map(|r| r.0.clone()), stamp,
-                fields.signed, fields.final_varnish, fields.framed, fields.coefficient, fields.fixed_price, fields.title_en.as_ref().and_then(|v| v.as_deref()), fields.description_en.as_ref().and_then(|v| v.as_deref()), fields.work_hours, fields.hourly_rate, fields.price_method, input.artwork.is_sculpture.unwrap_or(false)]).map_err(err)?;
+                fields.signed, fields.final_varnish, fields.framed, fields.coefficient, fields.fixed_price, fields.title_en.as_ref().and_then(|v| v.as_deref()), fields.description_en.as_ref().and_then(|v| v.as_deref()), fields.work_hours, fields.hourly_rate, fields.price_method, input.artwork.is_sculpture.unwrap_or(false),
+                fields.original_language.as_ref().and_then(|value| value.as_deref()),
+                fields.technique_en.as_ref().and_then(|value| value.as_deref()),
+                fields.support_en.as_ref().and_then(|value| value.as_deref())]).map_err(err)?;
         replace_translations(&tx, &id, fields.translations.as_deref())?;
+        apply_artwork_text_edits(&tx, &id, &input.artwork.text_edits)?;
         for (position, source) in input.gallery.iter().enumerate() {
             let loaded = load(source)?;
             let (media_id, relative) = crate::media::materialize(&tx, &db.directory, source, loaded.as_ref().map(|(b, _)| b.as_slice()), loaded.as_ref().map(|(_, n)| n.as_str()).unwrap_or("immagine"))?;
@@ -885,6 +932,7 @@ mod tests {
             id, code: Some("WORK-STALE-01".into()), title: title.into(), year: None,
             technique: None, support: None, width_cm: None, height_cm: None,
             depth_cm: None, description: None, title_en: None, description_en: None, translations: None, location: None,
+            original_language: None, technique_en: None, support_en: None, text_edits: vec![],
             status: "available".into(), signed: false, final_varnish: false, framed: false,
             artist_coefficient_override: None, fixed_price_cents: None,
             work_hours: None, hourly_rate_override_cents: None, price_method: None,
@@ -896,6 +944,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = crate::db::open(dir.path().to_path_buf()).unwrap();
         let mut input = artwork_edit_input(None, "Opera");
+        input.original_language = Some(Some(" IT ".into()));
+        input.technique_en = Some(Some(" Oil ".into()));
+        input.support_en = Some(Some("Canvas".into()));
         input.title_en = Some(Some(" Landscape ".into()));
         input.description_en = Some(Some("English description".into()));
         input.translations = Some(vec![ArtworkTranslation { language: "FR".into(), title: Some(" Paysage ".into()), description: None },
@@ -906,11 +957,17 @@ mod tests {
         assert!(created.translations.iter().any(|t| t.language == "fr" && t.title.as_deref() == Some("Paysage")));
         let unchanged = save_artwork_core(&db, artwork_edit_input(Some(created.id.clone()), "Changed")).unwrap();
         assert_eq!(unchanged.title_en.as_deref(), Some("Landscape"));
+        assert_eq!(unchanged.original_language.as_deref(), Some("it"));
+        assert_eq!(unchanged.technique_en.as_deref(), Some("Oil"));
+        assert_eq!(unchanged.support_en.as_deref(), Some("Canvas"));
         assert_eq!(unchanged.translations.len(), 2);
         let mut clear = artwork_edit_input(Some(created.id.clone()), "Changed");
         clear.title_en = Some(None); clear.translations = Some(vec![]);
+        clear.technique_en = Some(None);
         let cleared = save_artwork_core(&db, clear).unwrap();
         assert_eq!(cleared.title_en, None);
+        assert_eq!(cleared.technique_en, None);
+        assert_eq!(cleared.support_en.as_deref(), Some("Canvas"));
         assert_eq!(cleared.description_en.as_deref(), Some("English description"));
         assert!(cleared.translations.is_empty());
 
@@ -1082,6 +1139,64 @@ mod tests {
         artwork.year = year.map(String::from);
         NewArtworkInput { artwork, cover: None, gallery: vec![], raw_path: None, sale: None }
     }
+    #[test]
+    fn full_artwork_form_saves_bilingual_texts_and_updates_them_atomically() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = crate::db::open(directory.path().into()).unwrap();
+        let mut input = new_artwork("Sous le ciel", None);
+        input.artwork.original_language = Some(Some(" FR-CA ".into()));
+        input.artwork.title_en = Some(Some("Under the sky".into()));
+        input.artwork.description = Some("Une œuvre".into());
+        input.artwork.description_en = Some(Some("An artwork".into()));
+        input.artwork.technique_en = Some(Some("Oil".into()));
+        input.artwork.support_en = Some(Some("Canvas".into()));
+        input.artwork.text_edits = serde_json::from_value(serde_json::json!([
+            {"language":" FR-ca ", "subtitle":"Crépuscule", "poeticText":"Un ciel clair"},
+            {"language":"en", "subtitle":"Twilight", "poeticText":"A clear sky"}
+        ])).unwrap();
+        let saved = create_artwork_full_core(&db, input).unwrap();
+        drop(db);
+        let db = crate::db::open(directory.path().into()).unwrap();
+        let read = || {
+            let conn = db.conn.lock().unwrap();
+            let work = artwork_by_id(&conn, &saved.id).unwrap();
+            let texts = serde_json::to_value(crate::ai_studio::texts(&conn, &saved.id).unwrap()).unwrap();
+            (work, texts)
+        };
+        let (work, texts) = read();
+        assert_eq!(work.original_language.as_deref(), Some("fr-ca"));
+        assert_eq!(work.title, "Sous le ciel");
+        assert_eq!(work.description.as_deref(), Some("Une œuvre"));
+        assert_eq!(work.title_en.as_deref(), Some("Under the sky"));
+        assert_eq!(work.description_en.as_deref(), Some("An artwork"));
+        assert_eq!(work.technique_en.as_deref(), Some("Oil"));
+        assert_eq!(work.support_en.as_deref(), Some("Canvas"));
+        assert_eq!(texts, serde_json::json!([
+            {"language":"en", "subtitle":"Twilight", "poeticText":"A clear sky"},
+            {"language":"fr-ca", "subtitle":"Crépuscule", "poeticText":"Un ciel clair"}
+        ]));
+
+        let mut edit = artwork_edit_input(Some(work.id.clone()), "Changed");
+        edit.text_edits = serde_json::from_value(serde_json::json!([
+            {"language":"en", "poeticText":null},
+            {"language":"fr_CA", "subtitle":"Invalid code"}
+        ])).unwrap();
+        assert!(save_artwork_core(&db, edit).is_err());
+        let (unchanged, unchanged_texts) = read();
+        assert_eq!(unchanged.title, work.title);
+        assert_eq!(unchanged_texts, texts);
+
+        let mut edit = artwork_edit_input(Some(work.id), "Sous le ciel");
+        edit.text_edits = serde_json::from_value(serde_json::json!([
+            {"language":"en", "poeticText":null}
+        ])).unwrap();
+        save_artwork_core(&db, edit).unwrap();
+        let (_, edited_texts) = read();
+        assert_eq!(edited_texts[0]["subtitle"], "Twilight");
+        assert!(edited_texts[0]["poeticText"].is_null());
+        assert_eq!(edited_texts[1], texts[1]);
+    }
+
     #[test]
     fn classification_survives_reopening_and_edits_from_older_clients() {
         let directory = tempfile::tempdir().unwrap();

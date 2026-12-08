@@ -7,6 +7,16 @@ pub struct ArtworkTranslation {
     pub description: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtworkTextEdit {
+    pub language: String,
+    #[serde(default, deserialize_with = "optional_nullable")]
+    pub subtitle: Option<Option<String>>,
+    #[serde(default, deserialize_with = "optional_nullable")]
+    pub poetic_text: Option<Option<String>>,
+}
+
 // Missing means “leave unchanged”; an explicitly supplied null clears the value.
 fn optional_nullable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(deserializer).map(Some)
@@ -17,6 +27,8 @@ pub struct Artwork {
     pub is_sculpture: bool,
     pub id: String, pub code: String, pub title: String,
     pub title_en: Option<String>, pub description_en: Option<String>,
+    pub original_language: Option<String>,
+    pub technique_en: Option<String>, pub support_en: Option<String>,
     pub translations: Vec<ArtworkTranslation>,
     pub year: Option<String>, pub technique: Option<String>, pub support: Option<String>,
     pub width_cm: Option<f64>, pub height_cm: Option<f64>, pub depth_cm: Option<f64>,
@@ -51,7 +63,11 @@ pub struct ArtworkInput {
     pub title: String,
     #[serde(default, deserialize_with = "optional_nullable")] pub title_en: Option<Option<String>>,
     #[serde(default, deserialize_with = "optional_nullable")] pub description_en: Option<Option<String>>,
+    #[serde(default, deserialize_with = "optional_nullable")] pub original_language: Option<Option<String>>,
+    #[serde(default, deserialize_with = "optional_nullable")] pub technique_en: Option<Option<String>>,
+    #[serde(default, deserialize_with = "optional_nullable")] pub support_en: Option<Option<String>>,
     #[serde(default)] pub translations: Option<Vec<ArtworkTranslation>>,
+    #[serde(default)] pub text_edits: Vec<ArtworkTextEdit>,
     pub year: Option<String>, pub technique: Option<String>, pub support: Option<String>,
     pub width_cm: Option<f64>, pub height_cm: Option<f64>, pub depth_cm: Option<f64>,
     pub description: Option<String>, pub location: Option<String>, pub status: String,

@@ -113,7 +113,7 @@
         <div class="recent-grid" *ngIf="artworks.length; else noArtworks">
           <div class="recent-item" *ngFor="let a of artworks.slice(0, 4)">
             <div class="recent-image"><img *ngIf="thumbnails[a.id]" [src]="thumbnails[a.id]" alt=""><span *ngIf="!thumbnails[a.id]">R</span></div>
-            <div><strong>{{ a.title }}</strong><small>{{ a.code }} · {{ a.year || 'Anno non indicato' }}</small></div>
+            <div><strong>{{ a.title }}</strong><small>{{ a.code }} · {{ a.year || tr('Anno non indicato') }}</small></div>
           </div>
         </div>
         <ng-template #noArtworks><div class="empty-state"><strong>{{ tr('Nessuna opera in archivio.') }}</strong><p>{{ tr('Crea la prima con «Nuova opera».') }}</p></div></ng-template>
@@ -153,7 +153,7 @@
             <td class="pick"><input type="checkbox" [checked]="selectedArtworkIds.has(a.id)" (change)="toggleId(selectedArtworkIds, a.id)" [attr.aria-label]="tr('Seleziona') + ': ' + a.title"></td>
             <td><div class="work-cell"><button type="button" class="work-open" (click)="openViewer(a)" [attr.aria-label]="tr('Apri a schermo intero') + ': ' + a.title" [title]="tr('Apri a schermo intero')"><span class="work-image"><img *ngIf="thumbnails[a.id]" [src]="thumbnails[a.id]" alt=""><span *ngIf="!thumbnails[a.id]">R</span></span></button>
               <div><button type="button" class="link-button work-title" (click)="openViewer(a)">{{ a.title }}</button><span class="raw-badge" *ngIf="rawByArtwork[a.id]" [title]="rawByArtwork[a.id].original_name">RAW</span><small>{{ a.code }}<ng-container *ngIf="a.is_sculpture"> · {{ tr('Scultura') }}</ng-container></small></div></div></td>
-            <td>{{ a.year || '—' }}<small class="stacked">{{ a.technique || 'Tecnica non indicata' }}</small></td>
+            <td>{{ a.year || '—' }}<small class="stacked">{{ a.technique ? tr(a.technique) : tr('Tecnica non indicata') }}</small></td>
             <td>{{ dimensions(a) }}</td>
             <td>{{ priceLabel(a) }}<small class="stacked" *ngIf="priceNote(a)">{{ priceNote(a) }}</small><small class="stacked" *ngIf="hourValueNote(a)">{{ hourValueNote(a) }}</small></td>
             <td><span class="status" [ngClass]="a.status">{{ artworkStatusLabel(a) }}</span></td>
@@ -384,8 +384,9 @@
         <div class="backup-block economy-settings">
           <h3>{{ tr('Lingua dell’app') }}</h3><p>{{ tr('La lingua iniziale segue quella del sistema operativo. Se non disponibile, Repertica usa l\'inglese.') }}</p>
           <label class="settings-input"><span>{{ tr('Lingua dell’app') }}</span>
-            <select [(ngModel)]="languageChoice" (ngModelChange)="selectLanguage()">
-              <option *ngFor="let lang of languageOptions" [value]="lang.code">{{ lang.name }}</option>
+            <select [ngModel]="languageChoice" (ngModelChange)="selectLanguage($event)" [disabled]="busy">
+              <option value="system">{{ tr('Lingua di sistema') }}</option>
+              <option *ngFor="let lang of languageOptions" [value]="lang.code" [attr.lang]="lang.code">{{ lang.name }}</option>
             </select>
           </label>
           <p class="backup-note">{{ tr('Le modifiche alla lingua vengono applicate immediatamente.') }}</p>
@@ -752,11 +753,58 @@
         <div class="full code-field"><span>{{ tr('Codice archivio') }}</span>
           <strong class="code-badge">{{ artworkDraft.id ? artworkDraft.code : (nextCode || '…') }}</strong>
           <small *ngIf="!artworkDraft.id">{{ tr('Assegnato automaticamente al salvataggio') }}</small></div>
-        <label class="full"><span>{{ tr('Titolo *') }}</span><input [(ngModel)]="artworkDraft.title" maxlength="240" [placeholder]="tr('Titolo dell\'opera')"></label>
+        <label><span>{{ tr('Lingua originale dell’opera') }}</span>
+          <select [ngModel]="customArtworkLanguage ? '__other' : (artworkDraft.original_language ?? '')" (ngModelChange)="selectArtworkLanguage($event)">
+            <option value="">{{ tr('Lingua non indicata') }}</option>
+            <option *ngFor="let lang of languageOptions" [value]="lang.code" [attr.lang]="lang.code">{{ lang.name }}</option>
+            <option value="__other">{{ tr('Altra lingua') }}</option>
+          </select>
+        </label>
+        <label *ngIf="customArtworkLanguage"><span>{{ tr('Codice lingua') }}</span>
+          <input [(ngModel)]="artworkDraft.original_language" maxlength="63" placeholder="pt-BR" autocomplete="off">
+        </label>
         <label><span>{{ tr('Anno') }}</span><input [(ngModel)]="artworkDraft.year" maxlength="40" placeholder="2026" (change)="refreshNextCode()"></label>
         <label><span>{{ tr('Stato') }}</span><select [(ngModel)]="artworkDraft.status" [disabled]="artworkDraft.status === 'sold' || withSale">
           <option value="available">{{ tr('Disponibile') }}</option><option value="reserved">{{ tr('Riservata') }}</option><option value="archived">{{ tr('In archivio') }}</option><option value="sold" *ngIf="artworkDraft.status === 'sold' || withSale">{{ tr('Venduta') }}</option></select></label>
       </div>
+    </section>
+    <section class="form-card">
+      <h3>{{ tr('Testi dell’opera') }}</h3>
+      <div class="artwork-language-fields" [class.has-english]="showEnglishArtworkFields">
+        <fieldset class="dialog-section">
+          <legend>{{ tr('Versione originale') }}</legend>
+          <div class="form-grid artwork-language-text">
+            <label><span>{{ tr('Titolo *') }}</span><input [(ngModel)]="artworkDraft.title" maxlength="240" [attr.lang]="artworkDraft.original_language || null" dir="auto"></label>
+            <label><span>{{ tr('Descrizione') }}</span><textarea rows="4" [(ngModel)]="artworkDraft.description" [attr.lang]="artworkDraft.original_language || null" dir="auto"></textarea></label>
+            <ng-container *ngTemplateOutlet="moreArtworkTexts; context: { $implicit: originalArtworkLanguage }"></ng-container>
+          </div>
+        </fieldset>
+        <fieldset class="dialog-section" *ngIf="showEnglishArtworkFields">
+          <legend>{{ tr('Versione inglese') }}</legend>
+          <div class="form-grid artwork-language-text">
+            <label><span>{{ tr('Titolo') }}</span><input [(ngModel)]="artworkDraft.title_en" lang="en" dir="auto"></label>
+            <label><span>{{ tr('Descrizione') }}</span><textarea rows="4" [(ngModel)]="artworkDraft.description_en" lang="en" dir="auto"></textarea></label>
+            <ng-container *ngIf="originalArtworkLanguage !== 'en'">
+              <ng-container *ngTemplateOutlet="moreArtworkTexts; context: { $implicit: 'en' }"></ng-container>
+            </ng-container>
+          </div>
+        </fieldset>
+      </div>
+      <p *ngIf="artworkTextsLoading" role="status">{{ tr('Caricamento testi dell’opera…') }}</p>
+      <div *ngIf="artworkTextsFailed" class="alert error" role="alert">
+        {{ tr('Impossibile caricare i sottotitoli e i testi poetici.') }}
+        <button type="button" class="secondary small" (click)="loadArtworkTexts()">{{ tr('Riprova') }}</button>
+      </div>
+      <ng-template #moreArtworkTexts let-lang>
+        <ng-container *ngIf="!artworkTextsLoading && !artworkTextsFailed">
+          <label><span>{{ tr('Sottotitolo') }}</span>
+            <input [ngModel]="artworkTexts.get(lang)?.subtitle ?? ''" (ngModelChange)="setArtworkText(lang, 'subtitle', $event)" maxlength="400" [attr.lang]="lang" dir="auto">
+          </label>
+          <label><span>{{ tr('Testo poetico') }}</span>
+            <textarea [ngModel]="artworkTexts.get(lang)?.poeticText ?? ''" (ngModelChange)="setArtworkText(lang, 'poeticText', $event)" rows="3" maxlength="8000" [attr.lang]="lang" dir="auto"></textarea>
+          </label>
+        </ng-container>
+      </ng-template>
     </section>
     <section class="form-card">
       <h3>{{ tr('Tecnica e misure') }}</h3>
@@ -774,6 +822,10 @@
             <option *ngFor="let option of supportOptions" [value]="option">{{ tr(option) }}</option>
             <option value="Altro">{{ tr('Altro…') }}</option></select>
           <input *ngIf="supportMenu.choice === 'Altro'" [ngModel]="supportMenu.other" (ngModelChange)="setSupportOther($event)" maxlength="300" [placeholder]="tr('Specifica il supporto')" [attr.aria-label]="tr('Specifica il supporto')"></label>
+        <ng-container *ngIf="showEnglishArtworkFields">
+          <label><span>{{ tr('Tecnica in inglese') }}</span><input [(ngModel)]="artworkDraft.technique_en" maxlength="300" lang="en" dir="auto"></label>
+          <label><span>{{ tr(artworkDraft.is_sculpture ? 'Materiale in inglese' : 'Supporto in inglese') }}</span><input [(ngModel)]="artworkDraft.support_en" maxlength="300" lang="en" dir="auto"></label>
+        </ng-container>
         <div class="full measures" role="group" [attr.aria-label]="tr('Misure (cm)')">
           <label><span>{{ tr('Altezza (cm)') }}</span><input type="number" min="0.01" step="any" [ngModel]="artworkDraft.height_cm" (ngModelChange)="artworkDraft.height_cm = $event"></label>
           <label><span>{{ tr('Larghezza (cm)') }}</span><input type="number" min="0.01" step="any" [ngModel]="artworkDraft.width_cm" (ngModelChange)="artworkDraft.width_cm = $event"></label>
@@ -842,24 +894,28 @@
       </div>
     </section>
     <section class="form-card">
-      <h3>{{ tr('Descrizione') }}</h3>
-      <div class="form-grid"><label class="full"><span class="sr-only">{{ tr('Descrizione / note sull\'opera') }}</span><textarea rows="4" [(ngModel)]="artworkDraft.description" [placeholder]="tr('Descrizione / note sull\'opera')"></textarea></label></div>
-    </section>
-    <section class="form-card">
-      <h3>{{ tr('Traduzioni') }}</h3>
-      <p class="form-note">{{ tr('Aggiungi titolo e descrizione nelle lingue che desideri. Usa un codice lingua, ad esempio en, fr o pt-BR.') }}</p>
-      <datalist id="artwork-languages"><option value="en">English</option><option value="it">Italiano</option><option value="es">Español</option><option value="fr">Français</option><option value="de">Deutsch</option><option value="pt">Português</option><option value="ja">日本語</option><option value="zh">中文</option><option value="ar">العربية</option></datalist>
+      <h3>{{ tr('Altre traduzioni') }}</h3>
+      <datalist id="artwork-languages">
+        <option *ngFor="let lang of languageOptions" [value]="lang.code" [label]="lang.name" [disabled]="lang.code === 'en'"></option>
+        <option value="pt" label="Português"></option><option value="ja" label="日本語"></option><option value="zh" label="中文"></option><option value="ar" label="العربية"></option>
+      </datalist>
       <fieldset class="dialog-section" *ngFor="let translation of artworkTranslationRows; let i = index">
-        <legend>{{ tr('Traduzione') }} {{ i + 1 }}</legend>
+        <legend>{{ tr('Traduzione') }}</legend>
         <div class="form-grid">
-          <label><span>{{ tr('Codice lingua') }}</span><input [(ngModel)]="translation.language" list="artwork-languages" maxlength="63" placeholder="en, fr, pt-BR" autocomplete="off"></label>
-          <label><span>{{ tr('Titolo') }}</span><input [(ngModel)]="translation.title"></label>
-          <label class="full"><span>{{ tr('Descrizione') }}</span><textarea [(ngModel)]="translation.description" rows="4"></textarea></label>
+          <label><span>{{ tr('Codice lingua') }}</span><input [(ngModel)]="translation.language" list="artwork-languages" maxlength="63" placeholder="fr, pt-BR" autocomplete="off"></label>
+          <label><span>{{ tr('Titolo') }}</span><input [(ngModel)]="translation.title" dir="auto"></label>
+          <label class="full"><span>{{ tr('Descrizione') }}</span><textarea [(ngModel)]="translation.description" rows="4" dir="auto"></textarea></label>
           <div class="full"><button type="button" class="small danger-text" (click)="removeArtworkTranslation(i)">{{ tr('Rimuovi traduzione') }}</button></div>
         </div>
       </fieldset>
+      <fieldset class="dialog-section" *ngFor="let lang of otherArtworkTextLanguages">
+        <legend>{{ artworkLanguageName(lang) }}</legend>
+        <div class="form-grid artwork-language-text">
+          <ng-container *ngTemplateOutlet="moreArtworkTexts; context: { $implicit: lang }"></ng-container>
+        </div>
+      </fieldset>
       <p class="alert error" role="alert" *ngIf="artworkTranslationError">{{ artworkTranslationError }}</p>
-      <button type="button" class="secondary small" (click)="addArtworkTranslation()" [disabled]="busy || artworkTranslationRows.length >= 101">{{ tr('Aggiungi traduzione') }}</button>
+      <button type="button" class="secondary small" (click)="addArtworkTranslation()" [disabled]="busy || artworkTranslationRows.length >= 100">{{ tr('Aggiungi traduzione') }}</button>
     </section>
     <fieldset class="dialog-section" *ngIf="!artworkDraft.id">
       <legend><label class="inline-check"><input type="checkbox" [(ngModel)]="withSale" (ngModelChange)="onWithSaleChange()"> {{ tr('Registra una vendita') }}</label></legend>
@@ -877,7 +933,7 @@
         <label class="full"><span>{{ tr('Note') }}</span><textarea [(ngModel)]="newSaleDraft.notes" rows="2"></textarea></label>
       </div>
     </fieldset>
-    <div class="dialog-bottom"><button class="secondary" type="button" (click)="cancelArtworkDialog()">{{ tr('Annulla') }}</button><button class="primary action-glyph action-glyph--confirm" type="button" [disabled]="busy || !artworkDraft.title.trim() || !!artworkTranslationError" (click)="saveArtwork()">{{ tr('Salva opera') }}</button></div>
+    <div class="dialog-bottom"><button class="secondary" type="button" (click)="cancelArtworkDialog()">{{ tr('Annulla') }}</button><button class="primary action-glyph action-glyph--confirm" type="button" [disabled]="busy || artworkTextsLoading || !artworkDraft.title.trim() || !!artworkTranslationError" (click)="saveArtwork()">{{ tr('Salva opera') }}</button></div>
   </div>
 </div>
 
