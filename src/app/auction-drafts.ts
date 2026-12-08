@@ -5,6 +5,9 @@
 import { AUCTION_DESTINATIONS, IF_UNPAID, PAYMENT_DAYS_DEFAULT, PAYMENT_DAYS_MAX, PAYMENT_DAYS_MIN,
   type AuctionDestination, type AuctionDraft, type IfUnpaid } from './auction-preview';
 import { WINNER_MODES, type SavedBankDetails, type WinnerMode } from './auction-winner-email';
+import { isAuctionCurrency } from './auction-currency';
+import { isDeliveryDraft } from './auction-public-details';
+import { isAuctionTranslationsDraft } from './auction-translations';
 
 export interface KeyValueStore {
   getItem(key: string): string | null;
@@ -32,8 +35,14 @@ function isDraft(value: unknown): value is LocalAuctionDraft {
     // Fields added later are optional in drafts saved before; older fields (page address, shipping and bank
     // transfer, before 27 November 2026) are ignored.
     && (d['reserveAmount'] === undefined || amount(d['reserveAmount']))
+    && (d['currency'] === undefined || isAuctionCurrency(d['currency']))
+    && (d['videoUrl'] === undefined || str(d['videoUrl'], 300))
+    && (d['delivery'] === undefined || isDeliveryDraft(d['delivery']))
+    && (d['localized'] === undefined || isAuctionTranslationsDraft(d['localized']))
     && (d['artistEmail'] === undefined || str(d['artistEmail'], 254))
+    && (d['artistLocale'] === undefined || ['it','en','es','fr'].includes(d['artistLocale'] as string))
     && (d['winnerMode'] === undefined || WINNER_MODES.includes(d['winnerMode'] as WinnerMode))
+    && (d['winnerAutomatic'] === undefined || typeof d['winnerAutomatic'] === 'boolean')
     && (d['winnerSubject'] === undefined || str(d['winnerSubject'], 300))
     && (d['winnerBody'] === undefined || str(d['winnerBody'], 6000))
     && (d['alsoRepertica'] === undefined || typeof d['alsoRepertica'] === 'boolean')
@@ -64,8 +73,13 @@ export function loadDrafts(store: KeyValueStore): LocalAuctionDraft[] {
 function pick(d: LocalAuctionDraft): LocalAuctionDraft {
   return { artworkId: d.artworkId, title: d.title, description: d.description,
     startsAt: d.startsAt, endsAt: d.endsAt, startingAmount: d.startingAmount,
-    minimumIncrementAmount: d.minimumIncrementAmount, reserveAmount: d.reserveAmount ?? null,
-    artistEmail: d.artistEmail ?? '', winnerMode: d.winnerMode ?? 'contact_privately', winnerSubject: d.winnerSubject ?? '',
+    minimumIncrementAmount: d.minimumIncrementAmount, reserveAmount: d.reserveAmount ?? null, currency: d.currency ?? 'EUR',
+    ...(d.videoUrl !== undefined ? {videoUrl:d.videoUrl} : {}),
+    ...(d.delivery !== undefined ? {delivery:{...d.delivery, countries:[...d.delivery.countries], paymentMethods:[...d.delivery.paymentMethods]}} : {}),
+    ...(d.localized !== undefined ? {localized:{sourceLanguage:d.localized.sourceLanguage, translations:{
+      it:{...d.localized.translations.it}, en:{...d.localized.translations.en}, es:{...d.localized.translations.es}, fr:{...d.localized.translations.fr}}}} : {}),
+    artistEmail: d.artistEmail ?? '', ...(d.artistLocale ? {artistLocale:d.artistLocale} : {}), winnerMode: d.winnerMode ?? 'contact_privately',
+    ...(d.winnerAutomatic === true ? {winnerAutomatic:true} : {}), winnerSubject: d.winnerSubject ?? '',
     winnerBody: d.winnerBody ?? '', alsoRepertica: d.alsoRepertica === true,
     ...(d.destination !== undefined ? { destination: d.destination } : {}),
     paymentDays: d.paymentDays === undefined ? PAYMENT_DAYS_DEFAULT : d.paymentDays, ifUnpaid: d.ifUnpaid ?? 'second_bidder',

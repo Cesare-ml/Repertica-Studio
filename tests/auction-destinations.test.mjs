@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { auctionDestination, destinationLabel, publicationChannel, newAuctionDraft, preparePreview, reviewRows } from '../src/app/auction-preview.ts';
 import { loadDrafts, saveDraft } from '../src/app/auction-drafts.ts';
-import { auctionPublicLinks } from '../src/app/auction-public-links.ts';
+import { auctionPublicLinks, automaticAuctionLink } from '../src/app/auction-public-links.ts';
 
 const now = Date.parse('2027-03-01T00:00:00.000Z');
 const key = 'destination-0123456789';
@@ -27,7 +27,15 @@ test('receipt links follow the confirmed channels and preserve the personal site
   ]);
   assert.deepEqual(auctionPublicLinks({ ...both, test: true }, 'it', false), []);
   assert.deepEqual(auctionPublicLinks({ ...confirmed, slug: '../artist' }, 'it', false), []);
+  assert.deepEqual(auctionPublicLinks({...confirmed,state:'awarded',publicVisibility:{public:false,removed:false}},'it',false),[]);
+  assert.deepEqual(auctionPublicLinks({...confirmed,state:'not_awarded',publicVisibility:{public:false,removed:true}},'it',false),[]);
+  assert.equal(automaticAuctionLink(confirmed,false),'https://auctions.repertica.com/a/opera-2');
+  assert.equal(automaticAuctionLink(personal,false),null);
   assert.equal(auctionPublicLinks(confirmed, 'en', true)[0].url, '/en/auctions/opera-2');
+  assert.equal(auctionPublicLinks(confirmed, 'fr', false)[0].url, 'https://auctions.repertica.com/fr/encheres/opera-2');
+  assert.deepEqual(auctionPublicLinks(both, 'es', false), [
+    {channel:'personal',url:'https://artist.example.test/en/auctions?auction=opera-2'},
+    {channel:'repertica',url:'https://auctions.repertica.com/es/subastas/opera-2'}]);
 });
 
 test('the three explicit reviewed choices produce the right public channel and a single auction id', () => {

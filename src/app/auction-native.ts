@@ -78,6 +78,15 @@ export function createNativeConnection(invoke: Invoke) {
       try { await invoke('auction_open_management'); }
       catch (error) { throw new Error(nativeErrorCode(error)); }
     },
+    async openSharing(auctionId:string):Promise<void> {
+      if (!/^[A-Za-z0-9_-]{1,100}$/.test(auctionId)) throw new Error('invalid_auction');
+      try { await invoke('auction_open_sharing',{auctionId}); }
+      catch(error) { throw new Error(nativeErrorCode(error)); }
+    },
+    async openTelegram(url:string):Promise<void> {
+      try { await invoke('auction_open_telegram',{url}); }
+      catch(error) { throw new Error(nativeErrorCode(error)); }
+    },
     /** Uploads the main image of an archive artwork, re-encoded natively without metadata (staged on the server
      * for 24 hours). A native error (string) is thrown as is: no image, invalid image, network. */
     async uploadArtworkImage(artworkId: string, expectedDigest?: string, context?:{nativeRevision:number;accountBinding:string}): Promise<{ status: number; imageId: string | null; error: string | null }> {

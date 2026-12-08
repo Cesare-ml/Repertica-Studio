@@ -104,6 +104,15 @@ test('opening management passes no URL or credentials from the webview and repor
   await assert.rejects(failing.openManagement(), /browser_unavailable/);
 });
 
+test('sharing opens only an auction identifier and the Telegram link goes to the restricted native opener', async () => {
+  const calls=[], connection=createNativeConnection(async (...args)=>{calls.push(args);});
+  await connection.openSharing('auction-1');
+  assert.deepEqual(calls[0],['auction_open_sharing',{auctionId:'auction-1'}]);
+  await assert.rejects(connection.openSharing('../unsafe'),/invalid_auction/);
+  await connection.openTelegram('https://t.me/ReperticaBot?start=abc');
+  assert.deepEqual(calls[1],['auction_open_telegram',{url:'https://t.me/ReperticaBot?start=abc'}]);
+});
+
 test('test-auction permission is accepted only from a valid authenticated capability response', () => {
   assert.equal(parseTestCapability({ status:200, body:{ canTestAuctions:true } }), true);
   assert.equal(parseTestCapability({ status:200, body:{ canTestAuctions:false } }), false);

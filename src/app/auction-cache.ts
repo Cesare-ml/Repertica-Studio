@@ -21,7 +21,7 @@ export function readAuctionCache(store: Store): AuctionCache | null {
 export function saveAuctionCache(store: Store, tenantId: string, auctions: AuctionSummary[], now = new Date()): AuctionCache {
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(tenantId) || auctions.length > 2000 || auctions.some(a => a.tenantId !== tenantId))
     throw new Error('invalid_auction_cache');
-  const value = { tenantId, checkedAt: now.toISOString(), auctions: auctions.map(a => ({ ...a, currency: 'EUR',
+  const value = { tenantId, checkedAt: now.toISOString(), auctions: auctions.map(a => ({ ...a,
     closedAt: a.closedAt ?? undefined })) };
   store.setItem(KEY, JSON.stringify(value));
   const result = readAuctionCache(store); if (!result) throw new Error('invalid_auction_cache');
