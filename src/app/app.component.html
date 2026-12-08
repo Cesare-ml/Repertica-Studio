@@ -36,6 +36,10 @@
       <div class="alert error" *ngIf="accountError">{{ accountError }} <button type="button" (click)="accountError = ''" [attr.aria-label]="tr('Chiudi errore')">×</button></div>
       <div class="alert error" *ngIf="errorMessage">{{ errorMessage }} <button type="button" (click)="errorMessage = ''" [attr.aria-label]="tr('Chiudi errore')">×</button></div>
       <div class="alert success" *ngIf="notice">{{ notice }} <button type="button" (click)="notice = ''" [attr.aria-label]="tr('Chiudi avviso')">×</button></div>
+      <div class="alert update" *ngIf="ai.ready && mcpPendingRequests.length">
+        <span>{{ tr('Richieste degli assistenti in attesa:') }} {{ mcpPendingRequests.length }}</span>
+        <button type="button" class="small" (click)="goToSettings('ai')">{{ tr('Esamina richieste') }}</button>
+      </div>
       <div class="alert update" *ngIf="(update?.status === 'incompatible_archive' || update?.status === 'unverified_archive' || update?.status === 'not_configured') && !updateBannerHidden">{{ updateText() }} <button type="button" (click)="updateBannerHidden = true" [attr.aria-label]="tr('Chiudi avviso')">×</button></div>
       <div class="alert update" *ngIf="update?.status === 'available' && !updateBannerHidden || updateInstalling">
         <span>{{ tr('Nuova versione disponibile:') }} <strong>{{ update?.version }}</strong>
@@ -602,8 +606,101 @@
         </div>
         <div class="backup-block mcp-block">
           <h3>{{ tr('Assistenti IA locali (MCP)') }}</h3>
-          <p>{{ tr('Permette a un assistente IA installato sul tuo computer di consultare l’archivio in sola lettura, per esempio per cercare opere o riassumere le vendite. Non può modificare nulla; email, telefoni, indirizzi, note private e fotografie non vengono condivisi.') }}</p>
+          <p>{{ tr('Scegli cosa può fare l’assistente. Le funzioni aggiuntive sono facoltative.') }}</p>
           <p class="hint">{{ tr('Attenzione: ciò che l’assistente legge può essere inviato al suo fornitore. Usa solo assistenti di cui ti fidi.') }}</p>
+          <div class="mcp-permissions">
+            <h4>{{ tr('Cosa può fare l’assistente') }}</h4>
+            <p>{{ tr('Questi permessi valgono per gli assistenti collegati a Studio e per l’analisi delle opere.') }}</p>
+            <div class="mcp-quick-actions">
+              <button type="button" class="secondary small" (click)="allowAllMcp()">{{ tr('Consenti tutto') }}</button>
+              <button type="button" class="secondary small" (click)="clearMcpExtras()">{{ tr('Disattiva funzioni extra') }}</button>
+            </div>
+            <p class="mcp-note">{{ tr('Consenti tutto abilita le analisi automatiche. Le altre modifiche e gli invii richiedono conferma. Premi Salva permessi.') }}</p>
+            <div class="form-grid">
+              <label class="full"><span>{{ tr('Modalità di scrittura') }}</span>
+                <select [(ngModel)]="mcpPermissionsDraft.mode">
+                  <option value="read_only">{{ tr('Sola lettura') }}</option>
+                  <option value="review">{{ tr('Proponi modifiche e attendi conferma') }}</option>
+                  <option value="direct">{{ tr('Scrittura diretta per le categorie abilitate') }}</option>
+                </select></label>
+            </div>
+            <div class="mcp-permission-list">
+              <fieldset class="mcp-permission-group">
+                <legend>{{ tr('Opere') }}</legend>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_photos"><span><strong>{{ tr('Vedere le foto delle opere') }}</strong><small>{{ tr('Condivide le immagini di copertina.') }}</small></span></label>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_artworks" [disabled]="mcpPermissionsDraft.mode === 'read_only'"><span><strong>{{ tr('Creare e modificare opere') }}</strong></span></label>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_analysis_save" [disabled]="mcpPermissionsDraft.mode === 'read_only' || !mcpPermissionsDraft.allow_photos"><span><strong>{{ tr('Salvare automaticamente le analisi delle opere') }}</strong><small>{{ tr('Richiede le foto. Puoi rileggere i risultati nell’assistente IA.') }}</small></span></label>
+              </fieldset>
+              <fieldset class="mcp-permission-group">
+                <legend>{{ tr('Collezionisti') }}</legend>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_collectors" [disabled]="mcpPermissionsDraft.mode === 'read_only'"><span><strong>{{ tr('Creare e modificare collezionisti') }}</strong></span></label>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_contacts" [disabled]="mcpPermissionsDraft.mode === 'read_only' || !mcpPermissionsDraft.allow_collectors"><span><strong>{{ tr('Modificare i contatti dei collezionisti') }}</strong><small>{{ tr('I contatti già presenti non vengono mostrati all’assistente.') }}</small></span></label>
+              </fieldset>
+              <fieldset class="mcp-permission-group">
+                <legend>{{ tr('Posta') }}</legend>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_mail_read"><span><strong>{{ tr('Leggere la posta') }}</strong><small>{{ tr('Legge cartelle, mittenti, oggetti e testi dei messaggi.') }}</small></span></label>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_mail_send" [disabled]="mcpPermissionsDraft.mode === 'read_only'"><span><strong>{{ tr('Inviare email') }}</strong><small>{{ tr('Puoi controllare destinatari e testo prima di ogni invio.') }}</small></span></label>
+              </fieldset>
+              <fieldset class="mcp-permission-group">
+                <legend>{{ tr('Vendite') }}</legend>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_sales" [disabled]="mcpPermissionsDraft.mode === 'read_only'"><span><strong>{{ tr('Registrare vendite e incassi') }}</strong><small>{{ tr('Richiede sempre la tua conferma.') }}</small></span></label>
+              </fieldset>
+              <fieldset class="mcp-permission-group">
+                <legend>{{ tr('Certificati') }}</legend>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_certificates" [disabled]="mcpPermissionsDraft.mode === 'read_only'"><span><strong>{{ tr('Emettere certificati') }}</strong><small>{{ tr('Richiede sempre la tua conferma.') }}</small></span></label>
+              </fieldset>
+            </div>
+            <p class="mcp-note" *ngIf="mcpPermissionsDraft.allow_mail_send">{{ tr('Un’email già in invio non può essere annullata.') }}</p>
+            <p class="mcp-note">{{ tr('Le richieste modificano l’archivio solo mentre Repertica Studio è aperto. Le analisi automatiche e le richieste dirette scadono dopo 30 minuti; le altre proposte dopo sette giorni.') }}</p>
+            <button type="button" class="primary small" (click)="saveMcpPermissions()" [disabled]="busy">{{ tr('Salva permessi') }}</button>
+            <p class="mcp-note">{{ tr('La revoca è immediata. Dopo aver abilitato nuove funzioni, riavvia l’assistente per renderle disponibili.') }}</p>
+          </div>
+          <div class="mcp-requests" *ngIf="mcpPendingRequests.length">
+            <h4>{{ tr('Richieste da esaminare') }}</h4>
+            <article class="mcp-request" *ngFor="let request of mcpPendingRequests">
+              <strong>{{ mcpRequestLabel(request.operation) }}</strong>
+              <small>{{ date(request.created_at) }}</small>
+              <p *ngIf="request.target_label"><span *ngIf="request.operation === 'mail_send'">{{ tr('Mittente') }}: </span>{{ request.target_label }}</p>
+              <p *ngIf="request.related_label && request.operation !== 'mail_send'">{{ tr(request.operation === 'certificate' ? 'Artista' : 'Collezionista') }}: {{ request.related_label }}</p>
+              <p *ngIf="request.outstanding_cents !== null">{{ tr('Residuo da incassare') }}: {{ euros(request.outstanding_cents) }}</p>
+              <p class="mcp-conflict" *ngIf="request.conflict">{{ tr('La scheda è cambiata o non è più disponibile: chiedi all’assistente di rileggerla e riproporre la modifica.') }}</p>
+              <ng-container *ngIf="request.operation === 'analysis_save'; else standardMcpDiff">
+                <article class="mcp-analysis-section" *ngFor="let section of mcpAnalysisSections(request)">
+                  <strong>{{ section.label }}</strong><p *ngIf="section.summary">{{ section.summary }}</p>
+                  <p *ngFor="let claim of section.claims"><span class="mcp-review-flag" *ngIf="claim.review">{{ tr('Da controllare') }} · </span>{{ claim.text }}</p>
+                </article>
+                <details><summary>{{ tr('Dettagli completi') }}</summary><dl class="mcp-diff"><div *ngFor="let field of mcpDiff(request.before, request.changes)"><dt>{{ field.label }}</dt><dd>{{ field.after }}</dd></div></dl></details>
+              </ng-container>
+              <ng-template #standardMcpDiff><dl class="mcp-diff"><div *ngFor="let field of mcpDiff(request.before, request.changes)">
+                <dt>{{ field.label }}</dt><dd><span *ngIf="request.operation === 'update' || request.operation === 'collector_update'">{{ field.before }} → </span>{{ field.after }}</dd>
+              </div></dl></ng-template>
+              <div class="mcp-request-actions">
+                <button type="button" class="primary small" (click)="decideMcpRequest(request, true)" [disabled]="busy || request.conflict">{{ tr(request.operation === 'mail_send' ? 'Invia email' : 'Approva e applica') }}</button>
+                <button type="button" class="secondary small" (click)="decideMcpRequest(request, false)" [disabled]="busy">{{ tr('Rifiuta richiesta') }}</button>
+              </div>
+            </article>
+          </div>
+          <div class="mcp-requests" *ngIf="mcpSendingRequests.length">
+            <h4>{{ tr('Invio in corso o da verificare') }}</h4>
+            <p>{{ tr('Se l’invio resta in sospeso, controlla la posta inviata prima di riprovare.') }}</p>
+          </div>
+          <details class="mcp-manual" *ngIf="mcpFailedRequests.length">
+            <summary>{{ tr('Richieste non applicate') }}</summary>
+            <article class="mcp-request" *ngFor="let request of mcpFailedRequests">
+              <strong>{{ mcpRequestLabel(request.operation) }}</strong><small>{{ date(request.updated_at) }}</small>
+              <p>{{ request.error }}</p>
+            </article>
+          </details>
+          <details class="mcp-manual" *ngIf="mcpHistory.length">
+            <summary>{{ tr('Cronologia modifiche degli assistenti') }}</summary>
+            <article class="mcp-request" *ngFor="let item of mcpHistory">
+              <strong>{{ mcpHistoryLabel(item) }} · {{ item.result['code'] ?? item.result['name'] ?? item.result['serial'] ?? item.target_id }}</strong>
+              <small>{{ date(item.created_at) }}</small>
+              <dl class="mcp-diff"><div *ngFor="let field of mcpDiff(item.before, item.after)">
+                <dt>{{ field.label }}</dt><dd><span *ngIf="item.before">{{ field.before }} → </span>{{ field.after }}</dd>
+              </div></dl>
+            </article>
+          </details>
           <div class="mcp-clients" role="status" aria-live="polite">
             <div class="mcp-client" *ngFor="let client of mcpClients">
               <strong>{{ client.name }}</strong>

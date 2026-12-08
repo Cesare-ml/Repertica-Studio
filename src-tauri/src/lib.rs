@@ -30,6 +30,10 @@ mod raw_files;
 mod receipts;
 mod util;
 pub mod mcp;
+mod mcp_bridge;
+mod mcp_audit;
+mod mcp_mail;
+mod mcp_analysis;
 mod mcp_client;
 mod receipt_attachments;
 mod updater;
@@ -60,6 +64,8 @@ pub fn run() {
             app.manage(database);
             auto_backup::start(app.handle().clone());
             mail_watch::start(app.handle().clone());
+            mcp_bridge::start(app.handle().clone());
+            ai_studio::start_automatic_analysis(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -165,6 +171,11 @@ pub fn run() {
             receipt_attachments::export_sale_receipt_attachment,
             export::export_ledger_csv,
             mcp::mcp_setup_info,
+            mcp_bridge::mcp_permissions,
+            mcp_bridge::mcp_save_permissions,
+            mcp_bridge::mcp_list_requests,
+            mcp_bridge::mcp_history,
+            mcp_bridge::mcp_decide_request,
             mcp_client::mcp_clients_status,
             mcp_client::mcp_client_configure,
             mcp_client::mcp_client_remove,

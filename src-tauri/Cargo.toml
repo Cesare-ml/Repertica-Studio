@@ -27,6 +27,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 kamadak-exif = "0.6.1"
 sha2 = "0.10"
 imap = "2.4.1"
+imap-proto = "0.10.2"
 native-tls = "0.2"
 mailparse = "0.15"
 html2text = "0.15.3"

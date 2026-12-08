@@ -742,6 +742,27 @@ pub fn open(directory: PathBuf) -> Result<Database, Box<dyn Error>> {
     transaction.commit()?;
     crate::labor_time::ensure_columns(&conn)?;
     crate::ai_studio::ensure_tables(&conn)?;
+    // Additive and backward-compatible: the ordinary archive remains readable by
+    // older local MCP clients. Each applied MCP request is recorded in the same
+    // transaction as the change, so a retried request cannot create duplicates.
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS mcp_artwork_changes (
+        request_id TEXT PRIMARY KEY,
+        operation TEXT NOT NULL CHECK(operation IN ('create','update')),
+        artwork_id TEXT NOT NULL,
+        before_json TEXT CHECK(before_json IS NULL OR json_valid(before_json)),
+        after_json TEXT NOT NULL CHECK(json_valid(after_json)),
+        result_json TEXT NOT NULL CHECK(json_valid(result_json)),
+        created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS mcp_business_changes (
+        request_id TEXT PRIMARY KEY,
+        category TEXT NOT NULL CHECK(category IN ('collector','sale','receipt','certificate')),
+        operation TEXT NOT NULL, target_id TEXT NOT NULL,
+        before_json TEXT CHECK(before_json IS NULL OR json_valid(before_json)),
+        after_json TEXT NOT NULL CHECK(json_valid(after_json)),
+        result_json TEXT NOT NULL CHECK(json_valid(result_json)),
+        created_at TEXT NOT NULL
+    );")?;
     // An archive edited with PRAGMA foreign_keys=OFF can contain orphaned sales,
     // collector photographs, or gallery items even after a successful migration.
     // Do not open it as a healthy workspace: normal CRUD operations could then

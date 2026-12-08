@@ -3,16 +3,18 @@
 //! independent accounts, guarded IMAP UIDVALIDITY, read-only mailbox access,
 //! local optimistic drafts, explicit SMTP submission and a native secret vault.
 //!
-//! No message body is cached by Studio. Passwords go to the OS credential store,
-//! never to SQLite, JSON results, backups, logs or notification events.
+//! Incoming message bodies are not cached by Studio. An optional MCP send proposal
+//! lives in the local approval queue only until it is rejected or claimed for sending.
+//! Passwords go to the OS credential store, never to SQLite, JSON results or logs.
 use crate::db::Database;
 use chrono::Utc;
 use imap::Session;
+use imap_proto::types::{BodyStructure, MessageSection, SectionPath};
 use keyring::Entry;
 use lettre::{Message, SmtpTransport, Transport, message::{Mailbox, MultiPart, SinglePart, Attachment, header::ContentType},
     transport::smtp::authentication::Credentials};
 use mailparse::{MailHeaderMap, ParsedMail};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Serialize, Deserialize};
 use std::{collections::{HashMap,HashSet}, fs, net::{TcpStream,ToSocketAddrs}, path::Path, sync::{Mutex,OnceLock}, time::{Duration,Instant}};
 use tauri::State;
@@ -88,6 +90,9 @@ impl MailAccountInput {
 }
 pub(crate) fn account_by_id(db:&Database,id:&str)->Result<MailAccount,String>{
     let conn=db.conn.lock().map_err(db_error)?;
+    account_from_conn(&conn,id)
+}
+pub(crate) fn account_from_conn(conn:&Connection,id:&str)->Result<MailAccount,String>{
     let json=conn.query_row("SELECT config_json FROM mail_accounts WHERE id=?1",[id],
         |r|r.get::<_,String>(0)).optional().map_err(db_error)?
         .ok_or_else(|| "Account email non trovato".to_string())?;
@@ -121,6 +126,9 @@ pub(crate) fn one_mailbox_only(existing:usize,is_new:bool)->Result<(),String>{
 }
 pub(crate) fn accounts(db:&Database)->Result<Vec<MailAccount>,String>{
     let conn=db.conn.lock().map_err(db_error)?;
+    accounts_from_conn(&conn)
+}
+pub(crate) fn accounts_from_conn(conn:&Connection)->Result<Vec<MailAccount>,String>{
     let mut stmt=conn.prepare("SELECT config_json FROM mail_accounts ORDER BY email COLLATE NOCASE").map_err(db_error)?;
     let result=stmt.query_map([],|r|r.get::<_,String>(0)).map_err(db_error)?
         .map(|v|serde_json::from_str(&v.map_err(db_error)?).map_err(db_error)).collect();
@@ -349,6 +357,20 @@ pub struct MailHeader {
 }
 #[derive(Debug,Serialize)]
 pub struct MailList { pub folder:String,pub uid_validity:u32,pub exists:u32,pub items:Vec<MailHeader> }
+#[derive(Debug,Serialize)]
+pub(crate) struct MailPage { #[serde(flatten)] listing:MailList,pub offset:u32,pub next_offset:Option<u32> }
+#[derive(Debug,Clone,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct MailSearch {
+    #[serde(default)] pub from:Option<String>, #[serde(default)] pub to:Option<String>,
+    #[serde(default)] pub subject:Option<String>, #[serde(default)] pub text:Option<String>,
+    #[serde(default)] pub since:Option<String>, #[serde(default)] pub unread:bool,
+    #[serde(default)] pub before_uid:Option<u32>, #[serde(default)] pub uid_validity:Option<u32>,
+    #[serde(default="default_search_limit")] pub limit:u32,
+}
+fn default_search_limit()->u32{40}
+#[derive(Debug,Serialize)]
+pub(crate) struct MailSearchPage {pub folder:String,pub uid_validity:u32,pub items:Vec<MailHeader>,pub next_before_uid:Option<u32>}
 fn headers_from_raw(raw:&[u8])->(String,String,String){
     match mailparse::parse_headers(raw){
         Ok((headers,_))=>{
@@ -370,17 +392,79 @@ fn message_header(fetch:&imap::types::Fetch,folder:&str,uid_validity:u32)->Optio
         size:fetch.size.unwrap_or(0)})
 }
 /// The newest 40 messages of a folder (read-only: `EXAMINE`).
-fn list_in_session(session:&mut TlsSession,folder:&str)->Result<MailList,String>{
+fn list_in_session<T:std::io::Read+std::io::Write>(session:&mut Session<T>,folder:&str)->Result<MailList,String>{
+    Ok(list_page_in_session(session,folder,0,40,None)?.listing)
+}
+fn list_page_in_session<T:std::io::Read+std::io::Write>(session:&mut Session<T>,folder:&str,offset:u32,limit:u32,expected_validity:Option<u32>)->Result<MailPage,String>{
     let selected=session.examine(folder).map_err(|_|remote_error())?;
     let validity=selected.uid_validity.ok_or_else(remote_error)?;
+    if let Some(expected)=expected_validity {require_uid_validity(expected,Some(validity))?;}
     let exists=selected.exists;
-    if exists==0{return Ok(MailList{folder:folder.to_string(),uid_validity:validity,exists,items:vec![]});}
-    let start=exists.saturating_sub(39).max(1);
-    let messages=session.fetch(format!("{start}:{exists}"),"(UID FLAGS RFC822.HEADER RFC822.SIZE)")
+    if offset>=exists{return Ok(MailPage{listing:MailList{folder:folder.to_string(),uid_validity:validity,exists,items:vec![]},offset,next_offset:None});}
+    let end=exists-offset;
+    let start=end.saturating_sub(limit.saturating_sub(1)).max(1);
+    let messages=session.fetch(format!("{start}:{end}"),"(UID FLAGS RFC822.HEADER RFC822.SIZE)")
         .map_err(|_|remote_error())?;
     let mut rows=messages.iter().filter_map(|item|message_header(item,folder,validity)).collect::<Vec<_>>();
     rows.sort_by(|a,b|b.uid.cmp(&a.uid));
-    Ok(MailList{folder:folder.to_string(),uid_validity:validity,exists,items:rows})
+    let next_offset=(start>1).then_some(offset+end-start+1);
+    Ok(MailPage{listing:MailList{folder:folder.to_string(),uid_validity:validity,exists,items:rows},offset,next_offset})
+}
+pub(crate) fn folders_for(account:&MailAccount)->Result<Vec<MailFolder>,String>{
+    with_imap(account,folders)
+}
+pub(crate) fn messages_for(account:&MailAccount,folder:&str,offset:u32,limit:u32,expected_validity:Option<u32>)->Result<MailPage,String>{
+    require_folder(folder)?;
+    if limit==0||limit>100||offset>1_000_000{return Err("Paginazione della posta non valida".into());}
+    if offset>0&&expected_validity.is_none(){return Err("Indica uid_validity della pagina precedente".into());}
+    with_imap(account,|session|list_page_in_session(session,folder,offset,limit,expected_validity))
+}
+fn search_query(input:&MailSearch)->Result<(String,bool),String>{
+    if input.limit==0 || input.limit>100 || input.before_uid==Some(0) || input.uid_validity==Some(0)
+        || (input.before_uid.is_some() && input.uid_validity.is_none()) {return Err("Paginazione della ricerca non valida".into());}
+    let mut keys=Vec::new(); let mut utf8=false;
+    for (name,value) in [("FROM",&input.from),("TO",&input.to),("SUBJECT",&input.subject),("TEXT",&input.text)] {
+        if let Some(value)=value {
+            let value=value.trim();
+            if value.is_empty() || value.chars().count()>120 || value.chars().any(char::is_control) {return Err("Testo di ricerca non valido".into());}
+            utf8|=!value.is_ascii();
+            let quoted=value.replace('\\',"\\\\").replace('"',"\\\"");
+            keys.push(format!("{name} \"{quoted}\""));
+        }
+    }
+    if let Some(value)=&input.since {
+        let date=chrono::NaiveDate::parse_from_str(value,"%Y-%m-%d").map_err(|_|"Data di ricerca non valida: usa AAAA-MM-GG")?;
+        keys.push(format!("SINCE {}",date.format("%d-%b-%Y")));
+    }
+    if input.unread {keys.push("UNSEEN".into());}
+    if keys.is_empty(){keys.push("ALL".into());}
+    Ok((keys.join(" "),utf8))
+}
+fn search_in_session<T:std::io::Read+std::io::Write>(session:&mut Session<T>,folder:&str,input:&MailSearch,query:&str)->Result<MailSearchPage,String>{
+    let selected=session.examine(folder).map_err(|_|remote_error())?;
+    let validity=selected.uid_validity.ok_or_else(remote_error)?;
+    if let Some(expected)=input.uid_validity {require_uid_validity(expected,Some(validity))?;}
+    let mut uids=session.uid_search(query).map_err(|_|remote_error())?.into_iter()
+        .filter(|uid|input.before_uid.is_none_or(|before|*uid<before)).collect::<Vec<_>>();
+    uids.sort_unstable_by(|a,b|b.cmp(a));
+    let more=uids.len()>input.limit as usize; uids.truncate(input.limit as usize);
+    let next_before_uid=if more {uids.last().copied()} else {None};
+    if uids.is_empty(){return Ok(MailSearchPage{folder:folder.into(),uid_validity:validity,items:vec![],next_before_uid});}
+    let sequence=uids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let fetched=session.uid_fetch(sequence,"(UID FLAGS RFC822.HEADER RFC822.SIZE)").map_err(|_|remote_error())?;
+    let mut items=fetched.iter().filter_map(|row|message_header(row,folder,validity)).collect::<Vec<_>>();
+    items.sort_by(|a,b|b.uid.cmp(&a.uid));
+    Ok(MailSearchPage{folder:folder.into(),uid_validity:validity,items,next_before_uid})
+}
+pub(crate) fn search_for(account:&MailAccount,folder:&str,input:&MailSearch)->Result<MailSearchPage,String>{
+    require_folder(folder)?;
+    let (query,utf8)=search_query(input)?;
+    if utf8 {
+        // ENABLE must be sent in authenticated state, so use a fresh connection.
+        let mut session=connect_session(account)?;
+        session.run_command_and_check_ok("ENABLE UTF8=ACCEPT").map_err(|_|"Il server non supporta la ricerca con caratteri non ASCII: prova senza accenti".to_string())?;
+        search_in_session(&mut session,folder,input,&query)
+    }else{with_imap(account,|session|search_in_session(session,folder,input,&query))}
 }
 #[tauri::command]
 pub async fn mail_list_messages(db:State<'_,Database>,account_id:String,folder:String)->Result<MailList,String>{
@@ -493,20 +577,115 @@ pub(crate) fn sender_name(from:&str)->String {
     from.trim_start_matches('<').trim_end_matches('>').trim().to_string()
 }
 #[derive(Debug,Serialize)]
-pub struct MailDetail { pub header:MailHeader,pub body:String,pub html_only:bool,pub attachment_count:usize }
+pub struct MailDetail {
+    pub header:MailHeader,pub body:String,pub html_only:bool,pub attachment_count:usize,
+    pub reply_to:Option<String>,pub message_id:Option<String>,pub references:Option<String>,
+}
+fn address_list(raw:&str)->Option<String>{
+    let parsed=mailparse::addrparse(raw).ok()?; let mut addresses=Vec::new();
+    for item in parsed.iter(){match item {
+        mailparse::MailAddr::Single(value)=>addresses.push(value.addr.clone()),
+        mailparse::MailAddr::Group(value)=>addresses.extend(value.addrs.iter().map(|a|a.addr.clone())),
+    }}
+    let mut seen=HashSet::new();
+    addresses.retain(|address|seen.insert(address.to_ascii_lowercase()));
+    if addresses.is_empty() || addresses.len()>10 || addresses.iter().any(|address|!valid_email(address)){return None;}
+    Some(addresses.join(", "))
+}
+fn valid_message_id(value:&str)->bool{
+    value.len()>=3 && value.len()<=250 && value.starts_with('<') && value.ends_with('>') && value.is_ascii()
+        && !value[1..value.len()-1].chars().any(|c|c.is_whitespace()||c.is_control()||c=='<'||c=='>')
+}
+fn message_id(value:Option<String>)->Option<String>{value.map(|s|s.trim().to_string()).filter(|s|valid_message_id(s))}
+fn reference_chain(value:Option<String>,id:Option<&str>)->Option<String>{
+    let mut values=value.unwrap_or_default().split_whitespace().filter(|s|valid_message_id(s)).rev().take(10).map(str::to_string).collect::<Vec<_>>();
+    values.reverse();
+    if let Some(id)=id.filter(|s|valid_message_id(s)){if !values.iter().any(|v|v==id){values.push(id.to_string());}}
+    while values.len()>10 || values.join(" ").len()>900 {values.remove(0);}
+    (!values.is_empty()).then(||values.join(" "))
+}
 #[tauri::command]
 pub async fn mail_read_message(db:State<'_,Database>,account_id:String,folder:String,uid:u32,uid_validity:u32)
     ->Result<MailDetail,String>{
+    let account=account_by_id(&db,&account_id)?;
+    tauri::async_runtime::spawn_blocking(move||read_message_for(&account,&folder,uid,uid_validity))
+        .await.map_err(|_|remote_error())?
+}
+pub(crate) fn read_message_for(account:&MailAccount,folder:&str,uid:u32,uid_validity:u32)->Result<MailDetail,String>{
     require_folder(&folder)?;
     if uid==0{return Err("UID IMAP non valido".into());}
-    let account=account_by_id(&db,&account_id)?;
-    tauri::async_runtime::spawn_blocking(move||with_imap(&account,|session|{
+    with_imap(account,|session|read_in_session(session,folder,uid,uid_validity))
+}
+
+/// A large message is inspected through IMAP's structure first. Only the chosen text part is
+/// fetched; attachments are never downloaded just to read the message.
+#[derive(Default)]
+struct MailParts { plain:Option<(Vec<u32>,u32,bool)>, html:Option<(Vec<u32>,u32,bool)>, attachments:usize, visited:usize }
+fn collect_mail_parts(part:&BodyStructure<'_>,path:&[u32],parts:&mut MailParts)->Result<(),String>{
+    parts.visited+=1;
+    if path.len()>12 || parts.visited>1000{return Err("Struttura del messaggio troppo complessa".into());}
+    let common=match part {
+        BodyStructure::Basic{common,..}|BodyStructure::Text{common,..}|BodyStructure::Message{common,..}|BodyStructure::Multipart{common,..}=>common,
+    };
+    let attachment=common.disposition.as_ref().is_some_and(|disposition|
+        disposition.ty.eq_ignore_ascii_case("attachment") || disposition.params.as_ref().is_some_and(|params|params.iter().any(|(name,_)|name.eq_ignore_ascii_case("filename"))));
+    if attachment {parts.attachments+=1; return Ok(());}
+    match part {
+        BodyStructure::Multipart{bodies,..}=>for (index,child) in bodies.iter().enumerate(){
+            let mut child_path=path.to_vec(); child_path.push((index+1) as u32);
+            collect_mail_parts(child,&child_path,parts)?;
+        },
+        BodyStructure::Text{common,other,..}=>{
+            let root=path.is_empty();
+            let section=if root {vec![1]}else{path.to_vec()};
+            if common.ty.subtype.eq_ignore_ascii_case("plain") && parts.plain.is_none(){parts.plain=Some((section,other.octets,root));}
+            else if common.ty.subtype.eq_ignore_ascii_case("html") && parts.html.is_none(){parts.html=Some((section,other.octets,root));}
+        },
+        _=>{},
+    }
+    Ok(())
+}
+fn read_large_in_session<T:std::io::Read+std::io::Write>(session:&mut Session<T>,folder:&str,uid:u32,uid_validity:u32)->Result<MailDetail,String>{
+    let fetched=session.uid_fetch(uid.to_string(),"(UID FLAGS RFC822.HEADER RFC822.SIZE BODYSTRUCTURE)").map_err(|_|remote_error())?;
+    let message=fetched.iter().next().filter(|f|f.uid==Some(uid)).ok_or_else(||"Messaggio non più disponibile".to_string())?;
+    let header=message_header(message,folder,uid_validity).ok_or_else(remote_error)?;
+    let raw_header=message.header().filter(|h|h.len()<=MAX_MESSAGE_BYTES as usize).ok_or("Intestazione del messaggio non disponibile")?.to_vec();
+    let (headers,_)=mailparse::parse_headers(&raw_header).map_err(|_|"Intestazione MIME non leggibile".to_string())?;
+    let reply_raw=headers.get_first_value("Reply-To").or_else(||headers.get_first_value("From"));
+    let reply_to=reply_raw.as_deref().and_then(address_list);
+    let message_id=message_id(headers.get_first_value("Message-ID"));
+    let references=reference_chain(headers.get_first_value("References"),message_id.as_deref());
+    let mut parts=MailParts::default();
+    collect_mail_parts(message.bodystructure().ok_or("Struttura del messaggio non disponibile")?,&[],&mut parts)?;
+    let html_only=parts.plain.is_none() && parts.html.is_some();
+    let selected=parts.plain.or(parts.html);
+    drop(fetched);
+    let body=if let Some((path,octets,root))=selected {
+        if octets>MAX_MESSAGE_BYTES {return Err("Testo del messaggio troppo grande per la lettura".into());}
+        let part=path.iter().map(u32::to_string).collect::<Vec<_>>().join(".");
+        let query=if root {format!("(UID BODY.PEEK[TEXT]<0.{}>)",MAX_MESSAGE_BYTES+1)}
+            else {format!("(UID BODY.PEEK[{part}.MIME] BODY.PEEK[{part}]<0.{}>)",MAX_MESSAGE_BYTES+1)};
+        let fetched=session.uid_fetch(uid.to_string(),query).map_err(|_|remote_error())?;
+        let message=fetched.iter().next().filter(|f|f.uid==Some(uid)).ok_or("Messaggio non più disponibile")?;
+        let bytes=if root {message.text()}else{message.section(&SectionPath::Part(path.clone(),None))}
+            .filter(|value|value.len()<=MAX_MESSAGE_BYTES as usize).ok_or("Testo del messaggio non disponibile o troppo grande")?;
+        let mime=if root {raw_header.as_slice()}else{message.section(&SectionPath::Part(path,Some(MessageSection::Mime))).ok_or("Intestazione MIME non disponibile")?};
+        if mime.len()>MAX_MESSAGE_BYTES as usize{return Err("Intestazione MIME troppo grande".into());}
+        let mut raw=mime.to_vec();
+        if !raw.ends_with(b"\r\n\r\n") {if !raw.ends_with(b"\r\n"){raw.extend_from_slice(b"\r\n");} raw.extend_from_slice(b"\r\n");}
+        raw.extend_from_slice(bytes);
+        let parsed=mailparse::parse_mail(&raw).map_err(|_|"Messaggio MIME non leggibile".to_string())?;
+        if html_only {html_part(&parsed,0)}else{text_part(&parsed,0)}.unwrap_or_default()
+    } else {String::new()};
+    Ok(MailDetail{header,body:body.chars().take(100_000).collect(),html_only,attachment_count:parts.attachments,reply_to,message_id,references})
+}
+fn read_in_session<T:std::io::Read+std::io::Write>(session:&mut Session<T>,folder:&str,uid:u32,uid_validity:u32)->Result<MailDetail,String>{
         let mailbox=session.examine(&folder).map_err(|_|remote_error())?;
         require_uid_validity(uid_validity,mailbox.uid_validity)?;
         let sizes=session.uid_fetch(uid.to_string(),"(UID RFC822.SIZE)").map_err(|_|remote_error())?;
         let size=sizes.iter().next().and_then(|f|f.size)
             .ok_or_else(||"Messaggio non più disponibile".to_string())?;
-        if size>MAX_MESSAGE_BYTES{return Err("Messaggio troppo grande: download allegati non ancora disponibile".into());}
+        if size>MAX_MESSAGE_BYTES {drop(sizes); return read_large_in_session(session,folder,uid,uid_validity);}
         drop(sizes);
         let messages=session.uid_fetch(uid.to_string(),"(UID FLAGS RFC822.HEADER RFC822.SIZE BODY.PEEK[])")
             .map_err(|_|remote_error())?;
@@ -520,14 +699,17 @@ pub async fn mail_read_message(db:State<'_,Database>,account_id:String,folder:St
         // HTML is converted to inert text: no HTML, CSS, scripts or remote assets
         // are ever interpreted by the WebView.
         let body=plain.or_else(||html_part(&parsed,0));
-        let header=message_header(f,&folder,uid_validity)
+        let header=message_header(f,folder,uid_validity)
             .or_else(||{let(subject,from,date)=headers_from_raw(raw);Some(MailHeader{
-               uid,uid_validity,folder:folder.clone(),subject,from,date,
+               uid,uid_validity,folder:folder.to_string(),subject,from,date,
                seen:false,flagged:false,size
             })}).ok_or_else(remote_error)?;
+        let reply_raw=parsed.headers.get_first_value("Reply-To").or_else(||parsed.headers.get_first_value("From"));
+        let reply_to=reply_raw.as_deref().and_then(address_list);
+        let message_id=message_id(parsed.headers.get_first_value("Message-ID"));
+        let references=reference_chain(parsed.headers.get_first_value("References"),message_id.as_deref());
         Ok(MailDetail{header,body:body.unwrap_or_default().chars().take(100_000).collect(),
-            html_only,attachment_count:count_attachments(&parsed,0)})
-    })).await.map_err(|_|remote_error())?
+            html_only,attachment_count:count_attachments(&parsed,0),reply_to,message_id,references})
 }
 #[derive(Debug,Clone,Serialize,Deserialize)]
 pub struct MailDraft {
@@ -601,7 +783,8 @@ fn recipients(value:&str)->Result<Vec<String>,String>{
 pub struct MailSendInput {
     pub account_id:String,pub to:String,pub cc:String,pub bcc:String,
     pub subject:String,pub body:String,pub confirm:bool,
-    #[serde(default)] pub attachments:Vec<String>
+    #[serde(default)] pub attachments:Vec<String>,
+    #[serde(default)] pub in_reply_to:Option<String>, #[serde(default)] pub references:Option<String>,
 }
 fn load_outbound_attachments(paths:&[String])->Result<Vec<(String,Vec<u8>,ContentType)>,String>{
     if paths.len()>5{return Err("Massimo cinque allegati per messaggio".into());}
@@ -640,8 +823,7 @@ fn load_outbound_attachments(paths:&[String])->Result<Vec<(String,Vec<u8>,Conten
 }
 #[derive(Debug,Serialize)]
 pub struct MailSendResult { pub delivery:String,pub sent_copy:String }
-#[tauri::command]
-pub async fn mail_send(db:State<'_,Database>,input:MailSendInput)->Result<MailSendResult,String>{
+pub(crate) fn validate_mail_send(input:&MailSendInput)->Result<(),String>{
     if !input.confirm{return Err("L'invio richiede una conferma esplicita".into());}
     if !header_text(&input.subject,255)||input.subject.trim().is_empty()
         || !safe_text(&input.body,100_000)||input.body.trim().is_empty(){
@@ -652,26 +834,45 @@ pub async fn mail_send(db:State<'_,Database>,input:MailSendInput)->Result<MailSe
     if all.is_empty()||all.len()>10||all.iter().collect::<HashSet<_>>().len()!=all.len(){
         return Err("Indica da 1 a 10 destinatari, senza duplicati".into());
     }
+    if input.in_reply_to.as_deref().is_some_and(|s|!valid_message_id(s)) || input.references.as_deref().is_some_and(|s|
+        s.len()>900 || s.split_whitespace().count()==0 || s.chars().any(|c|c.is_control()) || s.split_whitespace().any(|id|!valid_message_id(id))) {
+        return Err("Riferimenti della conversazione non validi".into());
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn mail_send(db:State<'_,Database>,input:MailSendInput)->Result<MailSendResult,String>{
+    validate_mail_send(&input)?;
     let account=account_by_id(&db,&input.account_id)?;
-    tauri::async_runtime::spawn_blocking(move|| {
+    tauri::async_runtime::spawn_blocking(move||send_mail_for(&account,input)).await.map_err(|_|remote_error())?
+}
+fn build_mail_message(account:&MailAccount,input:&MailSendInput)->Result<Message,String>{
+        validate_mail_send(&input)?;
+        let to=recipients(&input.to)?;let cc=recipients(&input.cc)?;let bcc=recipients(&input.bcc)?;
         // Perform all local file checks before connecting or submitting SMTP DATA.
         let attachments=load_outbound_attachments(&input.attachments)?;
         let mailbox:Mailbox=if account.display_name.trim().is_empty(){account.email.parse()}
             else{format!("{} <{}>",account.display_name.replace(['<','>'], ""),account.email).parse()}
             .map_err(|_|"Mittente non valido".to_string())?;
         let mut builder=Message::builder().from(mailbox).subject(&input.subject);
+        if let Some(id)=&input.in_reply_to {builder=builder.in_reply_to(id.clone());}
+        if let Some(refs)=&input.references {builder=builder.references(refs.clone());}
         for address in to {builder=builder.to(address.parse().map_err(|_|"Destinatario non valido".to_string())?);}
         for address in cc {builder=builder.cc(address.parse().map_err(|_|"Destinatario CC non valido".to_string())?);}
         for address in bcc {builder=builder.bcc(address.parse().map_err(|_|"Destinatario CCN non valido".to_string())?);}
         let message=if attachments.is_empty(){
-            builder.header(ContentType::TEXT_PLAIN).body(input.body)
+            builder.header(ContentType::TEXT_PLAIN).body(input.body.clone())
         }else{
-            let mut multipart=MultiPart::mixed().singlepart(SinglePart::plain(input.body));
+            let mut multipart=MultiPart::mixed().singlepart(SinglePart::plain(input.body.clone()));
             for (name,bytes,content_type) in attachments {
                 multipart=multipart.singlepart(Attachment::new(name).body(bytes,content_type));
             }
             builder.multipart(multipart)
         }.map_err(|_|"Impossibile preparare il messaggio".to_string())?;
+        Ok(message)
+}
+pub(crate) fn send_mail_for(account:&MailAccount,input:MailSendInput)->Result<MailSendResult,String>{
+        let message=build_mail_message(account,&input)?;
         let password=read_key(&account.id,"smtp").or_else(|_|read_key(&account.id,"imap"))?;
         let creds=Credentials::new(account.smtp_username.clone(),password);
         // TLS certificate validation is mandatory; port 587 must STARTTLS or fail.
@@ -685,16 +886,139 @@ pub async fn mail_send(db:State<'_,Database>,input:MailSendInput)->Result<MailSe
         transport.send(&message).map_err(|_|"Esito SMTP non confermato: verifica Inviati prima di riprovare; non reinviare automaticamente.".to_string())?;
         let sent_copy=if account.sent_folder.is_empty(){"not_configured".to_string()}
         else {
-            match with_imap(&account,|s|s.append(&account.sent_folder,&message.formatted()).map_err(|_|remote_error())) {
+            match with_imap(account,|s|s.append(&account.sent_folder,&message.formatted()).map_err(|_|remote_error())) {
                 Ok(())=>"saved".into(),Err(_)=>"not_saved".into()
             }
         };
         Ok(MailSendResult{delivery:"accepted".into(),sent_copy})
-    }).await.map_err(|_|remote_error())?
 }
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn mcp_search_quotes_input_and_uses_read_only_uid_pagination(){
+        use std::{io::{self,Cursor,Read,Write},sync::{Arc,Mutex}};
+        let query:MailSearch=serde_json::from_value(serde_json::json!({"from":r#"Mario "Art""#,"subject":"catalogo","since":"2024-01-02","unread":true,"limit":2})).unwrap();
+        let (search,utf8)=search_query(&query).unwrap();
+        assert!(!utf8); assert!(search.contains("SINCE 02-Jan-2024 UNSEEN"));
+        assert!(search.contains("\\\"Art\\\""));
+        let bad:MailSearch=serde_json::from_value(serde_json::json!({"text":"x\r\nLOGOUT"})).unwrap();
+        assert!(search_query(&bad).is_err());
+        let unicode:MailSearch=serde_json::from_value(serde_json::json!({"text":"caffè"})).unwrap();
+        assert!(search_query(&unicode).unwrap().1);
+        let without_validity:MailSearch=serde_json::from_value(serde_json::json!({"before_uid":9})).unwrap();
+        assert!(search_query(&without_validity).is_err());
+
+        #[derive(Debug)] struct Mock{input:Cursor<Vec<u8>>,written:Arc<Mutex<Vec<u8>>>}
+        impl Read for Mock{fn read(&mut self,buf:&mut[u8])->io::Result<usize>{self.input.read(buf)}}
+        impl Write for Mock{fn write(&mut self,buf:&[u8])->io::Result<usize>{self.written.lock().unwrap().extend_from_slice(buf);Ok(buf.len())} fn flush(&mut self)->io::Result<()>{Ok(())}}
+        let header="From: sender@example.org\r\nSubject: catalogo\r\n\r\n";
+        let responses=format!("a1 OK logged in\r\n* 3 EXISTS\r\n* OK [UIDVALIDITY 44] valid\r\na2 OK [READ-ONLY] examined\r\n* SEARCH 5 7 9\r\na3 OK search\r\n* 3 FETCH (UID 9 FLAGS () RFC822.SIZE 60 RFC822.HEADER {{{}}}\r\n{})\r\n* 2 FETCH (UID 7 FLAGS () RFC822.SIZE 60 RFC822.HEADER {{{}}}\r\n{})\r\na4 OK fetched\r\n",header.len(),header,header.len(),header);
+        let written=Arc::new(Mutex::new(Vec::new()));
+        let mut session=imap::Client::new(Mock{input:Cursor::new(responses.into_bytes()),written:written.clone()}).login("test","test").unwrap();
+        let page=search_in_session(&mut session,"INBOX",&query,&search).unwrap();
+        assert_eq!(page.items.iter().map(|item|item.uid).collect::<Vec<_>>(),vec![9,7]);
+        assert_eq!(page.next_before_uid,Some(7)); assert_eq!(page.uid_validity,44);
+        let wire=String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        assert!(wire.contains("EXAMINE")&&wire.contains("UID SEARCH")&&wire.contains("UID FETCH"));
+        assert!(!wire.contains("STORE"));
+    }
+
+    #[test]
+    fn reply_headers_are_parsed_and_emitted_without_header_injection(){
+        let account=MailAccount{id:"a".into(),email:"sender@example.org".into(),display_name:String::new(),imap_host:"imap.example.org".into(),imap_port:993,
+            imap_username:"sender".into(),smtp_host:"smtp.example.org".into(),smtp_port:465,smtp_username:"sender".into(),sent_folder:String::new(),signature:String::new(),created_at:"t".into(),updated_at:"t".into()};
+        let mut input=MailSendInput{account_id:"a".into(),to:address_list("Artista <reply@example.org>").unwrap(),cc:String::new(),bcc:String::new(),
+            subject:"Re: Opera".into(),body:"Grazie".into(),confirm:true,attachments:vec![],in_reply_to:message_id(Some("<id@example.org>".into())),
+            references:reference_chain(Some("<older@example.org>".into()),Some("<id@example.org>"))};
+        let formatted=String::from_utf8(build_mail_message(&account,&input).unwrap().formatted()).unwrap();
+        assert!(formatted.contains("In-Reply-To: <id@example.org>"));
+        assert!(formatted.contains("References: <older@example.org> <id@example.org>"));
+        input.in_reply_to=Some("<id@example.org>\r\nBcc: other@example.org".into());
+        assert!(validate_mail_send(&input).is_err());
+    }
+    #[test]
+    fn mcp_message_read_uses_examine_and_peek_without_marking_seen(){
+        use std::{io::{self,Cursor,Read,Write},sync::{Arc,Mutex}};
+        #[derive(Debug)]
+        struct Mock { input:Cursor<Vec<u8>>, written:Arc<Mutex<Vec<u8>>> }
+        impl Read for Mock { fn read(&mut self,buf:&mut [u8])->io::Result<usize>{self.input.read(buf)} }
+        impl Write for Mock {
+            fn write(&mut self,buf:&[u8])->io::Result<usize>{self.written.lock().unwrap().extend_from_slice(buf);Ok(buf.len())}
+            fn flush(&mut self)->io::Result<()>{Ok(())}
+        }
+        let header="From: sender@example.org\r\nReply-To: Artista <reply@example.org>\r\nMessage-ID: <msg@example.org>\r\nReferences: <old@example.org>\r\nSubject: Saluto\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n";
+        let raw=format!("{header}Ciao dal test");
+        let responses=format!("a1 OK logged in\r\n* 1 EXISTS\r\n* OK [UIDVALIDITY 44] valid\r\na2 OK [READ-ONLY] examined\r\n\
+            * 1 FETCH (UID 42 RFC822.SIZE {})\r\na3 OK size\r\n\
+            * 1 FETCH (UID 42 FLAGS () RFC822.SIZE {} RFC822.HEADER {{{}}}\r\n{} BODY[] {{{}}}\r\n{})\r\na4 OK fetched\r\n",
+            raw.len(),raw.len(),header.len(),header,raw.len(),raw);
+        let written=Arc::new(Mutex::new(Vec::new()));
+        let stream=Mock {input:Cursor::new(responses.into_bytes()),written:written.clone()};
+        let client=imap::Client::new(stream);
+        let mut session=client.login("test","test").unwrap();
+        let message=read_in_session(&mut session,"INBOX",42,44).unwrap();
+        assert_eq!(message.body,"Ciao dal test");
+        assert_eq!(message.header.uid,42);
+        assert_eq!(message.reply_to.as_deref(),Some("reply@example.org"));
+        assert_eq!(message.message_id.as_deref(),Some("<msg@example.org>"));
+        assert_eq!(message.references.as_deref(),Some("<old@example.org> <msg@example.org>"));
+        let commands=String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        assert!(commands.contains("EXAMINE \"INBOX\""),"{commands}");
+        assert!(commands.contains("BODY.PEEK[]"),"{commands}");
+        assert!(!commands.contains(" STORE "),"{commands}");
+    }
+    #[test]
+    fn large_mail_fetches_only_the_text_part_and_counts_attachments(){
+        use std::{io::{self,Cursor,Read,Write},sync::{Arc,Mutex}};
+        #[derive(Debug)] struct Mock{input:Cursor<Vec<u8>>,written:Arc<Mutex<Vec<u8>>>}
+        impl Read for Mock{fn read(&mut self,buf:&mut[u8])->io::Result<usize>{self.input.read(buf)}}
+        impl Write for Mock{fn write(&mut self,buf:&[u8])->io::Result<usize>{self.written.lock().unwrap().extend_from_slice(buf);Ok(buf.len())}fn flush(&mut self)->io::Result<()>{Ok(())}}
+        let header="From: sender@example.org\r\nReply-To: reply@example.org\r\nMessage-ID: <large@example.org>\r\nSubject: Allegato\r\n\r\n";
+        let mime="Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n";
+        let text="Ciao=20mondo";
+        let structure="((\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"QUOTED-PRINTABLE\" 12 1 NIL NIL NIL NIL)(\"APPLICATION\" \"PDF\" (\"NAME\" \"doc.pdf\") NIL NIL \"BASE64\" 2097152 NIL (\"ATTACHMENT\" (\"FILENAME\" \"doc.pdf\")) NIL NIL) \"MIXED\" (\"BOUNDARY\" \"abc\") NIL NIL NIL)";
+        let responses=format!("a1 OK logged in\r\n* 1 EXISTS\r\n* OK [UIDVALIDITY 44] valid\r\na2 OK [READ-ONLY] examined\r\n\
+            * 1 FETCH (UID 42 RFC822.SIZE 2097300)\r\na3 OK size\r\n\
+            * 1 FETCH (UID 42 FLAGS () RFC822.SIZE 2097300 RFC822.HEADER {{{}}}\r\n{} BODYSTRUCTURE {})\r\na4 OK structure\r\n\
+            * 1 FETCH (UID 42 BODY[1.MIME] {{{}}}\r\n{} BODY[1]<0> {{{}}}\r\n{})\r\na5 OK body\r\n",
+            header.len(),header,structure,mime.len(),mime,text.len(),text);
+        let written=Arc::new(Mutex::new(Vec::new()));
+        let mut session=imap::Client::new(Mock{input:Cursor::new(responses.clone().into_bytes()),written:written.clone()}).login("test","test").unwrap();
+        let message=read_in_session(&mut session,"INBOX",42,44).unwrap();
+        assert_eq!(message.body,"Ciao mondo"); assert_eq!(message.attachment_count,1);
+        assert_eq!(message.reply_to.as_deref(),Some("reply@example.org"));
+        let commands=String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        assert!(commands.contains("BODYSTRUCTURE")); assert!(commands.contains("BODY.PEEK[1]<0."));
+        assert!(!commands.contains("BODY.PEEK[2]")); assert!(!commands.contains("BODY.PEEK[]")); assert!(!commands.contains(" STORE "));
+        let oversized=responses.replace("\"QUOTED-PRINTABLE\" 12 1","\"QUOTED-PRINTABLE\" 1048577 1");
+        let written=Arc::new(Mutex::new(Vec::new()));
+        let mut session=imap::Client::new(Mock{input:Cursor::new(oversized.into_bytes()),written:written.clone()}).login("test","test").unwrap();
+        assert!(read_in_session(&mut session,"INBOX",42,44).unwrap_err().contains("Testo del messaggio troppo grande"));
+        assert!(!String::from_utf8(written.lock().unwrap().clone()).unwrap().contains("BODY.PEEK[1]"));
+    }
+    #[test]
+    fn mcp_mail_listing_pages_old_messages_without_changing_flags(){
+        use std::{io::{self,Cursor,Read,Write},sync::{Arc,Mutex}};
+        #[derive(Debug)] struct Mock { input:Cursor<Vec<u8>>, written:Arc<Mutex<Vec<u8>>> }
+        impl Read for Mock { fn read(&mut self,buf:&mut [u8])->io::Result<usize>{self.input.read(buf)} }
+        impl Write for Mock {
+            fn write(&mut self,buf:&[u8])->io::Result<usize>{self.written.lock().unwrap().extend_from_slice(buf);Ok(buf.len())}
+            fn flush(&mut self)->io::Result<()>{Ok(())}
+        }
+        let response=b"a1 OK logged in\r\n* 100 EXISTS\r\n* OK [UIDVALIDITY 44] valid\r\na2 OK [READ-ONLY] examined\r\n* 59 FETCH (UID 59 FLAGS () RFC822.SIZE 12)\r\n* 60 FETCH (UID 60 FLAGS () RFC822.SIZE 12)\r\na3 OK fetched\r\n";
+        let written=Arc::new(Mutex::new(Vec::new()));
+        let client=imap::Client::new(Mock{input:Cursor::new(response.to_vec()),written:written.clone()});
+        let mut session=client.login("test","test").unwrap();
+        let page=list_page_in_session(&mut session,"INBOX",40,2,Some(44)).unwrap();
+        assert_eq!(page.listing.uid_validity,44);
+        assert_eq!(page.listing.items.iter().map(|m|m.uid).collect::<Vec<_>>(),[60,59]);
+        assert_eq!(page.next_offset,Some(42));
+        let commands=String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        assert!(commands.contains("EXAMINE \"INBOX\""),"{commands}");
+        assert!(commands.contains("FETCH 59:60"),"{commands}");
+        assert!(!commands.contains(" STORE "),"{commands}");
+    }
     #[test] fn rejects_insecure_hosts_and_ports(){
         assert!(!valid_host("localhost"));assert!(!valid_host("127.0.0.1"));
         assert!(!valid_host("example.com\nINJECT"));assert!(valid_host("mail.example.com"));
