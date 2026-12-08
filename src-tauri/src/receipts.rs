@@ -52,6 +52,10 @@ fn balances_core(c:&Connection)->Result<Vec<SaleBalance>,String>{
     Ok(rows)
 }
 fn record_core(c:&mut Connection,input:SaleReceiptInput)->Result<SaleReceipt,String>{
+    record_checked(c,input,None,None)
+}
+fn record_checked(c:&mut Connection,input:SaleReceiptInput,
+    mcp:Option<(&str,&serde_json::Map<String,serde_json::Value>)>, expected_outstanding:Option<i64>)->Result<SaleReceipt,String>{
     if !valid_date(&input.received_at){return Err("Invalid receipt date".into())}
     if !(1..=100_000_000_000).contains(&input.amount_cents){return Err("Invalid receipt amount".into())}
     if !["bank_transfer","cash","card","other"].contains(&input.method.as_str()){
@@ -66,6 +70,9 @@ fn record_core(c:&mut Connection,input:SaleReceiptInput)->Result<SaleReceipt,Str
          FROM sales s WHERE s.id=?1",
         params![input.sale_id],|r|Ok((r.get(0)?,r.get(1)?))
     ).optional().map_err(err)?.ok_or_else(||"Sale not found".to_string())?;
+    if expected_outstanding.is_some_and(|expected| sale.checked_sub(received)!=Some(expected)) {
+        return Err("Il saldo della vendita è cambiato: controlla di nuovo la richiesta".into());
+    }
     if received.checked_add(input.amount_cents).is_none_or(|sum|sum>sale){
         return Err("Receipt exceeds outstanding sale amount".into())
     }
@@ -75,8 +82,32 @@ fn record_core(c:&mut Connection,input:SaleReceiptInput)->Result<SaleReceipt,Str
         VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
         params![id,input.sale_id,input.received_at,input.amount_cents,input.method,reference,notes,stamp]).map_err(err)?;
     let saved=tx.query_row(&format!("SELECT {FIELDS} FROM sale_receipts WHERE id=?1"),params![id],row).map_err(err)?;
+    if let Some((request_id,changes))=mcp {
+        let mut after=changes.clone();
+        after.insert("sale_id".into(),serde_json::json!(saved.sale_id));
+        let result=serde_json::json!({"receipt_id":saved.id,"sale_id":saved.sale_id,
+            "amount_cents":saved.amount_cents,"received_at":saved.received_at});
+        crate::mcp_audit::record(&tx,request_id,"receipt","create",&id,None,
+            &serde_json::Value::Object(after),&result)?;
+    }
     tx.commit().map_err(err)?;
     Ok(saved)
+}
+
+pub(crate) fn apply_mcp_receipt(db:&Database,request_id:&str,sale_id:&str,
+    changes:&serde_json::Map<String,serde_json::Value>,expected_outstanding:Option<i64>)->Result<serde_json::Value,String>{
+    const ALLOWED:&[&str]=&["received_at","amount_cents","method","reference"];
+    if changes.is_empty() || changes.keys().any(|key|!ALLOWED.contains(&key.as_str())){
+        return Err("La richiesta contiene campi incasso non consentiti".into());
+    }
+    let mut conn=db.conn.lock().map_err(err)?;
+    if let Some(previous)=crate::mcp_audit::previous(&conn,request_id)?{return Ok(previous)}
+    let mut fields=changes.clone();
+    fields.insert("sale_id".into(),serde_json::json!(sale_id));
+    let input:SaleReceiptInput=serde_json::from_value(serde_json::Value::Object(fields))
+        .map_err(|e|format!("Dati incasso non validi: {e}"))?;
+    record_checked(&mut conn,input,Some((request_id,changes)),expected_outstanding)?;
+    crate::mcp_audit::previous(&conn,request_id)?.ok_or_else(||"Cronologia MCP non disponibile".into())
 }
 fn delete_core(c:&Connection,id:&str)->Result<(),String>{
     // Imported databases can have triggers that ignore DELETE or recreate the

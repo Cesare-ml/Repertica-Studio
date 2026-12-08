@@ -30,6 +30,8 @@ pub(super) struct MessageContent {
     attachment_count: usize,
     attachments: Vec<MailAttachment>,
     preview_limited: bool,
+    #[serde(skip)]
+    html_only: bool,
 }
 
 impl MessageContent {
@@ -37,6 +39,7 @@ impl MessageContent {
         self.attachment_count = self.attachments.len();
         if self.body.trim().is_empty() {
             if let Some(html) = &self.html {
+                self.html_only = true;
                 self.body = html2text::from_read(html.as_bytes(), 90).unwrap_or_default();
             }
         }
@@ -44,6 +47,10 @@ impl MessageContent {
             self.body.truncate(end);
             self.preview_limited = true;
         }
+    }
+
+    pub(super) fn into_plain_preview(self) -> (String, bool, usize, bool) {
+        (self.body, self.html_only, self.attachment_count, self.preview_limited)
     }
 
     fn add_html(&mut self, html: String) {

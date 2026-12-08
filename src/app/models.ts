@@ -524,6 +524,26 @@ export interface McpClientStatus {
   id: string; name: string; configPath: string; appFound: boolean; configured: boolean; upToDate: boolean; error: string | null;
 }
 export interface McpSetup { command: string; args: string[]; dataDir: string; }
+export interface McpPermissions {
+  mode: 'read_only' | 'review' | 'direct'; allow_artworks: boolean; allow_collectors: boolean;
+  allow_contacts: boolean; allow_sales: boolean; allow_certificates: boolean; allow_photos: boolean;
+  allow_mail_read: boolean; allow_mail_send: boolean; allow_analysis_save: boolean;
+}
+export interface McpRequest {
+  id: string; operation: 'create' | 'update' | 'collector_create' | 'collector_update' | 'sale' | 'receipt' | 'certificate' | 'mail_send' | 'analysis_save';
+  target_id: string | null; expected_revision: string | null;
+  changes: Record<string, unknown>; submitted_mode: 'review' | 'direct';
+  status: 'pending' | 'sending' | 'applied' | 'rejected' | 'failed'; result: Record<string, unknown> | null;
+  error: string | null; created_at: string; updated_at: string; before: Record<string, unknown> | null; conflict: boolean;
+  target_label: string | null; related_label: string | null; outstanding_cents: number | null; preview_hash: string;
+}
+export interface McpHistory {
+  request_id: string; category: 'artwork' | 'collector' | 'sale' | 'receipt' | 'certificate';
+  operation: 'create' | 'update' | 'issue'; target_id: string;
+  before: Record<string, unknown> | null; after: Record<string, unknown>;
+  result: Record<string, unknown>; created_at: string;
+}
+
 
 export interface UpdateReply {
   status: 'available' | 'current' | 'not_configured' | 'check_failed' | 'invalid_release' | 'incompatible_archive' | 'unverified_archive' | 'busy' | 'stale'

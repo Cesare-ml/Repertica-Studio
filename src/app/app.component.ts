@@ -26,6 +26,8 @@ import { ArtworkViewerComponent } from './artwork-viewer.component';
 import { AiAssistantComponent } from './ai-assistant.component';
 import { AiCostsComponent } from './ai-costs.component';
 import { AiStudioService } from './ai-studio.service';
+import { ASSET_LABELS } from './ai-studio';
+import { aiText } from './ai-i18n';
 import { ArtworkThumbnailQueue as ThumbnailQueue } from './artwork-thumbnail-queue';
 import { artworkLanguageCode, artworkLanguageName, changedArtworkTexts, isArtworkLanguage, normalizedTranslations, validateTranslations } from './artwork-translations';
 import { CertificateSheetComponent } from './certificate-sheet.component';
@@ -46,6 +48,7 @@ import { mailText } from './mail-i18n';
 import { artworkDeletionMessage, bulkDeletionMessage, collectorDeletionMessage, hasDependents, mergeImpacts } from './deletion-impact';
 import type { DeletionImpact } from './deletion-impact';
 import { confirmed } from './confirm-dialog';
+import { allMcpPermissions, enablesDirectWrites, readOnlyMcpPermissions } from './mcp-permissions';
 import { FIRST_UPDATE_CHECK_DELAY_MS, UPDATE_CHECK_INTERVAL_MS, isQuietStatus, progressPercent, updateMessage } from './updates';
 import { getVersion } from '@tauri-apps/api/app';
 import type {
@@ -53,7 +56,7 @@ import type {
   Certificate, CertificateInput, Overview, BackupSummary, RestoreSummary,
   StudioSettings, Expense, ExpenseInput, FinanceOverview, GalleryImage,
   SaleReceipt, SaleReceiptInput, SaleReceiptMethod, SaleBalance, ReceiptYearOverview, ArtworkTransfer,
-  MediaAudit, MediaIssue, ReceiptAttachment, McpSetup, McpClientStatus, CodePolicy, NewArtworkInput, PhotoKind, UpdateReply, MailSyncState, CollectorImage, AllocationPlan, AllocationPart, BackupScheduleStatus, Installment,
+  MediaAudit, MediaIssue, ReceiptAttachment, McpSetup, McpClientStatus, McpPermissions, McpRequest, McpHistory, CodePolicy, NewArtworkInput, PhotoKind, UpdateReply, MailSyncState, CollectorImage, AllocationPlan, AllocationPart, BackupScheduleStatus, Installment,
   EditOperation, PhotoSource, RawFile, MediaItem, PreviewData
 } from './models';
 
@@ -288,6 +291,13 @@ export class AppComponent implements OnInit {
   mcpSetup: McpSetup | null = null;
   mcpClients: McpClientStatus[] = [];
 
+  mcpPermissions: McpPermissions = readOnlyMcpPermissions();
+  mcpPermissionsDraft: McpPermissions = { ...this.mcpPermissions };
+  mcpRequests: McpRequest[] = [];
+  mcpHistory: McpHistory[] = [];
+  private mcpActivityReady = false;
+  private mcpActivityLoading = false;
+
   thumbnails: Record<string, string> = {};
   private readonly artworkThumbnailQueue = new ThumbnailQueue(
     async (id, path) => {
@@ -483,6 +493,7 @@ export class AppComponent implements OnInit {
         this.change.detectChanges();
         void this.ai.refresh().then(() => {
           if (!this.ai.ready) this.clearExperimentalUi();
+          else void this.loadMcpActivity();
           this.change.detectChanges();
         });
       });
@@ -506,10 +517,14 @@ export class AppComponent implements OnInit {
       }).catch(() => undefined);
       // Mail: the native side checks the inboxes every minute; each check arrives here as an event.
       void listen<MailSyncState>('mail-status', event => this.onMailStatus(event.payload)).catch(() => undefined);
+      void listen('mcp-requests-changed', () => { if (this.ai.ready) void this.loadMcpActivity(); }).catch(() => undefined);
       void api.mailSyncState().then(state => this.onMailStatus({ ...state, fresh: [] })).catch(() => undefined);
       await this.refresh();
       if (!this.welcome) this.auctionOnline.initialize();
-      void this.ai.refresh().then(() => this.change.detectChanges());
+      void this.ai.refresh().then(() => {
+        if (this.ai.ready) void this.loadMcpActivity();
+        this.change.detectChanges();
+      });
       void this.startUpdates();
     } catch (error) {
       this.errorMessage = this.error(error);
@@ -531,6 +546,7 @@ export class AppComponent implements OnInit {
     this.aiArtwork = null;
     if (this.settingsTab === 'ai') this.settingsTab = 'profile';
     this.mcpSetup = null; this.mcpClients = [];
+    this.mcpRequests = []; this.mcpHistory = []; this.mcpActivityReady = false;
     if (!this.auctionOnline.canPublishSiteCertificates) this.publishCertificateOnSite = false;
   }
   async signInAccount(): Promise<void> {
@@ -544,6 +560,7 @@ export class AppComponent implements OnInit {
         this.welcome = false;
         this.auctionOnline.initialize();
         await this.ai.refresh();
+        if (this.ai.ready) void this.loadMcpActivity();
       }
     } catch (error) {
       this.accountError = this.error(error);
@@ -705,15 +722,142 @@ export class AppComponent implements OnInit {
     if (!this.ai.ready) return;
     const revision = this.auctionOnline.sessionRevision;
     try {
-      const [setup, clients] = await Promise.all([api.mcpSetupInfo(), api.mcpClientsStatus()]);
+      const [setup, clients, permissions] = await Promise.all([api.mcpSetupInfo(), api.mcpClientsStatus(), api.mcpPermissions()]);
       if (!this.ai.ready || revision !== this.auctionOnline.sessionRevision) return;
       this.mcpSetup = setup;
+      this.mcpPermissions = permissions;
+      this.mcpPermissionsDraft = { ...permissions };
       // Installed assistants first.
       this.mcpClients = [...clients].sort((a, b) => Number(b.appFound) - Number(a.appFound));
+      void this.loadMcpActivity();
     } catch (error) {
-      this.errorMessage = this.error(error);
+      if (this.ai.ready && revision === this.auctionOnline.sessionRevision) this.errorMessage = this.error(error);
     }
     this.change.detectChanges();
+  }
+  get mcpPendingRequests(): McpRequest[] { return this.mcpRequests.filter(item => item.status === 'pending'); }
+  get mcpFailedRequests(): McpRequest[] { return this.mcpRequests.filter(item => item.status === 'failed'); }
+  get mcpSendingRequests(): McpRequest[] { return this.mcpRequests.filter(item => item.status === 'sending'); }
+  allowAllMcp(): void {
+    this.mcpPermissionsDraft = allMcpPermissions();
+  }
+  clearMcpExtras(): void {
+    this.mcpPermissionsDraft = readOnlyMcpPermissions();
+  }
+  async loadMcpActivity(): Promise<void> {
+    if (!this.ai.ready || this.mcpActivityLoading) return;
+    const revision = this.auctionOnline.sessionRevision;
+    this.mcpActivityLoading = true;
+    try {
+      const [requests, history] = await Promise.all([api.mcpListRequests(), api.mcpHistory()]);
+      if (!this.ai.ready || revision !== this.auctionOnline.sessionRevision) return;
+      const old = new Map(this.mcpRequests.map(item => [item.id, item.status]));
+      const applied = this.mcpActivityReady && requests.some(item => item.status === 'applied' && old.get(item.id) !== 'applied');
+      const failed = this.mcpActivityReady ? requests.find(item => item.status === 'failed' && old.get(item.id) !== 'failed') : undefined;
+      this.mcpRequests = requests;
+      this.mcpHistory = history;
+      this.mcpActivityReady = true;
+      if (applied && !this.busy) await this.refresh();
+      if (failed) this.errorMessage = `${this.mcpRequestLabel(failed.operation)}: ${failed.error ?? this.tr('Richiesta non applicata')}`;
+    } catch (error) {
+      if (this.ai.ready && revision === this.auctionOnline.sessionRevision) this.errorMessage = this.error(error);
+    } finally {
+      this.mcpActivityLoading = false;
+      this.change.detectChanges();
+    }
+  }
+  async saveMcpPermissions(): Promise<void> {
+    if (!this.ai.ready || this.busy) return;
+    if (enablesDirectWrites(this.mcpPermissionsDraft, this.mcpPermissions) &&
+        !(await confirmed(this.tr('Nelle categorie abilitate, gli assistenti potranno modificare opere e collezionisti senza chiedere conferma ogni volta. Continuare?')))) return;
+    if (!this.ai.ready) return;
+    this.busy = true;
+    try {
+      this.mcpPermissions = await api.mcpSavePermissions(this.mcpPermissionsDraft);
+      this.mcpPermissionsDraft = { ...this.mcpPermissions };
+      this.notice = this.tr('Permessi MCP salvati');
+      await this.loadMcpActivity();
+    } catch (error) { this.errorMessage = this.error(error); }
+    finally { this.busy = false; this.change.detectChanges(); }
+  }
+  async decideMcpRequest(request: McpRequest, approve: boolean): Promise<void> {
+    if (!this.ai.ready || this.busy || (approve && request.conflict)) return;
+    this.busy = true;
+    try {
+      this.mcpRequests = await api.mcpDecideRequest(request.id, approve, request.preview_hash, request.related_label, request.outstanding_cents);
+      const result = this.mcpRequests.find(item => item.id === request.id);
+      try { this.mcpHistory = await api.mcpHistory(); } catch { /* The decision may already have completed. */ }
+      if (!result) {
+        this.errorMessage = this.tr('Richiesta non applicata');
+      } else if (result.status === 'failed' || (approve && result.status === 'rejected')) {
+        this.errorMessage = result.error ?? this.tr('Richiesta non applicata');
+      } else if (result.status === 'sending') {
+        this.notice = this.tr('Invio in corso o da verificare');
+      } else if (result.status === 'applied') {
+        this.notice = request.operation === 'mail_send' ?
+          this.tr(result.result?.['sent_copy'] !== 'saved' ? 'Email inviata, ma la copia in Posta inviata non è stata salvata.' : 'Email inviata') : this.tr('Modifica applicata');
+        if (request.operation !== 'mail_send') await this.refresh();
+      } else {
+        this.notice = this.tr(result.status === 'rejected' ? 'Richiesta rifiutata' : 'Richiesta in attesa');
+      }
+    } catch (error) {
+      const message = this.error(error);
+      await this.loadMcpActivity();
+      const latest = this.mcpRequests.find(item => item.id === request.id);
+      if (request.operation === 'mail_send' && approve && latest?.status === 'applied') {
+        this.errorMessage = '';
+        this.notice = this.tr(latest.result?.['sent_copy'] !== 'saved' ? 'Email inviata, ma la copia in Posta inviata non è stata salvata.' : 'Email inviata');
+      } else {
+        this.errorMessage = request.operation === 'mail_send' && approve ?
+          this.tr('Esito dell’invio non confermato. Controlla la posta inviata prima di riprovare.') : message;
+      }
+    }
+    finally { this.busy = false; this.change.detectChanges(); }
+  }
+  mcpDiff(before: Record<string, unknown> | null, after: Record<string, unknown>): { label: string; before: string; after: string }[] {
+    const labels: Record<string, string> = {
+      code: 'Codice', title: 'Titolo', title_en: 'Titolo in inglese', description_en: 'Descrizione in inglese',
+      year: 'Anno', technique: 'Tecnica', support: 'Supporto', description: 'Descrizione', location: 'Posizione',
+      width_cm: 'Larghezza (cm)', height_cm: 'Altezza (cm)', depth_cm: 'Profondità (cm)', status: 'Stato',
+      signed: 'Firmata', final_varnish: 'Vernice finale', framed: 'Incorniciata',
+      artist_coefficient_override: 'Coefficiente artista', fixed_price_cents: 'Prezzo fisso',
+      work_hours: 'Ore di lavoro', hourly_rate_override_cents: 'Valore orario',
+      price_method: 'Metodo di calcolo', translations: 'Traduzioni', first_name: 'Nome', last_name: 'Cognome', name: 'Nome',
+      email: 'Email', phone: 'Telefono', address: 'Indirizzo', instagram: 'Instagram', facebook: 'Facebook', tiktok: 'TikTok',
+      website: 'Sito web', linkedin: 'LinkedIn', collector_id: 'ID collezionista', artwork_id: 'ID opera', sale_id: 'ID vendita',
+      amount_cents: 'Importo', sold_at: 'Data vendita', tax_cents: 'Tasse', shipping_cents: 'Spedizione',
+      payment_method: 'Metodo di pagamento', channel: 'Canale', campaign: 'Campagna', received_at: 'Data incasso', method: 'Metodo',
+      reference: 'Riferimento', artist_name: 'Artista', collector_name: 'Collezionista', notes: 'Note', language: 'Lingua',
+      to: 'A', cc: 'CC', bcc: 'CCN', subject: 'Oggetto', body: 'Testo', in_reply_to: 'Messaggio originale', references: 'Conversazione',
+      sections: 'Sezioni', cross_review: 'Revisione trasversale', independent_review: 'Prima lettura indipendente',
+      place: 'Luogo', materials: 'Materiali', artwork_type: 'Tipologia opera', signature_position: 'Posizione della firma'
+    };
+    const value = (key: string, item: unknown): string => item === null || item === undefined || item === '' ? '—' :
+      key.endsWith('_cents') && typeof item === 'number' ? this.euros(item) :
+      typeof item === 'object' ? JSON.stringify(item, null, 2) : typeof item === 'boolean' ? this.tr(item ? 'Sì' : 'No') : String(item);
+    return Object.entries(after).filter(([key]) => key !== 'collector_revision')
+      .map(([key, next]) => ({label: this.tr(labels[key] ?? key), before: value(key, before?.[key]), after: value(key, next)}));
+  }
+  mcpAnalysisSections(request: McpRequest): { label: string; summary: string; claims: { text: string; review: boolean }[] }[] {
+    const sections = request.changes['sections'];
+    if (!Array.isArray(sections)) return [];
+    return sections.filter(section => section && typeof section === 'object').map(section => {
+      const type = typeof section.asset_type === 'string' ? section.asset_type : '';
+      const claims = Array.isArray(section.affermazioni) ? section.affermazioni.filter((claim: any) => claim && typeof claim.affermazione === 'string')
+        .map((claim: any) => ({ text: claim.affermazione as string, review: claim.richiede_revisione_umana === true })) : [];
+      return { label: aiText(this.language, ASSET_LABELS[type] ?? type), summary: typeof section.sintesi === 'string' ? section.sintesi : '', claims };
+    });
+  }
+  mcpRequestLabel(operation: McpRequest['operation']): string {
+    const labels: Record<McpRequest['operation'], string> = { create: 'Nuova opera', update: 'Modifica opera',
+      collector_create: 'Nuovo collezionista', collector_update: 'Modifica collezionista', sale: 'Nuova vendita',
+      receipt: 'Nuovo incasso', certificate: 'Emissione certificato', mail_send: 'Invio email', analysis_save: 'Salvataggio analisi' };
+    return this.tr(labels[operation]);
+  }
+  mcpHistoryLabel(item: McpHistory): string {
+    const category: Record<McpHistory['category'], string> = { artwork: 'Opera', collector: 'Collezionista', sale: 'Vendita',
+      receipt: 'Incasso', certificate: 'Certificato' };
+    return this.tr(category[item.category]);
   }
   clientStatusLabel(client: McpClientStatus): string {
     if (client.error) return this.tr('Configurazione non leggibile');

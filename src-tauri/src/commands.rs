@@ -233,6 +233,14 @@ fn code_in_use(conn: &Connection, code: &str, except_id: &str) -> Result<bool, S
         params![code, except_id], |r| r.get(0)).map_err(err)
 }
 fn save_artwork_core(db: &Database, input: ArtworkInput) -> Result<Artwork, String> {
+    save_artwork_checked(db, input, None, None)
+}
+struct McpArtworkChange<'a> {
+    request_id: &'a str,
+    changes: &'a serde_json::Map<String, serde_json::Value>,
+}
+fn save_artwork_checked(db: &Database, input: ArtworkInput, expected_revision: Option<&str>,
+    mcp: Option<McpArtworkChange<'_>>) -> Result<Artwork, String> {
     let fields = normalize_artwork(&input)?;
     let mut conn = db.conn.lock().map_err(err)?;
     let tx = conn.transaction().map_err(err)?;
@@ -240,7 +248,13 @@ fn save_artwork_core(db: &Database, input: ArtworkInput) -> Result<Artwork, Stri
     let id = input.id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let existing: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM artworks WHERE id=?1)",params![id],|r|r.get(0)).map_err(err)?;
     if editing && !existing { return Err("Opera da modificare non trovata".into()); }
-    let old_status = if existing { Some(artwork_by_id(&tx, &id)?.status) } else { None };
+    let before = if existing { Some(artwork_by_id(&tx, &id)?) } else { None };
+    if let Some(expected) = expected_revision {
+        if before.as_ref().is_none_or(|artwork| artwork.updated_at != expected) {
+            return Err("L'opera è cambiata dopo la proposta: rileggila e prepara una nuova richiesta".into());
+        }
+    }
+    let old_status = before.as_ref().map(|artwork| artwork.status.clone());
     let sale_exists: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sales WHERE artwork_id=?1 AND current_sale=1)",params![id],|r|r.get(0)).map_err(err)?;
     if fields.status == "sold" && !sale_exists { return Err("Registra una vendita per indicare l'opera come venduta".into()); }
     if fields.status != "sold" && sale_exists { return Err("L'opera ha una vendita registrata e deve restare venduta".into()); }
@@ -277,8 +291,76 @@ fn save_artwork_core(db: &Database, input: ArtworkInput) -> Result<Artwork, Stri
     crate::imported_details::sync_translations_from_artwork(&tx, &id)?;
     apply_artwork_text_edits(&tx, &id, &input.text_edits)?;
     let saved = artwork_by_id(&tx, &id)?;
+    if let Some(mcp) = mcp {
+        let before = before.as_ref().map(serde_json::to_value).transpose().map_err(err)?;
+        let after = serde_json::to_value(&saved).map_err(err)?;
+        let select = |value: &serde_json::Value| -> serde_json::Value {
+            let mut selected = serde_json::Map::new();
+            for key in mcp.changes.keys() {
+                if let Some(field) = value.get(key) { selected.insert(key.clone(), field.clone()); }
+            }
+            selected.insert("code".into(), value["code"].clone());
+            serde_json::Value::Object(selected)
+        };
+        let before_json = before.as_ref().map(|value| select(value).to_string());
+        let after_json = select(&after).to_string();
+        let result = serde_json::json!({"artwork_id": saved.id, "code": saved.code,
+            "title": saved.title, "updated_at": saved.updated_at});
+        tx.execute("INSERT INTO mcp_artwork_changes(request_id,operation,artwork_id,before_json,after_json,result_json,created_at)
+                    VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![mcp.request_id, if existing { "update" } else { "create" }, id,
+                before_json, after_json, result.to_string(), stamp]).map_err(err)?;
+    }
     tx.commit().map_err(err)?;
     Ok(saved)
+}
+pub(crate) fn validate_mcp_artwork_changes(changes: &serde_json::Map<String, serde_json::Value>, create: bool)
+    -> Result<(), String> {
+    if changes.is_empty() { return Err("Indica almeno un campo da modificare".into()); }
+    const ALLOWED: &[&str] = &["code", "title", "title_en", "description_en", "year", "technique",
+        "support", "width_cm", "height_cm", "depth_cm", "description", "location", "status",
+        "signed", "final_varnish", "framed", "artist_coefficient_override", "fixed_price_cents",
+        "work_hours", "hourly_rate_override_cents", "price_method", "translations"];
+    if changes.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
+        return Err("La richiesta contiene un campo opera non consentito".into());
+    }
+    if create && !changes.get("title").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty()) {
+        return Err("Il titolo della nuova opera è obbligatorio".into());
+    }
+    if serde_json::Value::Object(changes.clone()).to_string().len() > 64_000 {
+        return Err("La richiesta supera la dimensione consentita".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn apply_mcp_artwork(db: &Database, request_id: &str, artwork_id: Option<&str>,
+    expected_revision: Option<&str>, changes: &serde_json::Map<String, serde_json::Value>)
+    -> Result<serde_json::Value, String> {
+    validate_mcp_artwork_changes(changes, artwork_id.is_none())?;
+    let mut input = {
+        let conn = db.conn.lock().map_err(err)?;
+        let previous: Option<String> = conn.query_row("SELECT result_json FROM mcp_artwork_changes WHERE request_id=?1",
+            [request_id], |r| r.get(0)).optional().map_err(err)?;
+        if let Some(previous) = previous {
+            return serde_json::from_str(&previous).map_err(err);
+        }
+        match artwork_id {
+            Some(id) => {
+                if expected_revision.is_none() { return Err("È necessaria la revisione dell'opera".into()); }
+                serde_json::to_value(artwork_by_id(&conn, id)?).map_err(err)?
+            },
+            None => serde_json::json!({"title": "", "status": "available"}),
+        }
+    };
+    let object = input.as_object_mut().ok_or("Dati opera non validi")?;
+    for (key, value) in changes { object.insert(key.clone(), value.clone()); }
+    let input: ArtworkInput = serde_json::from_value(input).map_err(|e| format!("Dati opera non validi: {e}"))?;
+    save_artwork_checked(db, input, expected_revision,
+        Some(McpArtworkChange { request_id, changes }))?;
+    let conn = db.conn.lock().map_err(err)?;
+    let result: String = conn.query_row("SELECT result_json FROM mcp_artwork_changes WHERE request_id=?1",
+        [request_id], |r| r.get(0)).map_err(err)?;
+    serde_json::from_str(&result).map_err(err)
 }
 /// Refuse a symlinked media directory before accessing local artwork files.
 fn require_regular_media_dir(directory: &std::path::Path) -> Result<(), String> {
@@ -529,6 +611,11 @@ pub fn record_sale(db: State<'_, Database>, input: SaleInput) -> Result<(), Stri
     record_sale_core(&db, input)
 }
 fn record_sale_core(db: &Database, input: SaleInput) -> Result<(), String> {
+    record_sale_checked(db,input,None,None,None)
+}
+fn record_sale_checked(db: &Database, input: SaleInput, expected_revision: Option<&str>,
+    expected_collector_revision: Option<&str>,
+    mcp: Option<(&str, &serde_json::Map<String, serde_json::Value>)>) -> Result<(), String> {
     if input.amount_cents<=0 || input.amount_cents>100_000_000_000 { return Err("Importo non valido".into()); }
     if !canonical_date(&input.sold_at) { return Err("Data di vendita non valida".into()); }
     let notes=clean(input.notes,15_000)?;
@@ -537,8 +624,18 @@ fn record_sale_core(db: &Database, input: SaleInput) -> Result<(), String> {
     let campaign=clean(input.campaign,240)?;
     let mut conn=db.conn.lock().map_err(err)?;
     let tx=conn.transaction().map_err(err)?;
-    let status:Option<String>=tx.query_row("SELECT status FROM artworks WHERE id=?1",params![input.artwork_id],|r|r.get(0)).optional().map_err(err)?;
-    let status=status.ok_or_else(||"Opera non trovata".to_string())?;
+    let artwork:Option<(String,String)>=tx.query_row("SELECT status,updated_at FROM artworks WHERE id=?1",params![input.artwork_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(err)?;
+    let (status,revision)=artwork.ok_or_else(||"Opera non trovata".to_string())?;
+    if expected_revision.is_some_and(|expected| expected != revision) {
+        return Err("L'opera è cambiata dopo la proposta: rileggila e prepara una nuova richiesta".into());
+    }
+    if let Some(expected)=expected_collector_revision {
+        let current:Option<String>=tx.query_row("SELECT updated_at FROM collectors WHERE id=?1",[&input.collector_id],|r|r.get(0))
+            .optional().map_err(err)?;
+        if current.as_deref()!=Some(expected) {
+            return Err("Il collezionista è cambiato dopo la proposta: rileggilo e prepara una nuova richiesta".into());
+        }
+    }
     if status=="sold" || status=="archived" { return Err("Quest'opera non è disponibile per una vendita".into()); }
     tx.execute("UPDATE sales SET current_sale=0 WHERE artwork_id=?1 AND current_sale=1",params![input.artwork_id]).map_err(err)?;
     let sale_id=Uuid::new_v4().to_string();
@@ -550,7 +647,35 @@ fn record_sale_core(db: &Database, input: SaleInput) -> Result<(), String> {
         params![sale_id,format!("{}T00:00:00",input.sold_at),payment_method,channel,campaign]).map_err(err)?;
     if let Some(payment)=&input.payment { crate::installments::apply_payment(&tx,&sale_id,input.amount_cents,payment)?; }
     tx.execute("UPDATE artworks SET status='sold',updated_at=?2 WHERE id=?1",params![input.artwork_id,now()]).map_err(err)?;
+    if let Some((request_id,changes))=mcp {
+        let mut after=changes.clone();
+        after.insert("artwork_id".into(),serde_json::json!(input.artwork_id));
+        let result=serde_json::json!({"sale_id":sale_id,"artwork_id":input.artwork_id,
+            "collector_id":input.collector_id,"amount_cents":input.amount_cents,"sold_at":input.sold_at});
+        crate::mcp_audit::record(&tx,request_id,"sale","create",&sale_id,None,
+            &serde_json::Value::Object(after),&result)?;
+    }
     tx.commit().map_err(err)
+}
+
+pub(crate) fn apply_mcp_sale(db: &Database, request_id: &str, artwork_id: &str, expected: &str,
+    changes: &serde_json::Map<String, serde_json::Value>) -> Result<serde_json::Value,String> {
+    const ALLOWED: &[&str] = &["collector_id","collector_revision","amount_cents","sold_at","tax_cents","shipping_cents","payment_method","channel","campaign"];
+    if changes.keys().any(|key| !ALLOWED.contains(&key.as_str())) || changes.is_empty() {
+        return Err("La richiesta contiene campi vendita non consentiti".into());
+    }
+    {
+        let conn=db.conn.lock().map_err(err)?;
+        if let Some(previous)=crate::mcp_audit::previous(&conn,request_id)? { return Ok(previous); }
+    }
+    let mut fields=changes.clone();
+    let collector_revision=fields.remove("collector_revision").and_then(|v|v.as_str().map(str::to_string))
+        .filter(|s|!s.trim().is_empty()).ok_or("Indica la revisione del collezionista")?;
+    fields.insert("artwork_id".into(),serde_json::json!(artwork_id));
+    let input: SaleInput=serde_json::from_value(serde_json::Value::Object(fields)).map_err(|e|format!("Dati vendita non validi: {e}"))?;
+    record_sale_checked(db,input,Some(expected),Some(&collector_revision),Some((request_id,changes)))?;
+    let conn=db.conn.lock().map_err(err)?;
+    crate::mcp_audit::previous(&conn,request_id)?.ok_or_else(||"Cronologia MCP non disponibile".into())
 }
 #[tauri::command]
 pub fn delete_sale(db: State<'_, Database>, id: String) -> Result<(), String> {
@@ -595,6 +720,10 @@ pub fn issue_certificate(db: State<'_, Database>, input: CertificateInput) -> Re
     issue_certificate_core(&db, input)
 }
 fn issue_certificate_core(db: &Database, input: CertificateInput) -> Result<Certificate, String> {
+    issue_certificate_checked(db,input,None,None,None)
+}
+fn issue_certificate_checked(db: &Database, input: CertificateInput, expected_revision: Option<&str>,
+    mcp: Option<(&str, &serde_json::Map<String, serde_json::Value>)>, expected_artist: Option<Option<&str>>) -> Result<Certificate, String> {
     let collector_name=clean(input.collector_name,240)?;
     let notes=clean(input.notes,10_000)?;
     let place=clean(input.place,240)?;
@@ -620,7 +749,13 @@ fn issue_certificate_core(db: &Database, input: CertificateInput) -> Result<Cert
             (display,stored_name.or(stored_alias))
         }
     };
+    if expected_artist.is_some_and(|expected|expected!=Some(artist_name.as_str())) {
+        return Err("Il nome dell'artista è cambiato: controlla di nuovo la richiesta".into());
+    }
     let artwork=artwork_by_id(&tx,&input.artwork_id)?;
+    if expected_revision.is_some_and(|expected| expected != artwork.updated_at) {
+        return Err("L'opera è cambiata dopo la proposta: rileggila e prepara una nuova richiesta".into());
+    }
     let mut snapshot=serde_json::to_value(&artwork).map_err(err)?;
     let fields=snapshot.as_object_mut().ok_or("Dati opera non validi")?;
     fields.insert("materials".into(),serde_json::json!(materials));
@@ -653,8 +788,34 @@ fn issue_certificate_core(db: &Database, input: CertificateInput) -> Result<Cert
     if let Some(tenant)=input.site_tenant_id.as_deref(){crate::site_certificates::prepare(&tx,&id,tenant)?;}
     let cert=tx.query_row("SELECT c.id,c.artwork_id,c.serial,c.issued_at,c.artist_name,c.collector_name,c.notes,c.snapshot_json,a.title,c.created_at,c.language,c.issued_place,c.declarant_name,NULL,0,0,NULL FROM certificates c JOIN artworks a ON a.id=c.artwork_id WHERE c.id=?1",
         params![id],certificate_row).map_err(err)?;
+    if let Some((request_id,changes))=mcp {
+        let mut after=changes.clone();
+        after.insert("artwork_id".into(),serde_json::json!(input.artwork_id));
+        let result=serde_json::json!({"certificate_id":cert.id,"artwork_id":cert.artwork_id,
+            "serial":cert.serial,"issued_at":cert.issued_at});
+        crate::mcp_audit::record(&tx,request_id,"certificate","issue",&id,None,
+            &serde_json::Value::Object(after),&result)?;
+    }
     tx.commit().map_err(err)?;
     Ok(cert)
+}
+
+pub(crate) fn apply_mcp_certificate(db: &Database, request_id: &str, artwork_id: &str, expected: &str,
+    changes: &serde_json::Map<String, serde_json::Value>, expected_artist: Option<Option<&str>>) -> Result<serde_json::Value,String> {
+    const ALLOWED: &[&str] = &["artist_name","collector_name","notes","language","place","materials","artwork_type","signature_position"];
+    if changes.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
+        return Err("La richiesta contiene campi certificato non consentiti".into());
+    }
+    {
+        let conn=db.conn.lock().map_err(err)?;
+        if let Some(previous)=crate::mcp_audit::previous(&conn,request_id)? { return Ok(previous); }
+    }
+    let mut fields=changes.clone();
+    fields.insert("artwork_id".into(),serde_json::json!(artwork_id));
+    let input: CertificateInput=serde_json::from_value(serde_json::Value::Object(fields)).map_err(|e|format!("Dati certificato non validi: {e}"))?;
+    issue_certificate_checked(db,input,Some(expected),Some((request_id,changes)),expected_artist)?;
+    let conn=db.conn.lock().map_err(err)?;
+    crate::mcp_audit::previous(&conn,request_id)?.ok_or_else(||"Cronologia MCP non disponibile".into())
 }
 #[tauri::command]
 pub fn overview(db: State<'_, Database>) -> Result<Overview, String> {
