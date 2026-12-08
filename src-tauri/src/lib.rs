@@ -218,6 +218,8 @@ pub fn run() {
             auction_online::auction_sign_in,
             auction_online::auction_sign_out,
             auction_online::auction_open_management,
+            auction_online::auction_open_sharing,
+            auction_online::auction_open_telegram,
             auction_online::auction_api_request,
             auction_online::auction_gallery_session,
             auction_online::auction_published_image,

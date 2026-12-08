@@ -20,6 +20,9 @@ import type { Artwork } from './models';
 import { api } from './api';
 import { auctionGalleryFingerprint, auctionGallerySelection } from './auction-gallery';
 import { publicationRefusal } from './auction-publication-refusals';
+import { formatAuctionAmount, isAuctionCurrency, type AuctionCurrency } from './auction-currency';
+import { newDeliveryDraft, PAYMENT_METHODS, SHIPPING_REGIONS, type PaymentMethod } from './auction-public-details';
+import { newAuctionTranslations, PUBLIC_AUCTION_LANGUAGES, type PublicAuctionLanguage } from './auction-translations';
 
 const ERRORS: Record<string, string> = {
   invalid_english_title: 'Il titolo inglese dell’opera deve contenere al massimo 160 caratteri di testo.',
@@ -29,6 +32,11 @@ const ERRORS: Record<string, string> = {
   invalid_description: 'La descrizione è troppo lunga (massimo 1500 caratteri)',
   invalid_schedule: 'Date non valide: l’inizio deve essere futuro, la fine successiva e la durata al massimo 7 giorni',
   invalid_amount: 'Inserisci importi validi per prezzo di partenza e rilancio minimo',
+  invalid_auction_currency: 'Scegli una valuta supportata.',
+  auction_currency_unavailable: 'La valuta scelta non è disponibile per nuove aste. Aggiorna il collegamento e riprova.',
+  invalid_delivery: 'Controlla Paesi, stima di spedizione, recapito pubblico e metodi di pagamento.',
+  invalid_video: 'Inserisci un link valido a un video YouTube.',
+  invalid_translations: 'Controlla i testi tradotti: titolo e descrizione non devono contenere caratteri non validi.',
   payload_too_large: 'I dati sono troppo lunghi',
   artwork_image_missing: 'Serve la fotografia principale dell’opera: aggiungila nell’archivio prima di pubblicare',
   artwork_image_invalid: 'La fotografia principale dell’opera non è leggibile',
@@ -168,10 +176,36 @@ const ERRORS: Record<string, string> = {
       <label>{{ tr('Descrizione pubblica') }}
         <textarea rows="4" maxlength="1500" [(ngModel)]="editing.description" (ngModelChange)="reviewed = false"></textarea>
         <small>{{ tr('Scrivila apposta: la descrizione privata dell’archivio non viene usata.') }}</small></label>
+      <label>{{ tr('Video dell’opera (YouTube, facoltativo)') }}
+        <input type="url" maxlength="300" [(ngModel)]="editing.videoUrl" (ngModelChange)="reviewed = false" placeholder="https://www.youtube.com/watch?v=…"></label>
+      <details *ngIf="editing.localized as localized" (input)="reviewed = false" (change)="reviewed = false">
+        <summary>{{ tr('Lingua originale e traduzioni pubbliche') }}</summary>
+        <div class="auctions-form">
+          <label>{{ tr('Lingua originale dell’opera') }}
+            <select [(ngModel)]="localized.sourceLanguage"><option value="">{{ tr('Non specificata') }}</option>
+              <option *ngFor="let language of publicLanguages" [value]="language">{{ languageName(language) }}</option></select>
+          </label>
+          <p class="auctions-muted">{{ tr('Inserisci solo testi destinati alla pagina pubblica. Le descrizioni private dell’archivio non vengono copiate.') }}</p>
+          <ng-container *ngFor="let language of publicLanguages">
+            <fieldset class="auctions-payment" *ngIf="localized.sourceLanguage !== language">
+              <legend>{{ languageName(language) }}</legend>
+              <label>{{ tr('Titolo tradotto (facoltativo)') }}<input type="text" maxlength="160" [(ngModel)]="localized.translations[language].title" [attr.lang]="language"></label>
+              <label>{{ tr('Descrizione tradotta (facoltativa)') }}<textarea rows="3" maxlength="1500" [(ngModel)]="localized.translations[language].description" [attr.lang]="language"></textarea></label>
+            </fieldset>
+          </ng-container>
+        </div>
+      </details>
       </fieldset>
       <fieldset class="auctions-payment">
       <legend>{{ tr('Calendario e importi') }}</legend>
-      <div class="auctions-two">
+      <label>{{ tr('Valuta dell’asta') }}
+        <select name="auction-currency" [ngModel]="editing.currency ?? 'EUR'" (ngModelChange)="setCurrency($event)">
+          <option *ngIf="!online.publicationCurrencies.includes(editing.currency ?? 'EUR')" [value]="editing.currency" disabled>{{ editing.currency }} · {{ tr('non disponibile') }}</option>
+          <option *ngFor="let currency of online.publicationCurrencies" [value]="currency">{{ currency }}</option>
+        </select>
+      </label>
+      <p class="auctions-muted">{{ tr('Importi e offerte usano questa valuta per tutta l’asta. Il cambio di valuta non converte gli importi.') }}</p>
+      <div class="auctions-two auctions-dates">
         <label>{{ tr('Inizio') }}
           <input type="datetime-local" [ngModel]="startsLocal" (ngModelChange)="startsLocal = $event; reviewed = false"></label>
         <label>{{ tr('Fine') }}
@@ -179,16 +213,49 @@ const ERRORS: Record<string, string> = {
       </div>
       <p class="auctions-muted">{{ tr('Gli orari sono nel tuo fuso') }}: {{ timeZone }}. {{ tr('Il server li registra in UTC e decide scadenza e chiusura.') }}</p>
       <div class="auctions-two">
-        <label>{{ tr('Prezzo di partenza (€)') }}
+        <label>{{ tr('Prezzo di partenza') }} ({{ editing.currency ?? 'EUR' }})
           <input type="text" inputmode="decimal" [(ngModel)]="startingText" (ngModelChange)="reviewed = false"></label>
-        <label>{{ tr('Rilancio minimo (€)') }}
+        <label>{{ tr('Rilancio minimo') }} ({{ editing.currency ?? 'EUR' }})
           <input type="text" inputmode="decimal" [(ngModel)]="incrementText" (ngModelChange)="reviewed = false"></label>
       </div>
       <div class="auctions-two">
-        <label>{{ tr('Prezzo di riserva (€, facoltativo)') }}
+        <label>{{ tr('Prezzo di riserva') }} ({{ editing.currency ?? 'EUR' }}, {{ tr('facoltativo') }})
           <input type="text" inputmode="decimal" [(ngModel)]="reserveText" (ngModelChange)="reviewed = false"></label>
       </div>
       <p class="auctions-muted">{{ tr('Un’offerta negli ultimi 2 minuti prolunga la chiusura di 2 minuti. Sotto il prezzo di riserva l’asta non viene aggiudicata.') }}</p>
+      </fieldset>
+      <fieldset class="auctions-payment" *ngIf="editing.delivery as delivery" (input)="reviewed = false" (change)="reviewed = false">
+        <legend>{{ tr('Spedizione e contatti pubblici') }}</legend>
+        <p class="auctions-muted">{{ tr('Questi dati saranno visibili sulla pagina dell’asta. Il pagamento viene concordato direttamente con l’acquirente.') }}</p>
+        <label>{{ tr('Spedizione dell’opera') }}
+          <select [(ngModel)]="delivery.mode">
+            <option value="">{{ tr('Da concordare') }}</option>
+            <option value="worldwide">{{ tr('Estero su preventivo') }}</option>
+            <option value="countries">{{ tr('Solo Paesi o territori selezionati') }}</option>
+            <option value="none">{{ tr('Nessuna spedizione') }}</option>
+          </select>
+        </label>
+        <label *ngIf="delivery.mode === 'countries'">{{ tr('Destinazioni ammesse') }}
+          <select multiple size="6" [(ngModel)]="delivery.countries">
+            <option *ngFor="let region of shippingRegions" [value]="region.code">{{ region.name }} ({{ region.code }})</option>
+          </select>
+        </label>
+        <label class="auctions-choice" *ngIf="delivery.mode"><input type="checkbox" [(ngModel)]="delivery.pickup"> {{ tr('Accetto il ritiro di persona su accordo') }}</label>
+        <div class="auctions-two">
+          <label>{{ tr('Paese in cui si trova l’opera') }}
+            <select [(ngModel)]="delivery.originCountry"><option value="">{{ tr('Scegli un Paese') }}</option>
+              <option *ngFor="let region of shippingRegions" [value]="region.code">{{ region.name }} ({{ region.code }})</option></select>
+          </label>
+          <label>{{ tr('Città di partenza') }}<input type="text" maxlength="80" [(ngModel)]="delivery.originCity"></label>
+        </div>
+        <div class="auctions-two" *ngIf="delivery.mode !== 'none'">
+          <label>{{ tr('Stima minima spedizione nazionale') }} ({{ editing.currency ?? 'EUR' }})<input type="text" inputmode="decimal" maxlength="28" [(ngModel)]="delivery.estimateMin"></label>
+          <label>{{ tr('Stima massima spedizione nazionale') }} ({{ editing.currency ?? 'EUR' }})<input type="text" inputmode="decimal" maxlength="28" [(ngModel)]="delivery.estimateMax"></label>
+        </div>
+        <label>{{ tr('Recapito pubblico: email o link HTTPS') }}<input type="text" maxlength="512" [(ngModel)]="delivery.contact" placeholder="https://"></label>
+        <span>{{ tr('Metodi di pagamento accettati') }}</span>
+        <label class="auctions-choice" *ngFor="let method of paymentMethods"><input type="checkbox" [ngModel]="delivery.paymentMethods.includes(method)" (ngModelChange)="togglePaymentMethod(method, $event)"> {{ tr(paymentMethodLabel(method)) }}</label>
+        <label>{{ tr('Altri metodi di pagamento (facoltativi)') }}<input type="text" maxlength="160" [(ngModel)]="delivery.otherPaymentMethods" placeholder="Wise, Revolut…"></label>
       </fieldset>
       <fieldset class="auctions-payment">
         <legend>{{ tr('Dove pubblicare') }}</legend>
@@ -230,6 +297,9 @@ const ERRORS: Record<string, string> = {
         <label>{{ tr('La tua email') }}
           <input type="email" maxlength="254" autocomplete="email" [(ngModel)]="editing.artistEmail" (ngModelChange)="reviewed = false">
           <small>{{ tr('Riceve nome ed email del vincitore. Non compare nella pagina pubblica.') }}</small></label>
+        <label>{{ tr('Lingua delle email per te') }}
+          <select [(ngModel)]="editing.artistLocale" (ngModelChange)="reviewed = false"><option *ngFor="let language of publicLanguages" [value]="language">{{ languageName(language) }}</option></select>
+        </label>
         <label class="auctions-choice">
           <input type="radio" name="auction-winner-mode" value="contact_privately" [ngModel]="editing.winnerMode" (ngModelChange)="setWinnerMode($event)">
           <span><strong>{{ tr('Ricevo i dati del vincitore e lo contatto io') }}</strong>
@@ -239,14 +309,15 @@ const ERRORS: Record<string, string> = {
           <span><strong>{{ tr('Il vincitore riceve una mia email di vittoria') }}</strong>
             <small>{{ tr('Scrivi tu il messaggio, ad esempio con i dati per il pagamento. Rispondendo, il compratore scrive direttamente a te.') }}</small></span></label>
         <ng-container *ngIf="editing.winnerMode === 'custom_email'">
-          <label>{{ tr('Oggetto') }}
+          <label class="auctions-choice"><input type="checkbox" [(ngModel)]="editing.winnerAutomatic" (ngModelChange)="reviewed = false"> {{ tr('Usa il messaggio automatico nella lingua del vincitore') }}</label>
+          <ng-container *ngIf="!editing.winnerAutomatic"><label>{{ tr('Oggetto') }}
             <input type="text" maxlength="160" [(ngModel)]="editing.winnerSubject" (ngModelChange)="reviewed = false"></label>
           <label>{{ tr('Messaggio') }}
             <textarea rows="12" maxlength="2500" [(ngModel)]="editing.winnerBody" (ngModelChange)="reviewed = false"></textarea></label>
           <p class="auctions-muted">{{ tr('Campi sostituiti all’invio') }}:
             <span *ngFor="let p of placeholders; let last = last"><code>{{ p.token }}</code> {{ tr(p.label) }}{{ last ? '' : ' · ' }}</span></p>
           <p class="auctions-muted">{{ tr('In fondo al messaggio Repertica aggiunge una riga che spiega che arriva da te.') }}</p>
-          <div><button type="button" (click)="resetWinnerEmail()">{{ tr('Ripristina il modello') }}</button></div>
+          <div><button type="button" (click)="resetWinnerEmail()">{{ tr('Ripristina il modello') }}</button></div></ng-container>
         </ng-container>
       </fieldset>
     </div>
@@ -306,6 +377,28 @@ export class AuctionsComponent implements OnInit, OnChanges {
     return this.online.status.signedIn ? 'Il profilo artista selezionato non è abilitato a pubblicare.' : 'Accedi con Repertica per pubblicare.';
   }
   readonly notSent = NOT_SENT;
+  readonly paymentMethods = PAYMENT_METHODS;
+  readonly publicLanguages = PUBLIC_AUCTION_LANGUAGES;
+  languageName(language: PublicAuctionLanguage): string { return new Intl.DisplayNames([this.language], {type:'language'}).of(language) ?? language; }
+  private regionLanguage = '';
+  private regionChoices: {code:string; name:string}[] = [];
+  get shippingRegions(): {code:string; name:string}[] {
+    if (this.regionLanguage !== this.language) {
+      this.regionLanguage = this.language;
+      const names = new Intl.DisplayNames([this.language], {type:'region'});
+      this.regionChoices = SHIPPING_REGIONS.map(code => ({code, name:names.of(code) ?? code})).sort((a,b) => a.name.localeCompare(b.name, this.language));
+    }
+    return this.regionChoices;
+  }
+  paymentMethodLabel(method: PaymentMethod): string {
+    return {bank_transfer:'Bonifico bancario', card:'Carta', paypal:'PayPal', cash_on_collection:'Contanti al ritiro'}[method];
+  }
+  togglePaymentMethod(method: PaymentMethod, checked: boolean): void {
+    const delivery = this.editing?.delivery;
+    if (!delivery) return;
+    delivery.paymentMethods = PAYMENT_METHODS.filter(item => item === method ? checked : delivery.paymentMethods.includes(item));
+    this.reviewed = false;
+  }
   readonly placeholders = WINNER_PLACEHOLDERS;
   readonly timeZone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return 'UTC'; } })();
   drafts: LocalAuctionDraft[] = [];
@@ -337,7 +430,8 @@ export class AuctionsComponent implements OnInit, OnChanges {
   }
 
   publicationLinks(auction: AuctionSummary): AuctionPublicLink[] {
-    return auctionPublicLinks(auction, this.language === 'it' ? 'it' : 'en', this.online.status.development);
+    const language:PublicAuctionLanguage = (PUBLIC_AUCTION_LANGUAGES as readonly string[]).includes(this.language) ? this.language as PublicAuctionLanguage : 'en';
+    return auctionPublicLinks(auction, language, this.online.status.development);
   }
 
   publicationLinkChannel(_index: number, link: AuctionPublicLink): string { return link.channel; }
@@ -372,6 +466,11 @@ export class AuctionsComponent implements OnInit, OnChanges {
   get available(): Artwork[] { return this.artworks.filter(a => a.status === 'available'); }
   get destination(): AuctionDestination {
     return auctionDestination(this.editing ?? {}, !!this.online.selectedTenant?.personalSite);
+  }
+  setCurrency(value: unknown): void {
+    if (!this.editing || !isAuctionCurrency(value) || !this.online.publicationCurrencies.includes(value)) return;
+    this.editing.currency = value;
+    this.reviewed = false;
   }
   setDestination(destination: AuctionDestination): void {
     if (!this.editing || (destination !== 'auctions' && (!this.online.canPublishPersonalSite || this.editing.test === true))) return;
@@ -427,12 +526,17 @@ export class AuctionsComponent implements OnInit, OnChanges {
     this.dismissPublicationReceipt();
     this.view = 'drafts';
     this.galleryChoices = []; this.editing = { ...draft };
+    this.editing.delivery = draft.delivery ? { ...draft.delivery, countries:[...draft.delivery.countries], paymentMethods:[...draft.delivery.paymentMethods] } : newDeliveryDraft();
+    this.editing.videoUrl = draft.videoUrl ?? '';
+    this.editing.localized = draft.localized ? {sourceLanguage:draft.localized.sourceLanguage, translations:{
+      it:{...draft.localized.translations.it}, en:{...draft.localized.translations.en}, es:{...draft.localized.translations.es}, fr:{...draft.localized.translations.fr}}} : newAuctionTranslations();
     this.startsLocal = utcToLocalInput(draft.startsAt);
     this.endsLocal = utcToLocalInput(draft.endsAt);
     this.startingText = centsToEuro(draft.startingAmount);
     this.incrementText = centsToEuro(draft.minimumIncrementAmount);
     this.reserveText = centsToEuro(draft.reserveAmount ?? null);
     if (!this.editing.winnerMode) this.editing.winnerMode = 'contact_privately';
+    if (!this.editing.artistLocale) this.editing.artistLocale = (PUBLIC_AUCTION_LANGUAGES as readonly string[]).includes(this.language) ? this.language as PublicAuctionLanguage : 'en';
     if (this.editing.paymentDays === undefined) this.editing.paymentDays = PAYMENT_DAYS_DEFAULT;
     if (!this.editing.ifUnpaid) this.editing.ifUnpaid = 'second_bidder';
     this.reviewed = false; this.error = ''; this.rows = [];
@@ -470,8 +574,14 @@ export class AuctionsComponent implements OnInit, OnChanges {
     return { artworkId: e.artworkId, title: e.title, description: e.description,
       startsAt: localInputToUtc(this.startsLocal), endsAt: localInputToUtc(this.endsLocal),
       startingAmount: euroToCents(this.startingText), minimumIncrementAmount: euroToCents(this.incrementText),
+      currency: e.currency ?? 'EUR',
+      videoUrl: e.videoUrl ?? '',
+      ...(e.delivery ? { delivery:{...e.delivery, countries:[...e.delivery.countries], paymentMethods:[...e.delivery.paymentMethods]} } : {}),
+      ...(e.localized ? {localized:{sourceLanguage:e.localized.sourceLanguage, translations:{
+        it:{...e.localized.translations.it}, en:{...e.localized.translations.en}, es:{...e.localized.translations.es}, fr:{...e.localized.translations.fr}}}} : {}),
       reserveAmount: this.reserveText.trim() ? euroToCents(this.reserveText) ?? -1 : null,
-      artistEmail: e.artistEmail ?? '', winnerMode: e.winnerMode ?? 'contact_privately', winnerSubject: e.winnerSubject ?? '',
+      artistEmail: e.artistEmail ?? '', ...(e.artistLocale ? {artistLocale:e.artistLocale} : {}), winnerMode: e.winnerMode ?? 'contact_privately',
+      ...(e.winnerAutomatic === true ? {winnerAutomatic:true} : {}), winnerSubject: e.winnerSubject ?? '',
       winnerBody: e.winnerBody ?? '', alsoRepertica: e.alsoRepertica === true,
       ...(e.destination !== undefined ? { destination: e.destination } : {}),
       paymentDays: e.paymentDays ?? null, ifUnpaid: e.ifUnpaid ?? 'second_bidder',
@@ -606,18 +716,36 @@ export class AuctionsComponent implements OnInit, OnChanges {
   }
 
   fieldLabel(field: string): string {
+    if (field.startsWith('title_') || field.startsWith('description_')) {
+      const [kind, code] = field.split('_');
+      if ((PUBLIC_AUCTION_LANGUAGES as readonly string[]).includes(code)) return this.tr(kind === 'title' ? 'Titolo tradotto' : 'Descrizione tradotta') + ' · ' + this.languageName(code as PublicAuctionLanguage);
+    }
     const labels: Record<string, string> = { title: 'Titolo pubblico', titleEn: 'Titolo pubblico in inglese', description: 'Descrizione pubblica',
-      startsAt: 'Inizio (UTC)', endsAt: 'Fine (UTC)', startingAmount: 'Prezzo di partenza (centesimi)',
-      minimumIncrementAmount: 'Rilancio minimo (centesimi)', currency: 'Valuta', reserveAmount: 'Prezzo di riserva (centesimi)',
+      sourceLanguage: 'Lingua originale dell’opera',
+      startsAt: 'Inizio (UTC)', endsAt: 'Fine (UTC)', startingAmount: 'Prezzo di partenza',
+      minimumIncrementAmount: 'Rilancio minimo', currency: 'Valuta', reserveAmount: 'Prezzo di riserva',
       artistEmail: 'La tua email', winnerMode: 'Contatto con il vincitore', winnerSubject: 'Oggetto dell’email di vittoria',
+      artistLocale: 'Lingua delle email per te', winnerAutomatic: 'Messaggio automatico nella lingua del vincitore',
+      videoUrl: 'Video dell’opera', shippingMode: 'Spedizione dell’opera', shippingCountries: 'Destinazioni ammesse',
+      pickup: 'Ritiro di persona', origin: 'Luogo di partenza', shippingEstimate: 'Stima spedizione nazionale',
+      publicContact: 'Recapito pubblico', paymentMethods: 'Metodi di pagamento accettati',
       winnerBody: 'Messaggio per il vincitore', paymentDays: 'Termine di pagamento (giorni)', ifUnpaid: 'Se il vincitore non paga', test: 'Asta di prova', mainImage: 'Fotografia principale', year: 'Anno', technique: 'Tecnica',
       support: 'Supporto', dimensions: 'Misure', channels: 'Canali di pubblicazione', galleryImages:'Fotografie aggiuntive' };
     return this.tr(labels[field] ?? field);
   }
 
   rowValue(row: ReviewRow): string {
+    if ((row.field === 'sourceLanguage' || row.field === 'artistLocale') && (PUBLIC_AUCTION_LANGUAGES as readonly string[]).includes(row.value)) return this.languageName(row.value as PublicAuctionLanguage);
+    if (row.field === 'winnerAutomatic') return this.tr('Sì');
+    if (['startingAmount', 'minimumIncrementAmount', 'reserveAmount'].includes(row.field)) {
+      const currency: AuctionCurrency = this.editing?.currency ?? 'EUR';
+      return formatAuctionAmount(Number(row.value), currency, this.language);
+    }
     if (row.field === 'channels') return this.tr(row.value);
     if (row.field === 'test') return this.tr('Sì');
+    if (row.field === 'pickup') return this.tr('Sì');
+    if (row.field === 'shippingMode') return this.tr(({worldwide:'Estero su preventivo', countries:'Solo Paesi o territori selezionati', none:'Nessuna spedizione'} as Record<string,string>)[row.value] ?? row.value);
+    if (row.field === 'paymentMethods') return row.value.split(', ').map(value => (PAYMENT_METHODS as readonly string[]).includes(value) ? this.tr(this.paymentMethodLabel(value as PaymentMethod)) : value).join(', ');
     if (row.field === 'ifUnpaid') return this.tr(row.value === 'cancel_sale' ? 'La vendita viene annullata' : 'Passa al secondo miglior offerente');
     if (row.field === 'mainImage') return this.tr('Dall’archivio, ridotta a 2400 px e senza metadati (EXIF, GPS)');
     if (row.field === 'winnerMode') {

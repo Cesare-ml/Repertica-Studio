@@ -58,7 +58,7 @@ test('payment answer: only the four documented outcomes, with the auction as it 
     assert.equal(answer.auction.auctionId, 'lot-1');
   }
   for (const bad of [{ outcome: 'refunded', actedAt: '2027-03-07T12:00:00.000Z', auction: summary() }, { outcome: 'paid', actedAt: 'today', auction: summary() },
-    { outcome: 'paid', actedAt: '2027-03-07T12:00:00.000Z' }, null, { outcome: 'paid', actedAt: '2027-03-07T12:00:00.000Z', auction: { ...summary(), currency: 'USD' } }])
+    { outcome: 'paid', actedAt: '2027-03-07T12:00:00.000Z' }, null, { outcome: 'paid', actedAt: '2027-03-07T12:00:00.000Z', auction: { ...summary(), currency: 'JPY' } }])
     assert.throws(() => parsePaymentResult(bad), /invalid_response/);
 });
 

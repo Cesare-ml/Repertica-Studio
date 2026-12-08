@@ -559,6 +559,8 @@ pub(crate) fn allowed_request(method: &str, target: &str) -> bool {
     match (method, segments.as_slice(), query) {
         ("GET", ["tenants"], None) => true,
         ("GET", ["test-capability"], None) => true,
+        ("GET", ["telegram"], None) => true,
+        ("POST", ["telegram", action], None) => matches!(*action, "link" | "confirm" | "disconnect"),
         ("POST", ["personal-certificates"], None) => true,
         ("GET", ["auctions"], Some(q)) => {
             let pairs: Vec<(&str, &str)> = q.split('&').filter_map(|p| p.split_once('=')).collect();
@@ -571,6 +573,7 @@ pub(crate) fn allowed_request(method: &str, target: &str) -> bool {
         }
         ("GET", ["auctions", id, "participants"], None) => identifier(id),
         ("GET", ["auctions", id, "terms"], None) => identifier(id),
+        ("GET", ["auctions", id, "analytics"], Some(q)) => identifier(id) && matches!(q, "days=7" | "days=30" | "days=90"),
         ("GET", ["email-policy"], Some(q)) => q.strip_prefix("tenantId=").map(identifier).unwrap_or(false),
         ("POST", ["email-policy", "blocks"], None) => true,
         ("POST", ["email-policy", "blocks", id, "removal"], None) => {
@@ -582,6 +585,8 @@ pub(crate) fn allowed_request(method: &str, target: &str) -> bool {
         ("GET", ["profile"], Some(q)) => q.strip_prefix("tenantId=").map(identifier).unwrap_or(false),
         ("POST", ["profile"], None) => true,
         ("POST", ["auctions", id, "edit"], None) => identifier(id),
+        ("POST", ["auctions", id, "video"], None) => identifier(id),
+        ("POST", ["auctions", id, "visibility"], None) => identifier(id),
         ("POST", ["auctions", id, "gallery"], None) => identifier(id),
         ("GET", ["auctions", id, "gallery"], None) => identifier(id),
         ("POST", ["auctions", id, "gallery", "edit"], None) => identifier(id),
@@ -768,6 +773,32 @@ pub fn auction_open_management() -> Result<(), String> {
     open_browser(&management_url(&endpoints))
 }
 
+#[tauri::command]
+pub fn auction_open_sharing(auction_id:String) -> Result<(), String> {
+    if !identifier(&auction_id) { return Err("invalid_auction".into()); }
+    let endpoints = Endpoints::current().ok_or_else(|| "auctions_not_available".to_string())?;
+    open_browser(&format!("{}/manage/#aste/{}/condividi",endpoints.auctions,auction_id))
+}
+
+fn safe_telegram_link(value:&str) -> Option<String> {
+    let url=tauri::Url::parse(value).ok()?;
+    if url.scheme()!="https" || url.host_str()!=Some("t.me") || !url.username().is_empty() || url.password().is_some()
+        || url.port().is_some() || url.fragment().is_some() { return None; }
+    let bot=url.path().strip_prefix('/')?;
+    if !(5..=32).contains(&bot.len()) || !bot.bytes().all(|b| b.is_ascii_alphanumeric() || b==b'_') { return None; }
+    let mut query=url.query_pairs();
+    let (name,token)=query.next()?;
+    if name!="start" || query.next().is_some() || token.is_empty() || token.len()>64
+        || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b==b'_' || b==b'-') { return None; }
+    Some(format!("https://t.me/{bot}?start={token}"))
+}
+
+#[tauri::command]
+pub fn auction_open_telegram(url:String) -> Result<(), String> {
+    let safe=safe_telegram_link(&url).ok_or_else(|| "invalid_telegram_link".to_string())?;
+    open_browser(&safe)
+}
+
 fn management_url(endpoints: &Endpoints) -> String { format!("{}/manage/", endpoints.auctions) }
 
 /// Uploads the main image of one archive artwork for an auction; the answer carries the staged image id.
@@ -883,7 +914,7 @@ async fn session_api_request(session: &AuctionSession, endpoints: &Endpoints, me
         // Not a lost answer: the person must sign in, nothing was sent.
         return Ok(ApiResponse { status: 401, body: serde_json::json!({ "error": "sign_in_required" }) });
     };
-    if !session.is_current(revision) || (gallery_binding && account_binding(&bearer).as_deref()!=expected_account_binding) { return Err("sign_in_required".into()); }
+    if !session.is_current(revision) || (expected_account_binding.is_some() && account_binding(&bearer).as_deref()!=expected_account_binding) { return Err("sign_in_required".into()); }
     let client = http_client(endpoints)?;
     let response = send_api(&client, endpoints, &bearer, method, path, body, idempotency_key).await?;
     if response.status == 401 {
@@ -956,14 +987,17 @@ mod tests {
     #[test]
     fn artist_api_allowlist() {
         for ok in [("GET", "/api/artist/tenants"), ("GET", "/api/artist/test-capability"), ("GET", "/api/artist/auctions?tenantId=artist-a&page=1"),
+            ("GET", "/api/artist/telegram"), ("POST", "/api/artist/telegram/link"), ("POST", "/api/artist/telegram/confirm"), ("POST", "/api/artist/telegram/disconnect"),
             ("GET", "/api/artist/auctions/lot_1"), ("GET", "/api/artist/auctions/lot-1/bids"),
             ("GET", "/api/artist/auctions/lot-1/bids?cursor=105"), ("POST", "/api/artist/publications"),
             ("GET", "/api/artist/auctions/lot-1/participants"), ("GET", "/api/artist/auctions/lot_1/terms"),
+            ("GET", "/api/artist/auctions/lot-1/analytics?days=7"), ("GET", "/api/artist/auctions/lot-1/analytics?days=90"),
             ("GET", "/api/artist/email-policy?tenantId=artist-a"), ("POST", "/api/artist/email-policy/blocks"),
             ("POST", "/api/artist/email-policy/blocks/0123456789abcdef01234567/removal"),
             ("POST", "/api/artist/auctions/lot-1/payment"), ("POST", "/api/artist/auctions/lot-1/removal"),
             ("GET", "/api/artist/profile?tenantId=artist-a"), ("POST", "/api/artist/profile"),
             ("POST", "/api/artist/auctions/lot-1/edit"), ("POST", "/api/artist/auctions/lot-1/close-without-award"),
+            ("POST", "/api/artist/auctions/lot-1/video"), ("POST", "/api/artist/auctions/lot-1/visibility"),
             ("GET", "/api/artist/auctions/lot-1/gallery"), ("POST", "/api/artist/auctions/lot-1/gallery/edit"),
             ("POST", "/api/artist/auctions/lot-1/artwork-reference"),
             ("POST", "/api/artist/auctions/lot-1/fictional-test"),
@@ -971,13 +1005,17 @@ mod tests {
             assert!(allowed_request(ok.0, ok.1), "{ok:?}");
         }
         for bad in [("POST", "/api/artist/tenants"), ("POST", "/api/artist/test-capability"), ("GET", "/api/artist/test-capability?x=1"), ("GET", "/api/artist/auctions"), ("GET", "/api/artist/auctions?page=1&tenantId=a"),
+            ("GET", "/api/artist/telegram?x=1"), ("POST", "/api/artist/telegram/other"), ("POST", "/api/artist/telegram/link?x=1"),
             ("GET", "/api/artist/auctions?tenantId=a&page=0"), ("GET", "/api/artist/auctions?tenantId=a&page=1&x=1"),
             ("GET", "/api/artist/auctions/../tenants"), ("GET", "/api/artist/auctions/a/bids?cursor=0"),
             ("GET", "/api/artist/auctions/a/bids?cursor=1&x=2"), ("GET", "/api/catalog/auctions"), ("GET", "https://evil.test/api/artist/tenants"),
             ("DELETE", "/api/artist/auctions/a"), ("POST", "/api/artist/auctions/a/bids/b/cancellation?x=1"),
             ("GET", "//evil.test/api/artist/tenants"), ("GET", "/api/artist/auctions/a%2Fb"),
             ("GET", "/api/artist/auctions/a/participants?x=1"), ("POST", "/api/artist/auctions/a/participants"),
+            ("GET", "/api/artist/auctions/a/analytics?days=8"), ("GET", "/api/artist/auctions/a/analytics?days=7&x=1"),
             ("GET", "/api/artist/auctions/a/edit"), ("POST", "/api/artist/auctions/a/edit?x=1"),
+            ("GET", "/api/artist/auctions/a/video"), ("POST", "/api/artist/auctions/a/video?x=1"),
+            ("GET", "/api/artist/auctions/a/visibility"), ("POST", "/api/artist/auctions/a/visibility?x=1"),
             ("GET", "/api/artist/auctions/a/gallery/edit"), ("POST", "/api/artist/auctions/a/gallery/edit?x=1"),
             ("GET", "/api/artist/auctions/a/artwork-reference"), ("POST", "/api/artist/auctions/a/artwork-reference?x=1"),
             ("POST", "/api/artist/auctions/a%2Fb/artwork-reference"),
@@ -997,6 +1035,16 @@ mod tests {
             ("GET", "/api/artist/profile?tenantId=a/b"), ("POST", "/api/artist/profile?x=1"),
             ("DELETE", "/api/artist/profile")] {
             assert!(!allowed_request(bad.0, bad.1), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn telegram_link_opener_accepts_only_the_expected_bot_start_url() {
+        assert_eq!(safe_telegram_link("https://t.me/ReperticaBot?start=abc_123-X").as_deref(), Some("https://t.me/ReperticaBot?start=abc_123-X"));
+        for bad in ["https://t.me.evil.test/ReperticaBot?start=abc", "https://user@t.me/ReperticaBot?start=abc",
+            "https://t.me/ReperticaBot?start=x&other=y", "https://t.me/ReperticaBot/extra?start=x",
+            "https://t.me/ReperticaBot?start=x#fragment", "http://t.me/ReperticaBot?start=x", "https://t.me/ReperticaBot?start=%0A"] {
+            assert!(safe_telegram_link(bad).is_none());
         }
     }
 
@@ -1107,7 +1155,7 @@ mod tests {
         let endpoints=Endpoints{studio:"http://127.0.0.1:1".into(),auctions:format!("http://127.0.0.1:{}",listener.local_addr().unwrap().port())};
         let session=AuctionSession::default();
         assert!(session.store(session.revision(),Token{value:account_token(2),expires_at:Instant::now()+Duration::from_secs(600)}));
-        for path in ["/api/artist/auctions/lot-1/gallery", "/api/artist/auctions/lot-1/gallery/edit"] {
+        for path in ["/api/artist/auctions/lot-1/gallery", "/api/artist/auctions/lot-1/gallery/edit", "/api/artist/auctions/lot-1/edit", "/api/artist/auctions/lot-1/video", "/api/artist/auctions/lot-1/visibility"] {
             let result=tauri::async_runtime::block_on(session_api_request(&session,&endpoints,"POST",path,Some("{}"),Some("gallery-key-00000001"),Some(session.revision()),Some(&binding_a)));
             assert_eq!(result.unwrap_err(),"sign_in_required");
         }

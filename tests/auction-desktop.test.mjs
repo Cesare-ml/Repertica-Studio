@@ -42,7 +42,7 @@ test('auction parser keeps an allowlist and rejects malformed values', () => {
   assert.equal(parseAuction(auction({ titleEn: 'Landscape' })).titleEn, 'Landscape');
   assert.equal(parseAuction(auction({ state: 'something_new' })).state, 'unknown');
   for (const bad of [{ startsAt: '2027-03-04T10:00:00Z' }, { endsAt: '2027-03-01T00:00:00.000Z' },
-    { startingAmount: 1.5 }, { currency: 'USD' }, { slug: '' }, { auctionId: '../x' }, { paymentRecorded: 'yes' },
+    { startingAmount: 1.5 }, { currency: 'JPY' }, { slug: '' }, { auctionId: '../x' }, { paymentRecorded: 'yes' },
     { maxEndsAt: '2027-03-05T00:00:00.000Z' }, { bidCount: -1 }, { reserveMet: 'yes' }, { leadingBidId: undefined }]) {
     assert.throws(() => parseAuction(auction(bad)), /invalid_response/);
   }
