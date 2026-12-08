@@ -9,7 +9,8 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
 import { csvRegisterOptions, type CsvRegisterKind } from './csv-registers';
 import { PaymentPlanComponent } from './payment-plan.component';
-import { StudioDownloadComponent } from './studio-download.component';
+import { StudioArchiveReviewComponent } from './studio-archive-review.component';
+import { StudioArchiveService } from './studio-archive.service';
 import { MediaCenterComponent } from './media-center.component';
 import { ImageDropDirective } from './image-drop.directive';
 import { MediaEditorComponent } from './media-editor.component';
@@ -92,7 +93,7 @@ const sourceStatuses: Record<string, string> = { VENDUTA: 'Venduta', DONATA: 'Do
 @Component({
   selector: 'rp-root',
   standalone: true,
-  imports: [CommonModule, FormsModule, ImageDropDirective, StudioDownloadComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent, AiAssistantComponent, AiCostsComponent],
+  imports: [CommonModule, FormsModule, ImageDropDirective, StudioArchiveReviewComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent, AiAssistantComponent, AiCostsComponent],
   templateUrl: './app.component.html',
   styleUrls: ['./app.component.css']
 })
@@ -386,7 +387,8 @@ export class AppComponent implements OnInit {
 
   /** Artwork whose AI assistant is open; null when closed. */
   aiArtwork: Artwork | null = null;
-  constructor(private readonly change: ChangeDetectorRef, readonly auctionOnline: AuctionOnlineService, readonly ai: AiStudioService) {}
+  constructor(private readonly change: ChangeDetectorRef, readonly auctionOnline: AuctionOnlineService,
+    readonly ai: AiStudioService, readonly studioArchive: StudioArchiveService) {}
   tr(key: string): string { return translate(key, this.language); }
   private applyLanguage(language: AppLanguage): void {
     this.language = language;
@@ -409,9 +411,17 @@ export class AppComponent implements OnInit {
       this.languageChoice = stored.ui_language ?? 'system';
       this.applyLanguage(chooseLanguage(stored.ui_language ?? system ?? navigator.language));
       this.initialized = true;
+      this.studioArchive.changes.subscribe(changed => {
+        if (changed) {
+          this.thumbnails = {};
+          void this.refresh();
+        } else this.change.detectChanges();
+      });
+      void this.studioArchive.initialize();
       window.addEventListener('offline', () => { this.siteCatalog.invalidate(); this.change.detectChanges(); });
-      window.addEventListener('online', () => void this.refreshSiteCatalog());
+      window.addEventListener('online', () => { void this.refreshSiteCatalog(); void this.studioArchive.check(true); });
       this.auctionOnline.sessionChanges.subscribe(() => {
+        void this.studioArchive.check();
         void this.refreshSiteCatalog();
         if (!this.ai.ready) this.clearExperimentalUi();
         this.change.detectChanges();
@@ -451,6 +461,15 @@ export class AppComponent implements OnInit {
       this.welcome = false;
       this.loading = false;
     }
+  }
+  get studioArchiveStatus(): string {
+    if (this.studioArchive.checking) return this.tr('Ricezione delle opere in corso…');
+    if (this.studioArchive.issue === 'archive_account_mismatch') return this.tr('Questo archivio è associato a un altro account Repertica.');
+    if (this.studioArchive.issue === 'studio_cover_unavailable') return this.tr('Una copertina è in attesa di ricezione.');
+    if (!this.studioArchive.receive) return '';
+    if (!this.auctionOnline.status.signedIn || this.studioArchive.issue === 'studio_sign_in') return this.tr('In attesa dell’accesso Repertica.');
+    if (this.studioArchive.issue) return this.tr('In attesa di Studio Online.');
+    return this.tr('Ricezione automatica attiva.');
   }
   private clearExperimentalUi(): void {
     this.aiArtwork = null;

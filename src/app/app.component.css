@@ -8,6 +8,7 @@
 .side-caption,.eyebrow{font-size:10px;letter-spacing:1.7px;font-weight:800;color:#8d938d;margin:0 0 12px}
 .side-caption{margin-left:17px}
 nav{display:flex;flex-direction:column;gap:5px}
+.archive-sync-icon{display:inline-grid;place-items:center;vertical-align:middle;margin-inline:.35rem;width:1.15rem;height:1.15rem;border-radius:50%;font-size:.77rem;line-height:1;background:#e4eee6;color:#285d45}
 nav button{display:flex;align-items:center;gap:13px;width:100%;border:0;background:transparent;color:#5c6764;text-align:left;padding:13px 16px;border-radius:11px;font-size:13px;font-weight:600;transition:background .16s}
 nav button{position:relative}
 nav button:hover{background:#e6e8e2}
