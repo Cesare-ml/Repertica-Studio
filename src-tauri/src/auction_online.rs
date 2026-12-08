@@ -89,6 +89,13 @@ pub struct AuctionSession {
 }
 
 impl AuctionSession {
+    #[cfg(test)]
+    pub(crate) fn test_session(bearer: String) -> Self {
+        let session = Self::default();
+        session.store(0, Token { value: bearer, expires_at: Instant::now() + Duration::from_secs(60) });
+        session
+    }
+
     pub(crate) fn revision(&self) -> u64 { self.generation.load(Ordering::SeqCst) }
     pub(crate) fn is_current(&self, revision: u64) -> bool {
         self.revision() == revision && self.bearer().is_some() && self.revision() == revision
@@ -161,9 +168,7 @@ impl AuctionSession {
     }
 }
 
-/// The access token comes only from the fixed HTTPS identity provider. Keep it
-/// native; expose only a stable, domain-separated binding to its account sub.
-fn account_binding(bearer: &str) -> Option<String> {
+fn account_subject(bearer: &str) -> Option<String> {
     let mut parts=bearer.split('.');
     let (Some(_header),Some(payload),Some(_signature),None)=(parts.next(),parts.next(),parts.next(),parts.next()) else {return None};
     let bytes=URL_SAFE_NO_PAD.decode(payload).ok()?;
@@ -172,6 +177,18 @@ fn account_binding(bearer: &str) -> Option<String> {
     let sub=value.get("sub")?.as_str()?;
     let id=sub.strip_prefix("repertica:")?;
     if id.is_empty() || id.len()>10 || !matches!(id.as_bytes()[0],b'1'..=b'9') || !id.bytes().all(|b|b.is_ascii_digit()) {return None;}
+    Some(sub.to_owned())
+}
+
+pub(crate) fn account_id(bearer: &str) -> Option<i64> {
+    let subject = account_subject(bearer)?;
+    let id = subject.strip_prefix("repertica:")?.parse::<i32>().ok()?;
+    (id > 0).then_some(i64::from(id))
+}
+
+/// Keep the token native and expose only a stable binding to its account.
+fn account_binding(bearer: &str) -> Option<String> {
+    let sub = account_subject(bearer)?;
     let mut hash=Sha256::new();
     hash.update(b"repertica-desktop-gallery-account-v1\0");
     hash.update(sub.as_bytes());

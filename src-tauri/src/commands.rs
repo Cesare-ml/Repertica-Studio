@@ -106,7 +106,7 @@ fn artwork_row(row: &Row<'_>) -> rusqlite::Result<Artwork> {
 }
 const ARTWORK_FIELDS: &str =
     "id,code,title,year,technique,support,width_cm,height_cm,depth_cm,description,location,status,image_path,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,(SELECT source_status FROM imported_artwork_details WHERE artwork_id=artworks.id),(SELECT local_status FROM imported_artwork_details WHERE artwork_id=artworks.id),title_en,description_en,COALESCE((SELECT json_group_array(json_object('language',t.language,'title',t.title,'description',t.description)) FROM artwork_translations t WHERE t.artwork_id=artworks.id),'[]'),work_hours,hourly_rate_override_cents,price_method,is_sculpture,varnish_finish,frame_height_cm,frame_width_cm,frame_depth_cm,frame_color,frame_gilded,original_language,technique_en,support_en";
-fn artwork_by_id(conn: &Connection, id: &str) -> Result<Artwork, String> {
+pub(crate) fn artwork_by_id(conn: &Connection, id: &str) -> Result<Artwork, String> {
     conn.query_row(
         &format!("SELECT {ARTWORK_FIELDS} FROM artworks WHERE id=?1"),
         params![id], artwork_row,

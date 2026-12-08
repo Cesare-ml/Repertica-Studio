@@ -52,6 +52,7 @@ pub fn run() {
         .manage(updater::UpdateState::default())
         .manage(mail_watch::MailWatch::default())
         .manage(auction_online::AuctionSession::default())
+        .manage(studio_download::automatic::ArchiveSync::default())
         .setup(|app| {
             use tauri::Manager;
             let directory = app.path().app_local_data_dir()?;
@@ -63,7 +64,11 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            studio_download::download_studio_artworks,
+            studio_download::automatic::archive_receive_preference,
+            studio_download::automatic::archive_set_receive,
+            studio_download::automatic::archive_receive_online,
+            studio_download::automatic::archive_review_details,
+            studio_download::automatic::archive_resolve_review,
             studio_download::auction_artwork_identity,
             site_catalog::site_catalog_snapshot,
             business_mail::mail_list_accounts,

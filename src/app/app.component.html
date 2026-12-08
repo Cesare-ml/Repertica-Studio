@@ -54,6 +54,14 @@
           <p>{{ tr('Una vista del tuo archivio e delle attività da seguire.') }}</p></div>
         <button type="button" class="primary" (click)="navigate('artworks'); newArtwork()" [disabled]="!initialized">{{ tr('+ Nuova opera') }}</button>
       </div>
+      <aside class="panel artist-prompt" *ngIf="studioArchive.ready && studioArchive.receive === null" aria-labelledby="archive-preference-title">
+        <div><h3 id="archive-preference-title">{{ tr('Archivio opere') }}</h3>
+          <p>{{ tr('Scegli se ricevere sul computer le opere già salvate nel tuo account Repertica.') }}</p></div>
+        <div class="finance-top-actions">
+          <button type="button" class="secondary" [disabled]="studioArchive.saving" (click)="studioArchive.configure(false)">{{ tr('Solo su questo computer') }}</button>
+          <button type="button" class="primary" [disabled]="studioArchive.saving" (click)="studioArchive.configure(true)">{{ tr('Ricezione automatica delle opere online') }}</button>
+        </div>
+      </aside>
       <aside class="panel artist-prompt" *ngIf="initialized && !artistName" aria-labelledby="artist-prompt-title">
         <div><h3 id="artist-prompt-title">{{ tr('Imposta il tuo profilo') }}</h3>
           <p>{{ tr('Servono per i certificati e per calcolare il prezzo delle opere. Potrai cambiarli quando vuoi in Impostazioni.') }}</p></div>
@@ -123,9 +131,17 @@
     <section *ngIf="section === 'artworks'" class="page">
       <div class="section-tools"><div><h2>{{ tr('Archivio opere') }}</h2></div>
         <div class="finance-top-actions">
-          <app-studio-download [language]="language" [disabled]="!initialized" (downloaded)="refresh()"></app-studio-download>
           <button class="primary action-glyph action-glyph--artworks" type="button" (click)="newArtwork()" [disabled]="!initialized">{{ tr('+ Aggiungi opera') }}</button>
         </div></div>
+      <studio-archive-review #archiveReview [language]="language" [auctions]="auctionOnline.cache?.auctions || []"></studio-archive-review>
+      <div class="backup-block" *ngIf="studioArchive.receive && studioArchive.reviews.length">
+        <h3>{{ tr('Opere da verificare') }}</h3>
+        <p *ngFor="let item of studioArchive.reviews">
+          <button type="button" class="link-button" (click)="archiveReview.open(item.onlineId)">
+            {{ tr('Confronta le schede') }} · {{ item.localTitle }} / {{ item.onlineTitle }}
+          </button>
+        </p>
+      </div>
       <div class="filter-row archive-filters">
         <input type="search" [placeholder]="tr('Titolo, codice, tecnica, collezionista…')" [(ngModel)]="search" (ngModelChange)="prioritizeArtworkThumbnails()" [attr.aria-label]="tr('Cerca opere')">
         <label class="filter-control"><span>{{ tr('Stato') }}</span><select [(ngModel)]="artworkStatusFilter" [attr.aria-label]="tr('Filtra opere per stato')">
@@ -152,7 +168,9 @@
           <tbody><tr *ngFor="let a of visibleArtworks">
             <td class="pick"><input type="checkbox" [checked]="selectedArtworkIds.has(a.id)" (change)="toggleId(selectedArtworkIds, a.id)" [attr.aria-label]="tr('Seleziona') + ': ' + a.title"></td>
             <td><div class="work-cell"><button type="button" class="work-open" (click)="openViewer(a)" [attr.aria-label]="tr('Apri a schermo intero') + ': ' + a.title" [title]="tr('Apri a schermo intero')"><span class="work-image"><img *ngIf="thumbnails[a.id]" [src]="thumbnails[a.id]" alt=""><span *ngIf="!thumbnails[a.id]">R</span></span></button>
-              <div><button type="button" class="link-button work-title" (click)="openViewer(a)">{{ a.title }}</button><span class="raw-badge" *ngIf="rawByArtwork[a.id]" [title]="rawByArtwork[a.id].original_name">RAW</span><small>{{ a.code }}<ng-container *ngIf="a.is_sculpture"> · {{ tr('Scultura') }}</ng-container></small></div></div></td>
+              <div><button type="button" class="link-button work-title" (click)="openViewer(a)">{{ a.title }}</button>
+                <span *ngIf="studioArchive.linked.has(a.id)" class="archive-sync-icon" role="img" [attr.aria-label]="tr('Collegata a Studio Online')" [attr.title]="tr('Collegata a Studio Online')">✓</span>
+                <span class="raw-badge" *ngIf="rawByArtwork[a.id]" [title]="rawByArtwork[a.id].original_name">RAW</span><small>{{ a.code }}<ng-container *ngIf="a.is_sculpture"> · {{ tr('Scultura') }}</ng-container></small></div></div></td>
             <td>{{ a.year || '—' }}<small class="stacked">{{ a.technique ? tr(a.technique) : tr('Tecnica non indicata') }}</small></td>
             <td>{{ dimensions(a) }}</td>
             <td>{{ priceLabel(a) }}<small class="stacked" *ngIf="priceNote(a)">{{ priceNote(a) }}</small><small class="stacked" *ngIf="hourValueNote(a)">{{ hourValueNote(a) }}</small></td>
@@ -463,6 +481,15 @@
       </div>
       <div class="settings-tab" *ngIf="settingsTab === 'archive'" role="tabpanel" [attr.aria-labelledby]="'settings-tab-archive'">
         <header class="settings-head"><h3>{{ tr(settingsTabInfo('archive').title) }}</h3><p>{{ tr(settingsTabInfo('archive').description) }}</p></header>
+        <div class="backup-block">
+          <h3>Studio Online</h3>
+          <label class="inline-toggle">
+            <input type="checkbox" [ngModel]="studioArchive.receive === true" [disabled]="!studioArchive.ready || studioArchive.saving"
+              (ngModelChange)="studioArchive.configure($event)">
+            {{ tr('Ricezione automatica delle opere online') }}
+          </label>
+          <p role="status" *ngIf="studioArchiveStatus">{{ studioArchiveStatus }}</p>
+        </div>
         <div class="backup-block">
           <h3>{{ tr('Cartella dei dati') }}</h3>
           <p>{{ tr('Qui sono salvati archivio, fotografie e copie di lavoro. Tutto resta su questo computer.') }}</p>
