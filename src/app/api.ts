@@ -85,6 +85,7 @@ export const api = {
   moveArtworkGalleryImage: (artworkId: string, imageId: string, direction: 'up' | 'down') =>
     invoke<void>('move_artwork_gallery_image', { artworkId, imageId, direction }),
   artworkGalleryImageData: (imageId: string) => invoke<string>('artwork_gallery_image_data', { imageId }),
+  artworkGalleryThumbnail: (imageId: string) => invoke<string>('artwork_gallery_thumbnail', { imageId }),
   deleteArtworkGalleryImage: (imageId: string) => invoke<void>('delete_artwork_gallery_image', { imageId }),
   auditArtworkMedia: () => invoke<MediaAudit>('audit_artwork_media'),
   listCollectors: () => invoke<Collector[]>('list_collectors'),

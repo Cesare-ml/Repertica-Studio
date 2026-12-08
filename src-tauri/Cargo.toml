@@ -1,6 +1,6 @@
 [package]
 name = "repertica-studio"
-version = "0.1.25"
+version = "0.1.26"
 description = "Local-first open source artwork management"
 authors = ["Repertica contributors"]
 edition = "2021"
@@ -9,6 +9,9 @@ rust-version = "1.90"
 [lib]
 name = "repertica_studio_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+preview = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

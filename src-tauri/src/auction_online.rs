@@ -65,6 +65,9 @@ impl Endpoints {
     }
 
     pub(crate) fn current() -> Option<Self> {
+        if cfg!(feature = "preview") {
+            return Self::development();
+        }
         // Debug builds pointed at local services use them; otherwise the production services, when enabled.
         Self::development().or_else(|| ONLINE_ENABLED.then(Self::production))
     }

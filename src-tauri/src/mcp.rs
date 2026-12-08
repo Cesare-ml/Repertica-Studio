@@ -18,7 +18,7 @@ use tauri::State;
 /// Schema written by this version of the app (`PRAGMA user_version`).
 const SUPPORTED_SCHEMA: i64 = crate::db::SCHEMA_VERSION;
 const PROTOCOLS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
-const APP_DIRECTORY: &str = "it.repertica.studio";
+const APP_DIRECTORY: &str = if cfg!(feature = "preview") { "it.repertica.studio.preview" } else { "it.repertica.studio" };
 const INSTRUCTIONS: &str = "Archivio locale di Repertica Studio: opere, collezionisti, vendite e certificati. \
 Il database è aperto in sola lettura. Eventuali richieste di modifica sono disponibili solo se abilitate \
 nelle impostazioni e vengono applicate dall'app desktop; lo stato pending non significa che siano state eseguite. \
@@ -1281,7 +1281,7 @@ mod tests {
     #[test]
     fn default_data_directory_matches_the_desktop_app_identifier() {
         if let Some(path) = default_data_dir() {
-            assert!(path.ends_with("it.repertica.studio"));
+            assert!(path.ends_with(APP_DIRECTORY));
         }
         let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(config["identifier"], "it.repertica.studio", "keep APP_DIRECTORY in sync");

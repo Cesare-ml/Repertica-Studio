@@ -157,6 +157,7 @@ pub fn run() {
             gallery::promote_artwork_gallery_image,
             gallery::move_artwork_gallery_image,
             gallery::artwork_gallery_image_data,
+            gallery::artwork_gallery_thumbnail,
             gallery::delete_artwork_gallery_image,
             media_audit::audit_artwork_media,
             backup::create_backup,

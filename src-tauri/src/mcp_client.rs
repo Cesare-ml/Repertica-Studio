@@ -15,7 +15,7 @@ use std::{
 use tauri::State;
 use toml_edit::{value, Array, DocumentMut, Item, Table};
 
-const SERVER_KEY: &str = "repertica-studio";
+const SERVER_KEY: &str = if cfg!(feature = "preview") { "repertica-studio-preview" } else { "repertica-studio" };
 const BACKUP_SUFFIX: &str = ".repertica-backup";
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1,5 +1,15 @@
 # Note di rilascio
 
+## 0.1.26
+
+- Interfaccia in inglese, italiano, francese, spagnolo e tedesco. Le schede delle opere includono una lingua originale e campi dedicati alla versione inglese.
+- Schede con tipo di vernice e dettagli della cornice. La ricerca collezionisti mostra foto e nomi quando registri una vendita.
+- Galleria con anteprime nella scheda dell’opera, visualizzatore con scorrimento indipendente e editor con zoom, prospettiva, preset e profili obiettivo.
+- Posta con caricamento progressivo, ricerca, anteprime dei messaggi, risposte nella conversazione e inoltro con allegati.
+- Aste con valute, spedizioni, pagamenti, testi pubblici tradotti, video, statistiche e impostazioni Telegram per i profili abilitati.
+- Ricezione facoltativa delle opere di Studio Online e confronto campo per campo quando trovi due schede per la stessa opera.
+- Permessi e cronologia per gli assistenti MCP, revisione delle richieste di modifica e salvataggio delle analisi validate per gli account abilitati.
+
 ## 0.1.25 · 4 dicembre 2026
 
 - Registra e modifica le sculture, con profondità e classificazione dedicate, e ritrovale con il filtro «Solo sculture».

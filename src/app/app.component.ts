@@ -30,6 +30,7 @@ import { ASSET_LABELS } from './ai-studio';
 import { aiText } from './ai-i18n';
 import { ArtworkThumbnailQueue as ThumbnailQueue } from './artwork-thumbnail-queue';
 import { artworkLanguageCode, artworkLanguageName, changedArtworkTexts, isArtworkLanguage, normalizedTranslations, validateTranslations } from './artwork-translations';
+import { GalleryPreviewQueue } from './gallery-preview-queue';
 import { CertificateSheetComponent } from './certificate-sheet.component';
 import { CertificateDesignerComponent } from './certificate-designer.component';
 import { DEFAULT_CERTIFICATE_LAYOUT, layoutFor, loadLayoutStore, rememberLayout, saveLayoutStore } from './certificate-layout';
@@ -312,10 +313,30 @@ export class AppComponent implements OnInit {
     }
   );
   galleryArtwork: Artwork | null = null;
+  galleryDialog = false;
   private galleryVersion = 0;
   private artworkDialogVersion = 0;
   galleryImages: GalleryImage[] = [];
   galleryPreviews: Record<string, string> = {};
+  galleryPreviewErrors: Record<string, boolean> = {};
+  galleryLoading = false;
+  galleryLoadError = '';
+  private readonly galleryPreviewQueue = new GalleryPreviewQueue(
+    item => api.artworkGalleryThumbnail(item.id),
+    (item, preview) => {
+      if (this.galleryImages.some(image => image.id === item.id && image.image_path === item.path)) {
+        this.galleryPreviews[item.id] = preview;
+        delete this.galleryPreviewErrors[item.id];
+        this.change.detectChanges();
+      }
+    },
+    item => {
+      if (this.galleryImages.some(image => image.id === item.id && image.image_path === item.path)) {
+        this.galleryPreviewErrors[item.id] = true;
+        this.change.detectChanges();
+      }
+    }
+  );
   galleryCaption = '';
   galleryKind: PhotoKind = 'OTHER';
   readonly photoKinds = PHOTO_KINDS;
@@ -1632,7 +1653,7 @@ export class AppComponent implements OnInit {
           if (this.galleryVersion === galleryVersion && this.galleryArtwork?.id === artworkId) {
             this.galleryImages = images;
             this.galleryCaption = '';
-            void this.previewAddedGalleryImage(item, images, galleryVersion);
+            this.queueGalleryPreviews();
           }
         }
       }
@@ -1656,9 +1677,16 @@ export class AppComponent implements OnInit {
   async editGalleryPicture(image: GalleryImage): Promise<void> {
     const artwork = this.galleryArtwork;
     if (!artwork) return;
+    const version = this.galleryVersion;
     await this.editStoredPicture(image.image_path, artwork, async () => {
-      this.galleryPreviews = {};
-      this.galleryImages = await api.listArtworkGallery(artwork.id);
+      const images = await api.listArtworkGallery(artwork.id);
+      if (this.galleryVersion === version && this.galleryArtwork?.id === artwork.id) {
+        this.galleryPreviewQueue.reset();
+        this.galleryPreviews = {};
+        this.galleryPreviewErrors = {};
+        this.galleryImages = images;
+        this.queueGalleryPreviews();
+      }
       await this.refresh();
     });
   }
@@ -1671,6 +1699,7 @@ export class AppComponent implements OnInit {
   async cancelArtworkDialog(): Promise<void> {
     this.artworkDialogVersion++;
     this.artworkDialog = false;
+    this.closeGallery();
     await this.finishPhotoSession(new Set());
   }
   async pickRaw(droppedPath?: string): Promise<void> {
@@ -1751,6 +1780,7 @@ export class AppComponent implements OnInit {
     }, this.tr('Codice archivio salvato'));
   }
   editArtwork(a: Artwork): void {
+    if (this.busy) return;
     this.artworkDialogVersion++;
     this.resetArtworkTexts();
     this.artworkDraft = {
@@ -1769,6 +1799,7 @@ export class AppComponent implements OnInit {
     this.priceMode = priceModeOf(a.artist_coefficient_override, a.fixed_price_cents, a.price_method, this.settings.price_method);
     this.artworkDialog = true;
     void this.loadArtworkTexts();
+    void this.openGallery(a, false);
   }
   async saveArtwork(): Promise<void> {
     if (this.busy || this.artworkTextsLoading) return;
@@ -1782,7 +1813,10 @@ export class AppComponent implements OnInit {
       text_edits: changedArtworkTexts(this.savedArtworkTexts, this.artworkTexts),
     };
     if (this.artworkDraft.id) {
-      if (await this.run(() => api.saveArtwork(this.artworkDraft), this.tr('Opera salvata'))) this.artworkDialog = false;
+      if (await this.run(() => api.saveArtwork(this.artworkDraft), this.tr('Opera salvata'))) {
+        this.artworkDialog = false;
+        this.closeGallery();
+      }
       return;
     }
     let sale: NewArtworkInput['sale'] = null;
@@ -1944,28 +1978,46 @@ export class AppComponent implements OnInit {
     } catch (error) { this.errorMessage = this.error(error); }
     this.change.detectChanges();
   }
-  async openGallery(artwork: Artwork): Promise<void> {
+  async openGallery(artwork: Artwork, showDialog = true): Promise<void> {
     if (this.busy) return;
     this.galleryVersion++;
+    const version = this.galleryVersion;
+    this.galleryPreviewQueue.reset();
     this.galleryArtwork = artwork;
+    this.galleryDialog = showDialog;
     this.galleryImages = [];
     this.galleryPreviews = {};
+    this.galleryPreviewErrors = {};
+    this.galleryLoading = true;
+    this.galleryLoadError = '';
     this.galleryCaption = '';
     this.galleryKind = 'OTHER';
     this.cancelGalleryCaptionEdit();
     try {
-      this.galleryImages = await api.listArtworkGallery(artwork.id);
-      if (this.galleryImages.length) await this.loadGalleryPreview(this.galleryImages[0]);
+      const images = await api.listArtworkGallery(artwork.id);
+      if (this.galleryVersion !== version) return;
+      this.galleryImages = images;
+      this.queueGalleryPreviews();
     } catch (error) {
-      this.errorMessage = this.error(error);
+      if (this.galleryVersion === version) this.galleryLoadError = this.error(error);
+    } finally {
+      if (this.galleryVersion === version) {
+        this.galleryLoading = false;
+        this.change.detectChanges();
+      }
     }
-    this.change.detectChanges();
   }
   closeGallery(): void {
+    this.galleryDialog = false;
+    if (this.artworkDialog && this.artworkDraft.id === this.galleryArtwork?.id) return;
     this.galleryVersion++;
+    this.galleryPreviewQueue.reset();
     this.galleryArtwork = null;
     this.galleryImages = [];
     this.galleryPreviews = {};
+    this.galleryPreviewErrors = {};
+    this.galleryLoading = false;
+    this.galleryLoadError = '';
     this.galleryCaption = '';
     this.galleryKind = 'OTHER';
     this.cancelGalleryCaptionEdit();
@@ -2010,35 +2062,18 @@ export class AppComponent implements OnInit {
       this.change.detectChanges();
     }
   }
-  async loadGalleryPreview(image: GalleryImage): Promise<void> {
-    if (this.galleryPreviews[image.id]) return;
-    const version = this.galleryVersion;
-    const isCurrent = () => this.galleryVersion === version && this.galleryArtwork?.id === image.artwork_id &&
-      this.galleryImages.some(row => row.id === image.id);
-    try {
-      const data = await api.artworkGalleryImageData(image.id);
-      if (isCurrent()) this.galleryPreviews[image.id] = data;
-    } catch (error) {
-      if (isCurrent()) this.errorMessage = this.error(error);
-    }
-    this.change.detectChanges();
+  private queueGalleryPreviews(): void {
+    this.galleryPreviewQueue.enqueue(this.galleryImages
+      .filter(image => !this.galleryPreviews[image.id] && !this.galleryPreviewErrors[image.id])
+      .map(image => ({ id: image.id, path: image.image_path })));
   }
-  private async previewAddedGalleryImage(item: MediaItem, images: GalleryImage[], version: number): Promise<void> {
-    const image = images.find(row => row.image_path === item.image_path);
-    if (!image) return;
-    const isCurrent = () => this.galleryVersion === version && this.galleryArtwork?.id === image.artwork_id &&
-      this.galleryImages.some(row => row.id === image.id);
-    try {
-      const preview = await api.mediaThumbnail(item.id);
-      if (isCurrent()) this.galleryPreviews[image.id] = preview;
-    } catch {
-      if (isCurrent()) await this.loadGalleryPreview(image);
-    }
-    this.change.detectChanges();
+  loadGalleryPreview(image: GalleryImage): void {
+    delete this.galleryPreviewErrors[image.id];
+    this.queueGalleryPreviews();
   }
   async addGalleryPhoto(droppedPath?: string): Promise<void> {
     const artwork = this.galleryArtwork;
-    if (!artwork || this.busy) return;
+    if (!artwork || this.busy || this.galleryLoading || this.galleryLoadError) return;
     const version = this.galleryVersion;
     const isCurrent = () => this.galleryVersion === version && this.galleryArtwork === artwork;
     try {
@@ -2047,20 +2082,18 @@ export class AppComponent implements OnInit {
       const caption = this.galleryCaption || null;
       const kind = this.galleryKind;
       let applied = false;
-      let addedItem: MediaItem | undefined;
       if (await this.run(async () => {
         const [item] = await this.importToLibrary([path]);
         if (!item) return;
         this.sessionImports.delete(item.id);
         if (this.galleryArtwork !== artwork) return;
         await api.artworkAddGalleryFromMedia(artwork.id, item.id, caption, kind);
-        addedItem = item;
         applied = true;
       }, this.tr('Fotografia aggiunta alla galleria')) && applied && isCurrent()) {
         const images = await api.listArtworkGallery(artwork.id);
         if (isCurrent()) {
           this.galleryImages = images; this.galleryCaption = '';
-          if (addedItem) void this.previewAddedGalleryImage(addedItem, images, version);
+          this.queueGalleryPreviews();
         }
       }
     } catch (error) { this.errorMessage = this.error(error); }
@@ -2097,9 +2130,10 @@ export class AppComponent implements OnInit {
       if (!isCurrent()) return;
       this.galleryArtwork = this.artworks.find(item => item.id === artwork.id) ?? artwork;
       this.galleryPreviews = {};
+      this.galleryPreviewErrors = {};
       this.cancelGalleryCaptionEdit();
       this.galleryImages = updated;
-      if (updated.length) await this.loadGalleryPreview(updated[0]);
+      if (updated.length) this.queueGalleryPreviews();
     } catch (error) {
       if (isCurrent()) this.errorMessage = this.error(error);
     }
