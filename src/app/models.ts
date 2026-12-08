@@ -1,3 +1,4 @@
+import type { AppLanguage } from './i18n';
 import type { PriceMethod } from './pricing';
 /** Personal email is separate from newsletter campaigns. Secrets are never returned by IPC. */
 export interface MailAccount {
@@ -96,7 +97,7 @@ export interface BrochureItem {
 export interface Brochure {
   id: string; title: string; subtitle: string; artist: string;
   introduction: string; contact_email: string; contact_website: string;
-  contact_instagram: string; language: 'it' | 'en' | 'es' | 'fr' | 'de';
+  contact_instagram: string; language: AppLanguage;
   items: BrochureItem[]; created_at: string; updated_at: string;
 }
 
@@ -116,12 +117,23 @@ export interface ArtworkFrame {
   gilded: boolean;
 }
 
+export interface ArtworkText {
+  language: string;
+  subtitle: string | null;
+  poeticText: string | null;
+}
+
+export type ArtworkTextEdit = Pick<ArtworkText, 'language'> & Partial<Omit<ArtworkText, 'language'>>;
+
 export interface Artwork {
   is_sculpture: boolean;
   id: string;
   code: string;
   title: string;
   title_en: string | null;
+  original_language: string | null;
+  technique_en: string | null;
+  support_en: string | null;
   year: string | null;
   technique: string | null;
   support: string | null;
@@ -156,10 +168,10 @@ export interface Artwork {
   price_method: PriceMethod | null;
 }
 export type ArtworkInput = Pick<Artwork,
-  'title' | 'title_en' | 'year' | 'technique' | 'support' | 'is_sculpture' | 'width_cm' |
+  'title' | 'title_en' | 'original_language' | 'year' | 'technique' | 'technique_en' | 'support' | 'support_en' | 'is_sculpture' | 'width_cm' |
   'height_cm' | 'depth_cm' | 'description' | 'description_en' | 'translations' | 'location' | 'status' | 'signed' | 'final_varnish' | 'varnish_finish' | 'framed' | 'frame_details' | 'artist_coefficient_override' | 'fixed_price_cents' |
   'work_hours' | 'hourly_rate_override_cents' | 'price_method'
-> & { id?: string; code?: string | null };
+> & { id?: string; code?: string | null; text_edits?: ArtworkTextEdit[] };
 /** For a new artwork the archive code is assigned by the application. */
 export type NewArtworkRecord = ArtworkInput;
 export interface NewSaleInput {
@@ -383,7 +395,7 @@ export interface StudioSettings {
   savings_bp: number;
   treasury_start_date: string | null;
   default_tax_bp: number;
-  ui_language: 'it' | 'en' | 'es' | 'fr' | 'de' | null;
+  ui_language: AppLanguage | null;
   /** Name printed on certificates as the issuing artist. */
   artist_name: string | null;
   /** Stage name: shown on certificates and brochures instead of the full name. */

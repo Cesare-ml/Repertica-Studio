@@ -3,6 +3,7 @@ import { ChangeDetectorRef, Component, ElementRef, EventEmitter, Input, OnDestro
 import { FormsModule } from '@angular/forms';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { translate, type AppLanguage } from './i18n';
 
 type Report = { added: number; updated: number; unchanged: number; failed: number; conflicts: number; incomplete: boolean };
 type Progress = { done: number; total: number };
@@ -10,23 +11,23 @@ type Progress = { done: number; total: number };
 @Component({
   selector: 'app-studio-download', standalone: true, imports: [CommonModule, FormsModule],
   template: `
-    <button type="button" class="button" [disabled]="disabled" (click)="open()">{{ tr('Scarica da Studio Online','Download from Studio Online') }}</button>
+    <button type="button" class="button" [disabled]="disabled" (click)="open()">{{ tr('Scarica da Studio Online') }}</button>
     <dialog #panel aria-labelledby="sync-title" (cancel)="cancel($event)">
-      <h2 id="sync-title">{{ tr('Scarica le tue opere','Download your artworks') }}</h2>
-      <p>{{ tr('Accedi al tuo archivio Studio Online per scaricare opere e copertine su questo computer. Le modifiche locali vengono conservate.','Sign in to your Studio Online archive to download artworks and covers to this computer. Your local edits are preserved.') }}</p>
+      <h2 id="sync-title">{{ tr('Scarica le tue opere') }}</h2>
+      <p>{{ tr('Accedi al tuo archivio Studio Online per scaricare opere e copertine su questo computer. Le modifiche locali vengono conservate.') }}</p>
       <form *ngIf="!report" (ngSubmit)="download()">
-        <label>{{ tr('Email di Studio Online','Studio Online email') }}<input type="email" name="email" [(ngModel)]="email" required autocomplete="username" maxlength="254" [disabled]="busy"></label>
-        <label>Password<input type="password" name="password" [(ngModel)]="password" required autocomplete="current-password" maxlength="512" [disabled]="busy"></label>
-        <button type="submit" class="primary" [disabled]="busy || !email.trim() || !password">{{ busy ? tr('Download in corso…','Downloading…') : tr('Scarica nell’archivio','Download to archive') }}</button>
+        <label>{{ tr('Email di Studio Online') }}<input type="email" name="email" [(ngModel)]="email" required autocomplete="username" maxlength="254" [disabled]="busy"></label>
+        <label>{{ tr('Password') }}<input type="password" name="password" [(ngModel)]="password" required autocomplete="current-password" maxlength="512" [disabled]="busy"></label>
+        <button type="submit" class="primary" [disabled]="busy || !email.trim() || !password">{{ busy ? tr('Download in corso…') : tr('Scarica nell’archivio') }}</button>
       </form>
-      <p role="status" *ngIf="busy">{{ progress ? (progress.done + ' / ' + progress.total) : tr('Apro Studio Online…','Opening Studio Online…') }}</p>
+      <p role="status" *ngIf="busy">{{ progress ? (progress.done + ' / ' + progress.total) : tr('Apro Studio Online…') }}</p>
       <p role="alert" *ngIf="error">{{ error }}</p>
       <div *ngIf="report as result" role="status">
-        <p>{{ tr('Opere aggiunte','Artworks added') }} <strong>{{ result.added }}</strong> · {{ tr('Aggiornate','Updated') }} {{ result.updated }} · {{ tr('Già presenti','Already downloaded') }} {{ result.unchanged }}</p>
-        <p *ngIf="result.conflicts">{{ result.conflicts }} {{ tr('opere conservate nella versione locale perché modificate o con un codice già presente.','artworks kept as local copies due to local edits or an existing archive code.') }}</p>
-        <p *ngIf="result.failed || result.incomplete">{{ tr('Download parziale. Le opere salvate sono già in archivio. Riapri il download per riprendere.','Download partially completed. Saved works are already in your archive. Open the download again to resume.') }} <span *ngIf="result.failed">({{ result.failed }})</span></p>
+        <p>{{ tr('Opere aggiunte') }} <strong>{{ result.added }}</strong> · {{ tr('Aggiornate') }} {{ result.updated }} · {{ tr('Già presenti') }} {{ result.unchanged }}</p>
+        <p *ngIf="result.conflicts">{{ result.conflicts }} {{ tr('opere conservate nella versione locale perché modificate o con un codice già presente.') }}</p>
+        <p *ngIf="result.failed || result.incomplete">{{ tr('Download parziale. Le opere salvate sono già in archivio. Riapri il download per riprendere.') }} <span *ngIf="result.failed">({{ result.failed }})</span></p>
       </div>
-      <button type="button" class="secondary" [disabled]="busy" (click)="close()">{{ tr('Chiudi','Close') }}</button>
+      <button type="button" class="secondary" [disabled]="busy" (click)="close()">{{ tr('Chiudi') }}</button>
     </dialog>
   `,
   styles: [`
@@ -48,7 +49,7 @@ type Progress = { done: number; total: number };
   `]
 })
 export class StudioDownloadComponent implements OnDestroy {
-  @Input() language = 'it';
+  @Input() language: AppLanguage = 'it';
   @Input() disabled = false;
   @Output() downloaded = new EventEmitter<void>();
   @ViewChild('panel', { static:true }) panel!: ElementRef<HTMLDialogElement>;
@@ -56,7 +57,7 @@ export class StudioDownloadComponent implements OnDestroy {
   private unlisten?: UnlistenFn;
   private disposed = false;
   constructor(private readonly change: ChangeDetectorRef) {}
-  tr(it: string, en: string) { return this.language === 'en' ? en : it; }
+  tr(key: string): string { return translate(key, this.language); }
   open() { this.error=''; this.report=null; this.progress=null; this.password=''; this.panel.nativeElement.showModal(); }
   close() { if (!this.busy) { this.password=''; this.panel.nativeElement.close(); } }
   cancel(event: Event) { if (this.busy) event.preventDefault(); else this.password=''; }
@@ -74,9 +75,9 @@ export class StudioDownloadComponent implements OnDestroy {
       if (!this.disposed) this.downloaded.emit();
     } catch (reason) {
       const code=String(reason);
-      this.error=code==='studio_sign_in' ? this.tr('Accesso non riuscito. Controlla le credenziali del tuo archivio Studio Online.','Sign-in failed. Check your Studio Online archive credentials.')
-        : code==='studio_rate' ? this.tr('Sono già in corso alcuni accessi. Riprova tra poco.','Several sign-in attempts are already in progress. Try again shortly.')
-        : this.tr('Download non completato. Verifica la connessione e riprova.','The download could not be completed. Check your connection and try again.');
+      this.error=code==='studio_sign_in' ? this.tr('Accesso non riuscito. Controlla le credenziali del tuo archivio Studio Online.')
+        : code==='studio_rate' ? this.tr('Sono già in corso alcuni accessi. Riprova tra poco.')
+        : this.tr('Download non completato. Verifica la connessione e riprova.');
     } finally { this.busy=false; this.unlisten?.(); this.unlisten=undefined; if(!this.disposed)this.change.detectChanges(); }
   }
 }

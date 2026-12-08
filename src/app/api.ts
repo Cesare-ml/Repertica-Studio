@@ -1,7 +1,7 @@
 import type { DeletionImpact } from './deletion-impact';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type {
-  Artwork, ArtworkInput, Brochure, Collector, CollectorInput, Sale, SaleInput,
+  Artwork, ArtworkInput, ArtworkText, Brochure, Collector, CollectorInput, Sale, SaleInput,
   MailAccount, MailAccountInput, MailFolder, MailList, MailDetail, MailDraft, MailSyncState, MailOverview,
   MailDraftInput, MailSendInput, MailSendResult,
   Certificate, CertificateInput, Overview, BackupSummary, RestoreSummary,
@@ -42,6 +42,7 @@ export const api = {
   exportBrochurePdf: (brochureId: string, destination: string) =>
     invoke<string>('export_brochure_pdf', { brochureId, destination }),
   listArtworks: () => invoke<Artwork[]>('list_artworks'),
+  getArtworkTexts: (artworkId: string) => invoke<ArtworkText[]>('get_artwork_texts', { artworkId }),
   importedArtworkDetails: (artworkId: string) => invoke<ImportedArtworkDetails | null>('imported_artwork_details', { artworkId }),
   saveImportedArtworkDetails: (artworkId: string, edit: ImportedArtworkEdit) => invoke<ImportedArtworkDetails>('save_imported_artwork_details', { artworkId, edit }),
   importedArtworkHistory: (artworkId: string) => invoke<ImportedArtworkRevision[]>('imported_artwork_history', { artworkId }),
@@ -118,6 +119,7 @@ export const api = {
   restoreBackup: (folder: string) => invoke<RestoreSummary>('restore_backup', { folder }),
   getSettings: () => invoke<StudioSettings>('get_studio_settings'),
   saveSettings: (input: StudioSettings) => invoke<StudioSettings>('save_studio_settings', {input}),
+  saveUiLanguage: (language: StudioSettings['ui_language']) => invoke<void>('save_ui_language', { language }),
   listExpenses: () => invoke<Expense[]>('list_expenses'),
   saveExpense: (input: ExpenseInput) => invoke<Expense>('save_expense', {input}),
   deleteExpense: (id: string) => invoke<void>('delete_expense', {id}),

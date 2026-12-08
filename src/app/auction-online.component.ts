@@ -827,7 +827,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   tr(label: string): string { return translate(label, this.language); }
   stateLabel(state: AuctionState): string { return STATE_LABELS[state] ?? STATE_LABELS.unknown; }
   euro(cents: number): string {
-    return new Intl.NumberFormat(this.language === 'it' ? 'it-IT' : 'en-GB', { style: 'currency', currency: 'EUR' }).format(cents / 100);
+    return new Intl.NumberFormat(this.language, { style: 'currency', currency: 'EUR' }).format(cents / 100);
   }
 
   async ngOnInit(): Promise<void> {

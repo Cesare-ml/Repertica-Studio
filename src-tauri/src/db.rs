@@ -2,7 +2,7 @@ use rusqlite::Connection;
 use std::{error::Error, fs, path::PathBuf, sync::{atomic::AtomicU64, Mutex}};
 
 /// Version written by this build (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 30;
+pub const SCHEMA_VERSION: i64 = 31;
 
 pub struct Database {
     pub conn: Mutex<Connection>,
@@ -720,7 +720,21 @@ pub fn open(directory: PathBuf) -> Result<Database, Box<dyn Error>> {
             PRAGMA user_version=30; COMMIT;");
         conn.execute_batch(&script)?;
     }
-    // Optional artwork metadata is additive so older archives can still be opened.
+    if version < 31 {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for column in ["original_language", "technique_en", "support_en"] {
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('artworks') WHERE name=?1)",
+                [column], |row| row.get(0),
+            )?;
+            if !exists {
+                tx.execute_batch(&format!("ALTER TABLE artworks ADD COLUMN {column} TEXT"))?;
+            }
+        }
+        tx.pragma_update(None, "user_version", 31)?;
+        tx.commit()?;
+    }
+    // Older archives can lack the optional artwork metadata.
     let transaction = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     for (column, definition) in [
         ("is_sculpture", "INTEGER NOT NULL DEFAULT 0 CHECK(is_sculpture IN (0,1))"),
@@ -1119,6 +1133,10 @@ mod tests {
                 let conn = db.conn.lock().unwrap();
                 // v0.1.23 uses this same schema and initialization code apart from the
                 // additive is_sculpture column. Depth may describe either kind of work.
+                conn.execute_batch("ALTER TABLE artworks DROP COLUMN original_language;
+                    ALTER TABLE artworks DROP COLUMN technique_en;
+                    ALTER TABLE artworks DROP COLUMN support_en;
+                    PRAGMA user_version=30;").unwrap();
                 if !already_classified {
                     conn.execute_batch("ALTER TABLE artworks DROP COLUMN is_sculpture").unwrap();
                 }
@@ -1156,7 +1174,12 @@ mod tests {
                 let title: String = conn.query_row("SELECT title FROM artwork_translations WHERE artwork_id='origin' AND language='fr'", [], |r| r.get(0)).unwrap();
                 assert_eq!(title, "Relief");
                 assert_eq!(conn.query_row("SELECT count(*) FROM collectors WHERE id='collector'", [], |r| r.get::<_,i64>(0)).unwrap(), 1);
-                assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i64>(0)).unwrap(), 30);
+                let language_fields: (Option<String>, Option<String>, Option<String>) = conn.query_row(
+                    "SELECT original_language,technique_en,support_en FROM artworks WHERE id='origin'",
+                    [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                ).unwrap();
+                assert_eq!(language_fields, (None, None, None));
+                assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_,i64>(0)).unwrap(), SCHEMA_VERSION);
                 assert_eq!(conn.query_row("PRAGMA integrity_check", [], |r| r.get::<_,String>(0)).unwrap(), "ok");
                 assert_eq!(conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get::<_,i64>(0)).unwrap(), 0);
             }
