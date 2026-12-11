@@ -30,6 +30,64 @@ fn completed(db: &Database, request: &StartInput, result: Value) -> String {
     id
 }
 
+fn valid_analysis(job:&str,artwork_id:u64)->Value {
+    json!({"record":{
+      "record_type":"analisi_curatoriale_opera","schema_version":"analisi_curatoriale_chatgpt_v1","batch_id":job,"record_id":format!("{job}:{artwork_id}"),
+      "source_snapshot":{"id_opera":artwork_id,"codice_archivio":"RS-1","titolo":"Paesaggio","anno":2024,"tecnica_dichiarata":"Olio","supporto":null,
+        "larghezza_cm":80,"altezza_cm":40,"profondita_cm":null,"orientamento":"ORIZZONTALE","rapporto_lati":2,"descrizione_esistente":null,
+        "immagini":[{"image_ref":"opera:1:principale","tipo":"PRINCIPALE","pagina_dossier":2,"hash_sha256":"a".repeat(64)}],"input_hash":"b".repeat(64)},
+      "analysis_request":{"profilo":"APPROFONDITA","modalita_analisi":"INDIPENDENTE","lingua":"it","includi_interpretazione_artista":false},
+      "analysis_run":{"provider":"OPENAI_CHATGPT","prompt_version":"curatorial_batch_v1","modello_dichiarato":"test","data_completamento":"2026-12-08T10:00:00Z"},
+      "assets":[{"asset_type":"ANALISI_VISIVA","asset_schema_version":"1.0","stato":"COMPLETO","sintesi":"Una forma","data":{"forme":["rettangolo"]},
+        "affermazioni":[{"id":"c1","livello_epistemico":"OSSERVAZIONE_CERTA","affermazione":"Forma visibile","fonti":["IMAGE:opera:1:principale"],
+          "evidenze":["contorno"],"evidenze_contrarie":[],"letture_alternative":[],"confidenza":0.9,"richiede_revisione_umana":false}],
+        "confidenza":{"generale":0.9,"note":[]},"limiti":[]}],"revisione_trasversale":{"sintesi":"Analisi", "contraddizioni":[]}}})
+}
+
+#[test]
+fn newly_requested_automatic_native_analysis_is_validated_and_saved_without_touching_older_runs(){
+    let (_dir,db)=archive();
+    let mut request=input("analysis","native");request.auto_apply=true;request.asset_types=Some(vec!["ANALISI_VISIVA".into()]);
+    let conn=db.conn.lock().unwrap();
+    let artwork_id=numeric_id(&conn,"native").unwrap();
+    let old=Uuid::new_v4().to_string();let manual=input("analysis","native");create_run(&conn,&old,&manual).unwrap();
+    let active=Uuid::new_v4().to_string();create_run(&conn,&active,&request).unwrap();
+    assert_eq!(automatic_analysis_pending(&conn).unwrap(),vec![active.clone()]);
+    set_state(&conn,&active,"failed",Some("interrupted")).unwrap();
+    assert!(automatic_analysis_pending(&conn).unwrap().is_empty());
+    for _ in 0..2 {
+        let id=Uuid::new_v4().to_string();let job=Uuid::new_v4().to_string();
+        create_run(&conn,&id,&request).unwrap();
+        record_job(&conn,&id,&json!({"id":job,"status":"completed","result":valid_analysis(&job,artwork_id)})).unwrap();
+        let run=run_by_id(&conn,&id).unwrap();
+        assert_eq!(run.status,"completed");assert_eq!(run.review,"applied");
+        assert_eq!(run.applied.unwrap()["automatic"],true);
+    }
+    assert_eq!(run_by_id(&conn,&old).unwrap().review,"pending");
+    assert_eq!(conn.query_row("SELECT count(*) FROM artwork_ai_runs WHERE artwork_id='native' AND review='applied'",[],|r|r.get::<_,i64>(0)).unwrap(),2);
+}
+
+#[test]
+fn automatic_native_analysis_rejects_malformed_or_wrong_artwork_results(){
+    let (_dir,db)=archive();let mut request=input("analysis","native");request.auto_apply=true;request.asset_types=Some(vec!["ANALISI_VISIVA".into()]);
+    let conn=db.conn.lock().unwrap();let artwork_id=numeric_id(&conn,"native").unwrap();
+    for case in 0..5 {
+        let id=Uuid::new_v4().to_string();let job=Uuid::new_v4().to_string();
+        let mut result=valid_analysis(&job,artwork_id);
+        match case {
+            0=>result["record"]["assets"][0]["data"]["forme"]=json!(123),
+            1=>result["record"]["assets"][0]["affermazioni"][0]["fonti"]=json!([42]),
+            2=>result["record"]["source_snapshot"]["id_opera"]=json!(artwork_id+1),
+            3=>result["record"]["schema_version"]=json!("other"),
+            _=>result["record"]["assets"][0]["asset_type"]=json!("ANALISI_CROMATICA"),
+        }
+        create_run(&conn,&id,&request).unwrap();
+        record_job(&conn,&id,&json!({"id":job,"status":"completed","result":result})).unwrap();
+        let run=run_by_id(&conn,&id).unwrap();
+        assert_eq!(run.status,"failed");assert_eq!(run.error_code.as_deref(),Some("invalid_model_output"));assert_eq!(run.review,"pending");assert!(run.applied.is_none());
+    }
+}
+
 #[test]
 fn the_request_carries_reencoded_pictures_and_only_the_needed_text() {
     let (_dir, db) = archive();
@@ -137,6 +195,7 @@ fn ai_service_roundtrip() {
     tauri::async_runtime::block_on(async {
         for operation in ["analysis", "poem", "translation"] {
             let mut request = input(operation, "native");
+            if operation == "analysis" { request.auto_apply = true; request.asset_types=Some(vec!["ANALISI_VISIVA".into()]); }
             if operation == "translation" { request.target_language = Some("en".into()); }
             let id = Uuid::new_v4().to_string();
             let body = build_request(&db, &request, &id).unwrap();
@@ -156,7 +215,8 @@ fn ai_service_roundtrip() {
             assert!(run.cost_micro_usd.unwrap() > 0);
             if operation == "analysis" {
                 export_record(&db, &id, &dir.path().join("r.jsonl")).unwrap();
-                apply_run(&db, &id, &ApplyInput::default()).unwrap();
+                assert_eq!(run.review,"applied");
+                assert_eq!(run.applied.unwrap()["automatic"],true);
             }
         }
     });

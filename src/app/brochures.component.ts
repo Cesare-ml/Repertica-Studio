@@ -4,7 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
 import { confirmed } from './confirm-dialog';
-import { translatedArtwork } from './artwork-translations';
+import { artworkMaterials, translatedArtwork } from './artwork-translations';
 import type { AppLanguage } from './i18n';
 import { translate } from './i18n';
 import type { Artwork, Brochure, BrochureItem, GalleryImage } from './models';
@@ -227,7 +227,7 @@ export class BrochuresComponent implements OnInit {
   technicalLine(item: BrochureItem): string {
     const art = this.artwork(item.artwork_id);
     if (!art) return '';
-    const material = [art.technique ?? '', art.support ?? ''].filter(Boolean).join(' / ');
+    const material = artworkMaterials(art, this.draft?.language ?? 'it').filter(Boolean).join(' / ');
     const size = art.height_cm != null && art.width_cm != null ? [art.height_cm, art.width_cm, art.depth_cm].filter(v => v != null).join(' × ') + ' cm' : '';
     return [art.code, art.year ?? '', material, size].join('  ·  ');
   }

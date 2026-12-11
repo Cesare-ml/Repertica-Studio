@@ -115,7 +115,10 @@ struct ArtPage {
 fn selected_artwork(db: &Database, id: &str, gallery_id: Option<&str>, language: &str) -> Result<ArtPage, String> {
     let conn=connection(db)?;
     let mut artwork=conn.query_row(
-        "SELECT a.title,a.code,a.year,a.technique,a.support,a.width_cm,a.height_cm,a.description,a.image_path,
+        "SELECT a.title,a.code,a.year,
+          CASE WHEN ?2='en' AND length(trim(a.technique_en))>0 THEN a.technique_en ELSE a.technique END,
+          CASE WHEN ?2='en' AND length(trim(a.support_en))>0 THEN a.support_en ELSE a.support END,
+          a.width_cm,a.height_cm,a.description,a.image_path,
           CASE WHEN ?2='en' THEN a.title_en ELSE t.title END,
           CASE WHEN ?2='en' THEN a.description_en ELSE t.description END,a.depth_cm
           FROM artworks a LEFT JOIN artwork_translations t ON t.artwork_id=a.id AND t.language=?2 COLLATE NOCASE
@@ -648,15 +651,19 @@ mod tests{
         let db=crate::db::open(dir.path().into()).unwrap();
         {
             let conn=db.conn.lock().unwrap();
-            conn.execute("INSERT INTO artworks(id,code,title,description,title_en,description_en,created_at,updated_at) VALUES('a','A','Titolo','Descrizione','English title','English description','t','t')",[]).unwrap();
+            conn.execute("INSERT INTO artworks(id,code,title,description,title_en,description_en,technique,technique_en,support,created_at,updated_at)
+                VALUES('a','A','Titolo','Descrizione','English title','English description','Olio','Oil','Tela','t','t')",[]).unwrap();
             conn.execute("INSERT INTO artwork_translations(artwork_id,language,title,description) VALUES('a','fr','Titre','Description francaise')",[]).unwrap();
             conn.execute("INSERT INTO artwork_translations(artwork_id,language,title,description) VALUES('a','it','Traduzione italiana','Descrizione tradotta')",[]).unwrap();
         }
         let fr=selected_artwork(&db,"a",None,"fr").unwrap();
         assert_eq!(fr.translated_title.as_deref(),Some("Titre"));
         assert_eq!(fr.translated_description.as_deref(),Some("Description francaise"));
+        assert_eq!(fr.technique.as_deref(),Some("Olio"));
         let en=selected_artwork(&db,"a",None,"en").unwrap();
         assert_eq!(en.translated_title.as_deref(),Some("English title"));
+        assert_eq!(en.technique.as_deref(),Some("Oil"));
+        assert_eq!(en.support.as_deref(),Some("Tela"));
         let it=selected_artwork(&db,"a",None,"it").unwrap();
         assert_eq!(it.translated_title.as_deref(),Some("Traduzione italiana"));
         let de=selected_artwork(&db,"a",None,"de").unwrap();

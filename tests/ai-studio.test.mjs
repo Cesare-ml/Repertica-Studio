@@ -2,11 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { ASSET_LABELS, ASSET_STATE_LABELS, EFFORT_LABELS, EPISTEMIC_LABELS, ERROR_MESSAGES, OPERATION_LABELS,
-  dataLines, errorCode, errorKey, formatUsd, isActive, replacesText, textOf, validLanguage, wordCount } from '../src/app/ai-studio.ts';
+  analysisApprovalLabel, dataLines, errorCode, errorKey, formatUsd, isActive, replacesText, textOf, validLanguage, wordCount } from '../src/app/ai-studio.ts';
 import { AI_DICTIONARY, aiText } from '../src/app/ai-i18n.ts';
 import { translate } from '../src/app/i18n.ts';
 
 const source = name => readFileSync(new URL(`../src/app/${name}`, import.meta.url), 'utf8');
+
+test('automatically approved MCP analyses are distinguished from human-approved analyses', () => {
+  assert.equal(analysisApprovalLabel({ automatic: true }), 'Approvata automaticamente');
+  assert.equal(analysisApprovalLabel({ automatic: false }), 'Approvata');
+  assert.equal(analysisApprovalLabel(null), 'Approvata');
+  for (const language of ['en', 'es', 'fr', 'de']) assert.notEqual(aiText(language, 'Approvata automaticamente'), 'Approvata automaticamente');
+});
 
 test('errors keep only safe codes and always have a readable message', () => {
   assert.equal(errorCode('monthly_budget_exceeded'), 'monthly_budget_exceeded');

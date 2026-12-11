@@ -1,7 +1,7 @@
 /**
  * Repertica AI in the Desktop: types of the native bridge (src-tauri/src/ai_studio.rs) and the pure rules of the
  * screens. The webview never sees the access token or the OpenAI key; it asks the native side for one thing at a
- * time. Nothing reaches an artwork until a person reviews a result and saves it.
+ * time. Valid analyses can be saved automatically; poems and translations still need a person's review.
  */
 export type AiState = 'loading' | 'ready' | 'signed_out' | 'not_enabled' | 'unavailable';
 export type AiOperation = 'analysis' | 'poem' | 'translation';
@@ -32,12 +32,17 @@ export interface AiText { language: string; subtitle: string | null; poeticText:
 export interface AiArtwork { texts: AiText[]; hasImage: boolean; detailImages: number; hasInterpretation: boolean; runs: AiRun[]; }
 export interface AiStartInput {
   artworkId: string; operation: AiOperation; model: string; effort: string; includeDetails: boolean;
-  includeInterpretation: boolean; assetTypes?: string[]; artistNote?: string; sources?: string; direction?: string;
+  includeInterpretation: boolean; autoApply?: boolean; assetTypes?: string[]; artistNote?: string; sources?: string; direction?: string;
   targetLanguage?: string;
 }
 export interface AiApplyInput {
   title?: string; subtitle?: string; description?: string; poeticText?: string; poemIt?: string; poemEn?: string;
   assetTypes?: string[];
+}
+
+/** MCP runs can be approved automatically; that is not a human review. */
+export function analysisApprovalLabel(applied: { automatic?: boolean } | null | undefined): string {
+  return applied?.automatic === true ? 'Approvata automaticamente' : 'Approvata';
 }
 
 export const OPERATION_LABELS: Record<AiOperation, string> = { analysis: 'Analisi', poem: 'Poesia', translation: 'Traduzione' };

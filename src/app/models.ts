@@ -1,3 +1,4 @@
+import type { AppLanguage } from './i18n';
 import type { PriceMethod } from './pricing';
 /** Personal email is separate from newsletter campaigns. Secrets are never returned by IPC. */
 export interface MailAccount {
@@ -21,6 +22,12 @@ export interface MailFolder {
 }
 /** Folders and the messages of one folder, loaded together. */
 export interface MailOverview { folders: MailFolder[]; listing: MailList | null; }
+export interface MailConnectionCheck {
+  ok: boolean;
+  folders: number;
+  imap_error: string | null;
+  smtp_error: string | null;
+}
 export interface MailAccountSync {
   account_id: string; email: string; unread: number; exists: number; uid_validity: number; uid_next: number;
   /** The last check failed (the previous figures are kept). */
@@ -39,25 +46,75 @@ export interface MailHeader {
   flagged: boolean; size: number;
 }
 export interface MailList {
-  folder: string; uid_validity: number; exists: number; items: MailHeader[];
+  folder: string; uid_validity: number; exists: number; has_older: boolean; items: MailHeader[];
+}
+export interface MailPageCursor {
+  before_uid: number;
+  uid_validity: number;
+}
+export interface MailInlineImage {
+  content_id: string;
+  data_uri: string;
+}
+export interface MailAttachment {
+  part: number[];
+  name: string;
+}
+export interface MailAttachmentDownload {
+  account_id: string;
+  folder: string;
+  uid: number;
+  uid_validity: number;
+  part: number[];
+  destination: string;
 }
 export interface MailDetail {
-  header: MailHeader; body: string; html_only: boolean; attachment_count: number;
+  header: MailHeader;
+  reply_to: string[];
+  to_addresses: string[];
+  message_id: string | null;
+  references: string[];
+  body: string;
+  html: string | null;
+  inline_images: MailInlineImage[];
+  attachment_count: number;
+  attachments: MailAttachment[];
+  preview_limited: boolean;
+}
+export interface MailForwardAttachment extends MailAttachment {
+  folder: string;
+  uid: number;
+  uid_validity: number;
 }
 export interface MailDraft {
   id: string; account_id: string; to: string; cc: string; bcc: string;
   subject: string; body: string; revision: number; updated_at: string;
   attachments: string[];
+  forwarded_attachments: MailForwardAttachment[];
+  in_reply_to: string | null;
+  references: string[];
+  source_preview_limited: boolean;
+  delivery_uncertain: boolean;
 }
-export type MailDraftInput = Omit<MailDraft,'updated_at'|'revision'|'id'> & {
+export type MailDraftInput = Omit<MailDraft,'updated_at'|'revision'|'id'|'delivery_uncertain'> & {
   id?: string | null; revision?: number | null;
 };
 export interface MailSendInput {
-  account_id: string; to: string; cc: string; bcc: string;
-  subject: string; body: string; confirm: boolean; attachments: string[];
+  account_id: string;
+  draft_id: string;
+  draft_revision: number;
+  request_id: string;
+  confirm: boolean;
+  confirm_uncertain: boolean;
 }
+export type MailSentCopyStatus = 'pending' | 'saved' | 'not_saved' | 'not_configured';
 export interface MailSendResult {
-  delivery: 'accepted'; sent_copy: 'saved'|'not_saved'|'not_configured';
+  delivery: 'accepted'; sent_copy: MailSentCopyStatus;
+  draft_cleanup_failed: boolean;
+}
+export interface MailSentCopyUpdate {
+  request_id: string;
+  status: 'saved' | 'not_saved';
 }
 
 export type ArtworkStatus = 'available' | 'reserved' | 'sold' | 'archived';
@@ -96,7 +153,7 @@ export interface BrochureItem {
 export interface Brochure {
   id: string; title: string; subtitle: string; artist: string;
   introduction: string; contact_email: string; contact_website: string;
-  contact_instagram: string; language: 'it' | 'en' | 'es' | 'fr' | 'de';
+  contact_instagram: string; language: AppLanguage;
   items: BrochureItem[]; created_at: string; updated_at: string;
 }
 
@@ -116,12 +173,23 @@ export interface ArtworkFrame {
   gilded: boolean;
 }
 
+export interface ArtworkText {
+  language: string;
+  subtitle: string | null;
+  poeticText: string | null;
+}
+
+export type ArtworkTextEdit = Pick<ArtworkText, 'language'> & Partial<Omit<ArtworkText, 'language'>>;
+
 export interface Artwork {
   is_sculpture: boolean;
   id: string;
   code: string;
   title: string;
   title_en: string | null;
+  original_language: string | null;
+  technique_en: string | null;
+  support_en: string | null;
   year: string | null;
   technique: string | null;
   support: string | null;
@@ -156,10 +224,10 @@ export interface Artwork {
   price_method: PriceMethod | null;
 }
 export type ArtworkInput = Pick<Artwork,
-  'title' | 'title_en' | 'year' | 'technique' | 'support' | 'is_sculpture' | 'width_cm' |
+  'title' | 'title_en' | 'original_language' | 'year' | 'technique' | 'technique_en' | 'support' | 'support_en' | 'is_sculpture' | 'width_cm' |
   'height_cm' | 'depth_cm' | 'description' | 'description_en' | 'translations' | 'location' | 'status' | 'signed' | 'final_varnish' | 'varnish_finish' | 'framed' | 'frame_details' | 'artist_coefficient_override' | 'fixed_price_cents' |
   'work_hours' | 'hourly_rate_override_cents' | 'price_method'
-> & { id?: string; code?: string | null };
+> & { id?: string; code?: string | null; text_edits?: ArtworkTextEdit[] };
 /** For a new artwork the archive code is assigned by the application. */
 export type NewArtworkRecord = ArtworkInput;
 export interface NewSaleInput {
@@ -383,7 +451,7 @@ export interface StudioSettings {
   savings_bp: number;
   treasury_start_date: string | null;
   default_tax_bp: number;
-  ui_language: 'it' | 'en' | 'es' | 'fr' | 'de' | null;
+  ui_language: AppLanguage | null;
   /** Name printed on certificates as the issuing artist. */
   artist_name: string | null;
   /** Stage name: shown on certificates and brochures instead of the full name. */
@@ -456,6 +524,26 @@ export interface McpClientStatus {
   id: string; name: string; configPath: string; appFound: boolean; configured: boolean; upToDate: boolean; error: string | null;
 }
 export interface McpSetup { command: string; args: string[]; dataDir: string; }
+export interface McpPermissions {
+  mode: 'read_only' | 'review' | 'direct'; allow_artworks: boolean; allow_collectors: boolean;
+  allow_contacts: boolean; allow_sales: boolean; allow_certificates: boolean; allow_photos: boolean;
+  allow_mail_read: boolean; allow_mail_send: boolean; allow_analysis_save: boolean;
+}
+export interface McpRequest {
+  id: string; operation: 'create' | 'update' | 'collector_create' | 'collector_update' | 'sale' | 'receipt' | 'certificate' | 'mail_send' | 'analysis_save';
+  target_id: string | null; expected_revision: string | null;
+  changes: Record<string, unknown>; submitted_mode: 'review' | 'direct';
+  status: 'pending' | 'sending' | 'applied' | 'rejected' | 'failed'; result: Record<string, unknown> | null;
+  error: string | null; created_at: string; updated_at: string; before: Record<string, unknown> | null; conflict: boolean;
+  target_label: string | null; related_label: string | null; outstanding_cents: number | null; preview_hash: string;
+}
+export interface McpHistory {
+  request_id: string; category: 'artwork' | 'collector' | 'sale' | 'receipt' | 'certificate';
+  operation: 'create' | 'update' | 'issue'; target_id: string;
+  before: Record<string, unknown> | null; after: Record<string, unknown>;
+  result: Record<string, unknown>; created_at: string;
+}
+
 
 export interface UpdateReply {
   status: 'available' | 'current' | 'not_configured' | 'check_failed' | 'invalid_release' | 'incompatible_archive' | 'unverified_archive' | 'busy' | 'stale'

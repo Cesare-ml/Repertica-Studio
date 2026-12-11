@@ -3,6 +3,8 @@
  * "Prepara email al vincitore", template "Vittoria asta"). The artist reads and edits it before anything is sent;
  * nothing is sent from here.
  */
+import { formatAuctionAmount, type AuctionCurrency } from './auction-currency';
+
 export interface WinnerMailDraft {
   readonly to: string;
   readonly subject: string;
@@ -17,6 +19,7 @@ export interface WinnerMailInput {
   readonly title: string;
   /** Winning bid in cents. */
   readonly amountCents: number;
+  readonly currency?: AuctionCurrency;
 }
 
 /** The winner's address and the name they gave come from the server; the text is the Gestionale template. */
@@ -26,7 +29,7 @@ export function winnerMailDraft(input: WinnerMailInput): WinnerMailDraft {
   if (!Number.isSafeInteger(input.amountCents) || input.amountCents < 0) throw new Error('invalid_amount');
   const winner = oneLine(input.name) || 'collezionista';
   const title = oneLine(input.title);
-  const amount = new Intl.NumberFormat('it-IT', { style: 'currency', currency: 'EUR' }).format(input.amountCents / 100);
+  const amount = formatAuctionAmount(input.amountCents, input.currency ?? 'EUR', 'it');
   return Object.freeze({
     to: email,
     subject: `Aggiudicazione di «${title}»`,

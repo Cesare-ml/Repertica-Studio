@@ -7,6 +7,9 @@
  * what arrives has the expected shape (explicit allowlist, strict UTC times, integer cents) so the interface
  * never shows invented or malformed values. Nothing here computes an official result.
  */
+import { isAuctionCurrency, type AuctionCurrency } from './auction-currency';
+import { auctionVideoUrl } from './auction-public-details';
+
 export const AUCTION_CONTRACT_VERSION = 'artist-v1';
 /**
  * Production switch, mirrored by ONLINE_ENABLED in src-tauri/src/auction_online.rs (the source of truth): the
@@ -36,6 +39,9 @@ export interface PaymentView extends PaymentTerms {
 export interface AuctionSummary {
   readonly auctionId: string;
   readonly tenantId: string;
+  readonly currency: AuctionCurrency;
+  readonly video?: { readonly youtubeId:string; readonly url:string };
+  readonly publicVisibility: { readonly public:boolean; readonly removed:boolean } | null;
   readonly personalSite?: { readonly host: string; readonly alsoRepertica: boolean };
   readonly slug: string;
   readonly title: string;
@@ -135,7 +141,20 @@ export function parseAuction(input: unknown): AuctionSummary {
   const state = typeof o['state'] === 'string' && STATES.includes(o['state']) ? o['state'] as AuctionState : 'unknown';
   const startsAt = utcInstant(o['startsAt']), endsAt = utcInstant(o['endsAt']), maxEndsAt = utcInstant(o['maxEndsAt']);
   if (Date.parse(endsAt) <= Date.parse(startsAt) || Date.parse(maxEndsAt) < Date.parse(endsAt)) fail();
-  if (o['currency'] !== 'EUR') fail();
+  const currency = o['currency'];
+  if (!isAuctionCurrency(currency)) fail();
+  let video: {youtubeId:string;url:string} | undefined;
+  if (o['video'] !== undefined && o['video'] !== null) {
+    const raw = record(o['video']);
+    if (typeof raw['youtubeId'] !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(raw['youtubeId']) || typeof raw['url'] !== 'string') fail();
+    let url: string | null;
+    try { url = auctionVideoUrl(raw['url'] as string); } catch { return fail(); }
+    if (url !== `https://www.youtube.com/watch?v=${raw['youtubeId']}`) fail();
+    video = {youtubeId:raw['youtubeId'] as string, url:url as string};
+  }
+  const visibility = o['publicVisibility'] == null ? null : record(o['publicVisibility']);
+  const publicVisibility = visibility ? {public:bool(visibility['public']), removed:bool(visibility['removed'])} : null;
+  if (publicVisibility?.public && publicVisibility.removed) fail();
   // When payment details are supplied they must agree with the recorded flag.
   const paymentRecorded = bool(o['paymentRecorded']);
   const payment = o['payment'] === undefined || o['payment'] === null ? null : parsePayment(o['payment']);
@@ -149,7 +168,7 @@ export function parseAuction(input: unknown): AuctionSummary {
     closedWithoutAward: o['closedWithoutAward'] === undefined ? false : bool(o['closedWithoutAward']),
     closedAt: o['closedAt'] === undefined ? null : utcInstant(o['closedAt']),
     ...(personal ? { personalSite: { host:personal['host'] as string, alsoRepertica:bool(personal['alsoRepertica']) } } : {}),
-    state, startsAt, endsAt, maxEndsAt,
+    state, startsAt, endsAt, maxEndsAt, currency: currency as AuctionCurrency, publicVisibility, ...(video ? {video} : {}),
     startingAmount: cents(o['startingAmount']), minimumIncrementAmount: cents(o['minimumIncrementAmount']),
     reserveAmount: nullable(o['reserveAmount'], cents), reserveMet: bool(o['reserveMet']),
     currentAmount: nullable(o['currentAmount'], cents), leadingBidId: nullable(o['leadingBidId'], id),
@@ -192,6 +211,15 @@ export interface ArtistProfile {
   readonly city: string | null;
   readonly bioIt: string | null;
   readonly bioEn: string | null;
+  readonly localizedProfile: boolean;
+  readonly bioOriginal: string | null;
+  readonly bioLanguage: string | null;
+  readonly taglineLanguage: string | null;
+  readonly bioEs: string | null; readonly bioFr: string | null;
+  readonly taglineIt: string | null; readonly taglineEn: string | null; readonly taglineEs: string | null; readonly taglineFr: string | null;
+  readonly emailLanguageOverride: string | null;
+  readonly pendingReview: readonly string[];
+  readonly videoUrl: string | null;
   readonly links: readonly ProfileLink[];
   readonly hasAvatar: boolean;
   readonly hasCover: boolean;
@@ -200,16 +228,31 @@ export interface ArtistProfile {
 /** GET and POST /api/artist/profile. */
 export function parseProfile(input: unknown): ArtistProfile {
   const o = record(input);
-  if (!Array.isArray(o['links']) || o['links'].length > 6) fail();
+  if (!Array.isArray(o['links']) || o['links'].length > 10) fail();
   const links = (o['links'] as unknown[]).map(item => {
     const l = record(item);
     const url = text(l['url'], 300, 10);
     if (!/^https:\/\/[^\s]+$/.test(url)) fail();
     return Object.freeze({ label: text(l['label'], 40, 2), url });
   });
+  const optionalText=(key:string,max:number,min=0):string|null => o[key] == null ? null : text(o[key],max,min);
+  const pending=o['pendingReview'] ?? [];
+  if (!Array.isArray(pending) || pending.length>8 || pending.some(value=>typeof value!=='string' || !/^(bio|tagline)(It|En|Es|Fr)$/.test(value))) fail();
+  let videoUrl:string|null=null;
+  if (o['video'] != null) {
+    const video=record(o['video']);
+    if (typeof video['url']!=='string' || typeof video['youtubeId']!=='string' || !/^[A-Za-z0-9_-]{11}$/.test(video['youtubeId'])) fail();
+    try { videoUrl=auctionVideoUrl(video['url'] as string); } catch { return fail(); }
+    if (videoUrl!==`https://www.youtube.com/watch?v=${video['youtubeId']}`) fail();
+  }
   return Object.freeze({ name: text(o['name'], 160), slug: text(o['slug'], 100), published: bool(o['published']),
     tagline: nullable(o['tagline'], v => text(v, 120, 3)), city: nullable(o['city'], v => text(v, 80, 2)),
     bioIt: nullable(o['bioIt'], v => text(v, 2000, 10)), bioEn: nullable(o['bioEn'], v => text(v, 2000, 10)), links: Object.freeze(links),
+    localizedProfile:Object.hasOwn(o,'bioOriginal'), bioOriginal:optionalText('bioOriginal',2000,10),
+    bioLanguage:optionalText('bioLanguage',63), taglineLanguage:optionalText('taglineLanguage',63),
+    bioEs:optionalText('bioEs',2000,10), bioFr:optionalText('bioFr',2000,10),
+    taglineIt:optionalText('taglineIt',120,3), taglineEn:optionalText('taglineEn',120,3), taglineEs:optionalText('taglineEs',120,3), taglineFr:optionalText('taglineFr',120,3),
+    emailLanguageOverride:optionalText('emailLanguageOverride',10), pendingReview:Object.freeze(pending as string[]), videoUrl,
     hasAvatar: o['avatar'] !== null && o['avatar'] !== undefined, hasCover: o['cover'] !== null && o['cover'] !== undefined });
 }
 
@@ -329,7 +372,7 @@ export function parseParticipants(input: unknown): { participants: AuctionPartic
   return { participants, contactsAvailable: bool(o['contactsAvailable']) };
 }
 
-export type WinnerTerms = { readonly mode: 'contact_privately' } | { readonly mode: 'custom_email'; readonly subject: string; readonly body: string };
+export type WinnerTerms = { readonly mode: 'contact_privately' } | { readonly mode: 'custom_email'; readonly subject: string; readonly body: string; readonly automatic?: boolean };
 /** The terms an auction was published under (private, for the artist). */
 export interface AuctionTermsView {
   readonly rulesVersion: string;
@@ -347,7 +390,7 @@ export function parseTerms(input: unknown): AuctionTermsView | null {
   if (o['terms'] === null) return null;
   const t = record(o['terms']), w = record(t['winner']);
   const winner: WinnerTerms = w['mode'] === 'custom_email'
-    ? { mode: 'custom_email', subject: text(w['subject'], 300, 3), body: text(w['body'], 6000) }
+    ? { mode: 'custom_email', subject: text(w['subject'], 300, 3), body: text(w['body'], 6000), ...(w['automatic'] !== undefined ? {automatic:bool(w['automatic'])} : {}) }
     : w['mode'] === 'contact_privately' ? { mode: 'contact_privately' } : fail();
   return Object.freeze({ rulesVersion: text(t['rulesVersion'], 40), showClosedPublicly: bool(t['showClosedPublicly']),
     artistEmail: text(t['artistEmail'], 254, 3), winner: Object.freeze(winner),

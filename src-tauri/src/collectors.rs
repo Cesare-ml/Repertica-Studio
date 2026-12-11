@@ -113,7 +113,7 @@ fn collector_row(r: &Row<'_>) -> rusqlite::Result<Collector> {
     })
 }
 
-fn by_id(conn: &Connection, id: &str) -> Result<Collector, String> {
+pub(crate) fn by_id(conn: &Connection, id: &str) -> Result<Collector, String> {
     conn.query_row(&format!("SELECT {FIELDS} FROM collectors c WHERE c.id=?1"), params![id], collector_row)
         .optional().map_err(err)?.ok_or_else(|| "Collezionista non trovato".to_string())
 }
@@ -167,12 +167,27 @@ fn insert(conn: &Connection, id: &str, c: &Clean, stamp: &str) -> Result<(), Str
 }
 
 pub(crate) fn save_collector_core(db: &Database, input: CollectorInput) -> Result<Collector, String> {
+    save_collector_checked(db, input, None, None)
+}
+struct McpCollectorChange<'a> {
+    request_id: &'a str,
+    changes: &'a serde_json::Map<String, serde_json::Value>,
+}
+fn save_collector_checked(db: &Database, input: CollectorInput, expected: Option<&str>,
+    mcp: Option<McpCollectorChange<'_>>) -> Result<Collector, String> {
     let c = normalize(&input)?;
-    let conn = db.conn.lock().map_err(err)?;
+    let mut conn = db.conn.lock().map_err(err)?;
+    let tx = conn.transaction().map_err(err)?;
     let stamp = now();
-    match &input.id {
+    let before = match &input.id { Some(id) => Some(by_id(&tx, id)?), None => None };
+    if let Some(expected) = expected {
+        if before.as_ref().is_none_or(|collector| collector.updated_at != expected) {
+            return Err("Il collezionista è cambiato dopo la proposta: rileggilo e prepara una nuova richiesta".into());
+        }
+    }
+    let id = match &input.id {
         Some(id) => {
-            let changed = conn.execute(
+            let changed = tx.execute(
                 "UPDATE collectors SET name=?2,first_name=?3,last_name=?4,email=?5,phone=?6,address=?7,notes=?8,
                     birth_date=?9,birth_time=?10,birth_place=?11,instagram=?12,facebook=?13,tiktok=?14,
                     website=?15,linkedin=?16,updated_at=?17 WHERE id=?1",
@@ -180,14 +195,69 @@ pub(crate) fn save_collector_core(db: &Database, input: CollectorInput) -> Resul
                     c.birth_time, c.birth_place, c.instagram, c.facebook, c.tiktok, c.website, c.linkedin, stamp],
             ).map_err(err)?;
             if changed == 0 { return Err("Collezionista da modificare non trovato".into()); }
-            by_id(&conn, id)
+            id.clone()
         }
         None => {
             let id = Uuid::new_v4().to_string();
-            insert(&conn, &id, &c, &stamp)?;
-            by_id(&conn, &id)
+            insert(&tx, &id, &c, &stamp)?;
+            id
         }
+    };
+    let saved = by_id(&tx, &id)?;
+    if let Some(mcp) = mcp {
+        let select = |value: &serde_json::Value| -> serde_json::Value {
+            let mut selected = serde_json::Map::new();
+            for key in mcp.changes.keys() {
+                if let Some(field) = value.get(key) { selected.insert(key.clone(), field.clone()); }
+            }
+            selected.insert("name".into(), value["name"].clone());
+            serde_json::Value::Object(selected)
+        };
+        let before = before.as_ref().map(serde_json::to_value).transpose().map_err(err)?;
+        let before = before.as_ref().map(select);
+        let after = select(&serde_json::to_value(&saved).map_err(err)?);
+        let result = serde_json::json!({"collector_id":saved.id,"name":saved.name,"updated_at":saved.updated_at});
+        crate::mcp_audit::record(&tx,mcp.request_id,"collector",if input.id.is_some(){"update"}else{"create"},
+            &id,before.as_ref(),&after,&result)?;
     }
+    tx.commit().map_err(err)?;
+    Ok(saved)
+}
+
+pub(crate) fn validate_mcp_collector_changes(changes: &serde_json::Map<String, serde_json::Value>, create: bool) -> Result<(), String> {
+    const ALLOWED: &[&str] = &["first_name", "last_name", "email", "phone", "address", "instagram", "facebook", "tiktok", "website", "linkedin"];
+    if changes.is_empty() || changes.keys().any(|key| !ALLOWED.contains(&key.as_str())) {
+        return Err("La richiesta contiene campi collezionista non consentiti".into());
+    }
+    if create && !changes.get("first_name").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty()) {
+        return Err("Il nome del collezionista è obbligatorio".into());
+    }
+    if serde_json::Value::Object(changes.clone()).to_string().len() > 16_000 {
+        return Err("La richiesta supera la dimensione consentita".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn apply_mcp_collector(db: &Database, request_id: &str, collector_id: Option<&str>,
+    expected: Option<&str>, changes: &serde_json::Map<String, serde_json::Value>) -> Result<serde_json::Value, String> {
+    validate_mcp_collector_changes(changes, collector_id.is_none())?;
+    let mut value = {
+        let conn = db.conn.lock().map_err(err)?;
+        if let Some(previous) = crate::mcp_audit::previous(&conn, request_id)? { return Ok(previous); }
+        match collector_id {
+            Some(id) => {
+                if expected.is_none() { return Err("È necessaria la revisione del collezionista".into()); }
+                serde_json::to_value(by_id(&conn,id)?).map_err(err)?
+            },
+            None => serde_json::json!({"first_name":""}),
+        }
+    };
+    let fields = value.as_object_mut().ok_or("Dati collezionista non validi")?;
+    for (key,value) in changes { fields.insert(key.clone(),value.clone()); }
+    let input: CollectorInput = serde_json::from_value(value).map_err(|e| format!("Dati collezionista non validi: {e}"))?;
+    save_collector_checked(db,input,expected,Some(McpCollectorChange{request_id,changes}))?;
+    let conn = db.conn.lock().map_err(err)?;
+    crate::mcp_audit::previous(&conn,request_id)?.ok_or_else(|| "Cronologia MCP non disponibile".into())
 }
 
 /// Create a collector together with a profile photograph and further photographs, all or nothing.

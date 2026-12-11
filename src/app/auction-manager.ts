@@ -11,6 +11,7 @@ import { parseAuction, parseBidPage, parseEmailPolicy, parseParticipants, parseP
 import { newIdempotencyKey } from './auction-publications';
 import { afterTransport, beginOperation, confirmCancellation, publicationConfirmation, retry, type Operation } from './auction-operations';
 import type { PreparedPreview } from './auction-preview';
+import { auctionVideoUrl } from './auction-public-details';
 
 export interface AuctionTransport {
   /** Throws (or rejects) when the response is lost. */
@@ -27,7 +28,7 @@ export interface AuctionTransport {
   unblockEmail(blockId: string, idempotencyKey: string): Promise<{ status: number; error?: string | null }>;
   /** The artist's public page (artist-v1, "Pagina artista"). */
   getProfile(): Promise<unknown>;
-  postProfile(fields: ProfileFields, idempotencyKey: string): Promise<{ status: number; error?: string | null; body?: unknown }>;
+  postProfile(fields: ProfileFields, idempotencyKey: string, context?:{nativeRevision:number;accountBinding:string}): Promise<{ status: number; error?: string | null; body?: unknown }>;
   /** Removes a test auction from every page (artist-v1, "Aste di test"). */
   postRemoval(auctionId: string, idempotencyKey: string): Promise<{ status: number; error?: string | null; body?: unknown }>;
   /** The artist records whether the winner paid (artist-v1, "Termine di pagamento"). */
@@ -44,11 +45,13 @@ export interface PolicyOutcome {
 
 /** What the artist can write on the public page; empty text clears a field. Photos are set from the site. */
 export interface ProfileFields {
-  readonly tagline: string | null;
-  readonly city: string | null;
-  readonly bioIt: string | null;
-  readonly bioEn: string | null;
-  readonly links: readonly { label: string; url: string }[];
+  readonly tagline?: string | null; readonly city?: string | null;
+  readonly bioIt?: string | null; readonly bioEn?: string | null; readonly bioEs?: string | null; readonly bioFr?: string | null;
+  readonly bioOriginal?: string | null; readonly bioLanguage?: string | null; readonly taglineLanguage?: string | null;
+  readonly taglineIt?: string | null; readonly taglineEn?: string | null; readonly taglineEs?: string | null; readonly taglineFr?: string | null;
+  readonly emailLanguage?: string | null; readonly videoUrl?: string | null;
+  readonly reviewedTranslations?: readonly string[];
+  readonly links?: readonly { label: string; url: string }[];
 }
 
 /** The server's answer to a payment record: what it did and the auction as it is now. */
@@ -90,7 +93,7 @@ export interface AuctionManager {
   unblockEmail(blockId: string): Promise<PolicyOutcome>;
   loadProfile(): Promise<ArtistProfile>;
   /** Saves the page; the answer is the profile as the server now has it. */
-  saveProfile(fields: ProfileFields): Promise<{ readonly ok: boolean; readonly code: string | null; readonly needsSignIn: boolean; readonly profile: ArtistProfile | null }>;
+  saveProfile(fields: ProfileFields, context?:{nativeRevision:number;accountBinding:string}): Promise<{ readonly ok: boolean; readonly code: string | null; readonly needsSignIn: boolean; readonly profile: ArtistProfile | null }>;
   /** Removes a test auction for good from every page; only test auctions (the server refuses any other). */
   removeTestAuction(auctionId: string): Promise<PolicyOutcome>;
   /** Records that the winner paid, or that they did not after the deadline (the server applies the choice made at publication). */
@@ -232,17 +235,38 @@ export function createAuctionManager(transport: AuctionTransport, isOnline: () =
       if (t.length < 10 || t.length > 2000 || /[\u0000-\u0008\u000b-\u001f\u007f<>]/.test(t)) throw new Error('invalid_profile');
       return t;
     };
-    const links = (fields.links ?? []).map(l => ({ label: (l.label ?? '').trim(), url: (l.url ?? '').trim() })).filter(l => l.label || l.url);
-    if (links.length > 6 || new Set(links.map(l => l.url)).size !== links.length) throw new Error('invalid_profile');
-    for (const l of links) {
-      if (l.label.length < 2 || l.label.length > 40 || l.url.length > 300 || !/^https:\/\/[^\s@/]+\.[^\s@/]+/.test(l.url) || /[\s]/.test(l.url)) throw new Error('invalid_profile');
+    const result:Record<string,unknown> = {};
+    for (const key of ['tagline','taglineIt','taglineEn','taglineEs','taglineFr'] as const)
+      if (fields[key] !== undefined) result[key]=one(fields[key] ?? null,3,120);
+    if (fields.city !== undefined) result['city']=one(fields.city ?? null,2,80);
+    for (const key of ['bioIt','bioEn','bioEs','bioFr','bioOriginal'] as const)
+      if (fields[key] !== undefined) result[key]=many(fields[key] ?? null);
+    for (const key of ['bioLanguage','taglineLanguage','emailLanguage'] as const) if (fields[key] !== undefined) {
+      const value=fields[key] || null;
+      if (value && !['it','en','es','fr'].includes(value)) throw new Error('invalid_profile');
+      result[key]=value;
     }
-    return { tagline: one(fields.tagline, 3, 120), city: one(fields.city, 2, 80), bioIt: many(fields.bioIt), bioEn: many(fields.bioEn), links };
+    if (fields.videoUrl !== undefined) result['videoUrl']=auctionVideoUrl(fields.videoUrl ?? '');
+    if (fields.reviewedTranslations !== undefined) {
+      const reviewed=fields.reviewedTranslations;
+      if (!Array.isArray(reviewed) || reviewed.length>8 || reviewed.some(key=>!/^(bio|tagline)(It|En|Es|Fr)$/.test(key))) throw new Error('invalid_profile');
+      result['reviewedTranslations']=[...new Set(reviewed)];
+    }
+    if (fields.links !== undefined) {
+      const links = fields.links.map(l => ({ label: (l.label ?? '').trim(), url: (l.url ?? '').trim() })).filter(l => l.label || l.url);
+      if (links.length > 10 || new Set(links.map(l => l.url)).size !== links.length) throw new Error('invalid_profile');
+      for (const l of links) {
+        if (l.label.length < 2 || l.label.length > 40 || l.url.length > 300 || !/^https:\/\/[^\s@/]+\.[^\s@/]+/.test(l.url) || /[\s]/.test(l.url)) throw new Error('invalid_profile');
+      }
+      result['links']=links;
+    }
+    return result as ProfileFields;
   }
-  async function saveProfile(fields: ProfileFields) {
+  async function saveProfile(fields: ProfileFields, context?:{nativeRevision:number;accountBinding:string}) {
     requireOnline();
     const clean = cleanProfile(fields);
-    const answer = await transport.postProfile(clean, newIdempotencyKey().replace(/^pub-/, 'profile-'));
+    const answer = await transport.postProfile(clean, newIdempotencyKey().replace(/^pub-/, 'profile-'),context);
+    if (answer.status >= 500 || answer.status === 408 || answer.status === 429) throw new Error('profile_change_unconfirmed');
     const base = policyOutcome(answer.status, answer.error);
     return Object.freeze({ ok: base.ok, code: base.code, needsSignIn: base.needsSignIn, profile: base.ok ? parseProfile(answer.body) : null });
   }

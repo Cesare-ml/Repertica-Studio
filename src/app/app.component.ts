@@ -4,12 +4,13 @@ import { FormsModule } from '@angular/forms';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { locale as osLocale } from '@tauri-apps/plugin-os';
-import { AppLanguage, chooseLanguage, translate } from './i18n';
+import { APP_LANGUAGES, AppLanguage, chooseLanguage, translate } from './i18n';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
 import { csvRegisterOptions, type CsvRegisterKind } from './csv-registers';
 import { PaymentPlanComponent } from './payment-plan.component';
-import { StudioDownloadComponent } from './studio-download.component';
+import { StudioArchiveReviewComponent } from './studio-archive-review.component';
+import { StudioArchiveService } from './studio-archive.service';
 import { MediaCenterComponent } from './media-center.component';
 import { ImageDropDirective } from './image-drop.directive';
 import { MediaEditorComponent } from './media-editor.component';
@@ -25,8 +26,11 @@ import { ArtworkViewerComponent } from './artwork-viewer.component';
 import { AiAssistantComponent } from './ai-assistant.component';
 import { AiCostsComponent } from './ai-costs.component';
 import { AiStudioService } from './ai-studio.service';
+import { ASSET_LABELS } from './ai-studio';
+import { aiText } from './ai-i18n';
 import { ArtworkThumbnailQueue as ThumbnailQueue } from './artwork-thumbnail-queue';
-import { splitTranslations, translationRows, validateTranslations } from './artwork-translations';
+import { artworkLanguageCode, artworkLanguageName, changedArtworkTexts, isArtworkLanguage, normalizedTranslations, validateTranslations } from './artwork-translations';
+import { GalleryPreviewQueue } from './gallery-preview-queue';
 import { CertificateSheetComponent } from './certificate-sheet.component';
 import { CertificateDesignerComponent } from './certificate-designer.component';
 import { DEFAULT_CERTIFICATE_LAYOUT, layoutFor, loadLayoutStore, rememberLayout, saveLayoutStore } from './certificate-layout';
@@ -45,14 +49,15 @@ import { mailText } from './mail-i18n';
 import { artworkDeletionMessage, bulkDeletionMessage, collectorDeletionMessage, hasDependents, mergeImpacts } from './deletion-impact';
 import type { DeletionImpact } from './deletion-impact';
 import { confirmed } from './confirm-dialog';
+import { allMcpPermissions, enablesDirectWrites, readOnlyMcpPermissions } from './mcp-permissions';
 import { FIRST_UPDATE_CHECK_DELAY_MS, UPDATE_CHECK_INTERVAL_MS, isQuietStatus, progressPercent, updateMessage } from './updates';
 import { getVersion } from '@tauri-apps/api/app';
 import type {
-  Artwork, ArtworkFrame, ArtworkInput, ArtworkStatus, ArtworkTranslation, Collector, CollectorInput, Sale,
+  Artwork, ArtworkFrame, ArtworkInput, ArtworkStatus, ArtworkText, ArtworkTranslation, Collector, CollectorInput, Sale,
   Certificate, CertificateInput, Overview, BackupSummary, RestoreSummary,
   StudioSettings, Expense, ExpenseInput, FinanceOverview, GalleryImage,
   SaleReceipt, SaleReceiptInput, SaleReceiptMethod, SaleBalance, ReceiptYearOverview, ArtworkTransfer,
-  MediaAudit, MediaIssue, ReceiptAttachment, McpSetup, McpClientStatus, CodePolicy, NewArtworkInput, PhotoKind, UpdateReply, MailSyncState, CollectorImage, AllocationPlan, AllocationPart, BackupScheduleStatus, Installment,
+  MediaAudit, MediaIssue, ReceiptAttachment, McpSetup, McpClientStatus, McpPermissions, McpRequest, McpHistory, CodePolicy, NewArtworkInput, PhotoKind, UpdateReply, MailSyncState, CollectorImage, AllocationPlan, AllocationPart, BackupScheduleStatus, Installment,
   EditOperation, PhotoSource, RawFile, MediaItem, PreviewData
 } from './models';
 
@@ -73,7 +78,8 @@ export const SETTINGS_TABS: readonly SettingsTabInfo[] = [
 type Section = 'overview' | 'artworks' | 'media' | 'collectors' | 'sales' | 'certificates' | 'auctions' | 'brochures' | 'mail' | 'finance' | 'settings';
 const freshFrame = (): ArtworkFrame => ({ height_cm: null, width_cm: null, depth_cm: null, color: null, gilded: false });
 const freshArtwork = (): ArtworkInput => ({
-  code: null, title: '', title_en: null, year: null, technique: null, support: null,
+  code: null, title: '', title_en: null, original_language: null, year: null,
+  technique: null, support: null, technique_en: null, support_en: null,
   is_sculpture: false, width_cm: null, height_cm: null, depth_cm: null, description: null, description_en: null, translations: [],
   location: null, status: 'available', signed: false, final_varnish: false, varnish_finish: null,
   framed: false, frame_details: freshFrame(),
@@ -95,7 +101,7 @@ const sourceStatuses: Record<string, string> = { VENDUTA: 'Venduta', DONATA: 'Do
 @Component({
   selector: 'rp-root',
   standalone: true,
-  imports: [CommonModule, FormsModule, ImageDropDirective, StudioDownloadComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent, AiAssistantComponent, AiCostsComponent],
+  imports: [CommonModule, FormsModule, ImageDropDirective, StudioArchiveReviewComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent, AiAssistantComponent, AiCostsComponent],
   templateUrl: './app.component.html',
   styleUrls: ['./app.component.css']
 })
@@ -157,15 +163,8 @@ export class AppComponent implements OnInit {
   readonly statusLabels = statusLabels;
   language: AppLanguage = 'en';
   systemLanguage: AppLanguage = chooseLanguage(typeof navigator !== 'undefined' ? navigator.language : 'en');
-  languageChoice = 'system';
-  readonly languageOptions = [
-    {code:'system',name:'System / Sistema'},
-    {code:'en',name:'English'},
-    {code:'it',name:'Italiano'},
-    {code:'es',name:'Español'},
-    {code:'fr',name:'Français'},
-    {code:'de',name:'Deutsch'}
-  ];
+  languageChoice: AppLanguage | 'system' = 'system';
+  readonly languageOptions = Object.entries(APP_LANGUAGES).map(([code, name]) => ({ code, name }));
   section: Section = 'overview';
   initialized = false;
   loading = true;
@@ -293,6 +292,13 @@ export class AppComponent implements OnInit {
   mcpSetup: McpSetup | null = null;
   mcpClients: McpClientStatus[] = [];
 
+  mcpPermissions: McpPermissions = readOnlyMcpPermissions();
+  mcpPermissionsDraft: McpPermissions = { ...this.mcpPermissions };
+  mcpRequests: McpRequest[] = [];
+  mcpHistory: McpHistory[] = [];
+  private mcpActivityReady = false;
+  private mcpActivityLoading = false;
+
   thumbnails: Record<string, string> = {};
   private readonly artworkThumbnailQueue = new ThumbnailQueue(
     async (id, path) => {
@@ -307,10 +313,30 @@ export class AppComponent implements OnInit {
     }
   );
   galleryArtwork: Artwork | null = null;
+  galleryDialog = false;
   private galleryVersion = 0;
   private artworkDialogVersion = 0;
   galleryImages: GalleryImage[] = [];
   galleryPreviews: Record<string, string> = {};
+  galleryPreviewErrors: Record<string, boolean> = {};
+  galleryLoading = false;
+  galleryLoadError = '';
+  private readonly galleryPreviewQueue = new GalleryPreviewQueue(
+    item => api.artworkGalleryThumbnail(item.id),
+    (item, preview) => {
+      if (this.galleryImages.some(image => image.id === item.id && image.image_path === item.path)) {
+        this.galleryPreviews[item.id] = preview;
+        delete this.galleryPreviewErrors[item.id];
+        this.change.detectChanges();
+      }
+    },
+    item => {
+      if (this.galleryImages.some(image => image.id === item.id && image.image_path === item.path)) {
+        this.galleryPreviewErrors[item.id] = true;
+        this.change.detectChanges();
+      }
+    }
+  );
   galleryCaption = '';
   galleryKind: PhotoKind = 'OTHER';
   readonly photoKinds = PHOTO_KINDS;
@@ -322,10 +348,68 @@ export class AppComponent implements OnInit {
   certificateDialog = false;
   artworkDraft: ArtworkInput = freshArtwork();
   artworkTranslationRows: ArtworkTranslation[] = [];
+  customArtworkLanguage = false;
+  artworkTextsLoading = false;
+  artworkTextsFailed = false;
+  artworkTexts = new Map<string, ArtworkText>();
+  private savedArtworkTexts = new Map<string, ArtworkText>();
+  readonly artworkLanguageName = artworkLanguageName;
+
+  get originalArtworkLanguage(): string {
+    // Historic subtitles and poems store their original text under the Italian locale.
+    const language = this.artworkDraft.original_language;
+    return language && isArtworkLanguage(language) ? artworkLanguageCode(language) : 'it';
+  }
+  get showEnglishArtworkFields(): boolean {
+    const draft = this.artworkDraft;
+    return this.originalArtworkLanguage !== 'en'
+      || !!(draft.title_en || draft.description_en || draft.technique_en || draft.support_en);
+  }
+  get otherArtworkTextLanguages(): string[] {
+    return [...this.artworkTexts.keys()].filter(language => language !== 'en' && language !== this.originalArtworkLanguage);
+  }
+  selectArtworkLanguage(choice: string): void {
+    this.customArtworkLanguage = choice === '__other';
+    this.artworkDraft.original_language = this.customArtworkLanguage ? '' : choice || null;
+  }
+  setArtworkText(language: string, field: 'subtitle' | 'poeticText', value: string): void {
+    const row = this.artworkTexts.get(language) ?? { language, subtitle: null, poeticText: null };
+    this.artworkTexts.set(language, { ...row, [field]: value });
+  }
+  async loadArtworkTexts(): Promise<void> {
+    const artworkId = this.artworkDraft.id;
+    if (!artworkId || this.artworkTextsLoading) return;
+    const version = this.artworkDialogVersion;
+    this.artworkTextsLoading = true;
+    this.artworkTextsFailed = false;
+    try {
+      const rows = await api.getArtworkTexts(artworkId);
+      if (version !== this.artworkDialogVersion) return;
+      this.savedArtworkTexts = new Map(rows.map(row => [artworkLanguageCode(row.language), row]));
+      this.artworkTexts = new Map(this.savedArtworkTexts);
+    } catch {
+      if (version === this.artworkDialogVersion) this.artworkTextsFailed = true;
+    } finally {
+      if (version === this.artworkDialogVersion) this.artworkTextsLoading = false;
+    }
+  }
+  private resetArtworkTexts(): void {
+    this.artworkTextsLoading = false;
+    this.artworkTextsFailed = false;
+    this.artworkTexts = new Map();
+    this.savedArtworkTexts = new Map();
+  }
   get artworkTranslationError(): string {
-    const error = validateTranslations(this.artworkTranslationRows);
+    const language = this.artworkDraft.original_language;
+    if (language !== null && !isArtworkLanguage(language)) {
+      return this.tr('Inserisci un codice lingua valido, per esempio en, fr o pt-BR.');
+    }
+    const textTooLong = [...(this.artworkDraft.title_en ?? '')].length > 240
+      || [...(this.artworkDraft.description_en ?? '')].length > 40_000;
+    const error = textTooLong ? 'length' : validateTranslations(this.artworkTranslationRows);
     const messages = {
       language: 'Inserisci un codice lingua valido, per esempio en, fr o pt-BR.',
+      english: 'Usa i campi della versione inglese.',
       duplicate: 'Ogni lingua può comparire una sola volta.',
       empty: 'Inserisci almeno un titolo o una descrizione per ogni lingua.',
       limit: 'Puoi aggiungere al massimo 100 lingue oltre all’inglese.',
@@ -390,7 +474,8 @@ export class AppComponent implements OnInit {
 
   /** Artwork whose AI assistant is open; null when closed. */
   aiArtwork: Artwork | null = null;
-  constructor(private readonly change: ChangeDetectorRef, readonly auctionOnline: AuctionOnlineService, readonly ai: AiStudioService) {}
+  constructor(private readonly change: ChangeDetectorRef, readonly auctionOnline: AuctionOnlineService,
+    readonly ai: AiStudioService, readonly studioArchive: StudioArchiveService) {}
   tr(key: string): string { return translate(key, this.language); }
   private applyLanguage(language: AppLanguage): void {
     this.language = language;
@@ -413,14 +498,23 @@ export class AppComponent implements OnInit {
       this.languageChoice = stored.ui_language ?? 'system';
       this.applyLanguage(chooseLanguage(stored.ui_language ?? system ?? navigator.language));
       this.initialized = true;
+      this.studioArchive.changes.subscribe(changed => {
+        if (changed) {
+          this.thumbnails = {};
+          void this.refresh();
+        } else this.change.detectChanges();
+      });
+      void this.studioArchive.initialize();
       window.addEventListener('offline', () => { this.siteCatalog.invalidate(); this.change.detectChanges(); });
-      window.addEventListener('online', () => void this.refreshSiteCatalog());
+      window.addEventListener('online', () => { void this.refreshSiteCatalog(); void this.studioArchive.check(true); });
       this.auctionOnline.sessionChanges.subscribe(() => {
+        void this.studioArchive.check();
         void this.refreshSiteCatalog();
         if (!this.ai.ready) this.clearExperimentalUi();
         this.change.detectChanges();
         void this.ai.refresh().then(() => {
           if (!this.ai.ready) this.clearExperimentalUi();
+          else void this.loadMcpActivity();
           this.change.detectChanges();
         });
       });
@@ -444,10 +538,14 @@ export class AppComponent implements OnInit {
       }).catch(() => undefined);
       // Mail: the native side checks the inboxes every minute; each check arrives here as an event.
       void listen<MailSyncState>('mail-status', event => this.onMailStatus(event.payload)).catch(() => undefined);
+      void listen('mcp-requests-changed', () => { if (this.ai.ready) void this.loadMcpActivity(); }).catch(() => undefined);
       void api.mailSyncState().then(state => this.onMailStatus({ ...state, fresh: [] })).catch(() => undefined);
       await this.refresh();
       if (!this.welcome) this.auctionOnline.initialize();
-      void this.ai.refresh().then(() => this.change.detectChanges());
+      void this.ai.refresh().then(() => {
+        if (this.ai.ready) void this.loadMcpActivity();
+        this.change.detectChanges();
+      });
       void this.startUpdates();
     } catch (error) {
       this.errorMessage = this.error(error);
@@ -456,10 +554,20 @@ export class AppComponent implements OnInit {
       this.loading = false;
     }
   }
+  get studioArchiveStatus(): string {
+    if (this.studioArchive.checking) return this.tr('Ricezione delle opere in corso…');
+    if (this.studioArchive.issue === 'archive_account_mismatch') return this.tr('Questo archivio è associato a un altro account Repertica.');
+    if (this.studioArchive.issue === 'studio_cover_unavailable') return this.tr('Una copertina è in attesa di ricezione.');
+    if (!this.studioArchive.receive) return '';
+    if (!this.auctionOnline.status.signedIn || this.studioArchive.issue === 'studio_sign_in') return this.tr('In attesa dell’accesso Repertica.');
+    if (this.studioArchive.issue) return this.tr('In attesa di Studio Online.');
+    return this.tr('Ricezione automatica attiva.');
+  }
   private clearExperimentalUi(): void {
     this.aiArtwork = null;
     if (this.settingsTab === 'ai') this.settingsTab = 'profile';
     this.mcpSetup = null; this.mcpClients = [];
+    this.mcpRequests = []; this.mcpHistory = []; this.mcpActivityReady = false;
     if (!this.auctionOnline.canPublishSiteCertificates) this.publishCertificateOnSite = false;
   }
   async signInAccount(): Promise<void> {
@@ -473,6 +581,7 @@ export class AppComponent implements OnInit {
         this.welcome = false;
         this.auctionOnline.initialize();
         await this.ai.refresh();
+        if (this.ai.ready) void this.loadMcpActivity();
       }
     } catch (error) {
       this.accountError = this.error(error);
@@ -597,12 +706,14 @@ export class AppComponent implements OnInit {
   }
   /** Draft of an e-mail to an auction winner: opens the mail window to read and edit it; nothing is sent. */
   mailPrefill: WinnerMailDraft | null = null;
+  mailVisited = false;
   startWinnerMail(draft: WinnerMailDraft): void {
     this.mailPrefill = draft;
     this.navigate('mail');
   }
   navigate(section: Section): void {
     this.section = section;
+    if (section === 'mail') this.mailVisited = true;
     this.mediaOpenId = null;
     this.search = '';
     this.errorMessage = '';
@@ -632,15 +743,142 @@ export class AppComponent implements OnInit {
     if (!this.ai.ready) return;
     const revision = this.auctionOnline.sessionRevision;
     try {
-      const [setup, clients] = await Promise.all([api.mcpSetupInfo(), api.mcpClientsStatus()]);
+      const [setup, clients, permissions] = await Promise.all([api.mcpSetupInfo(), api.mcpClientsStatus(), api.mcpPermissions()]);
       if (!this.ai.ready || revision !== this.auctionOnline.sessionRevision) return;
       this.mcpSetup = setup;
+      this.mcpPermissions = permissions;
+      this.mcpPermissionsDraft = { ...permissions };
       // Installed assistants first.
       this.mcpClients = [...clients].sort((a, b) => Number(b.appFound) - Number(a.appFound));
+      void this.loadMcpActivity();
     } catch (error) {
-      this.errorMessage = this.error(error);
+      if (this.ai.ready && revision === this.auctionOnline.sessionRevision) this.errorMessage = this.error(error);
     }
     this.change.detectChanges();
+  }
+  get mcpPendingRequests(): McpRequest[] { return this.mcpRequests.filter(item => item.status === 'pending'); }
+  get mcpFailedRequests(): McpRequest[] { return this.mcpRequests.filter(item => item.status === 'failed'); }
+  get mcpSendingRequests(): McpRequest[] { return this.mcpRequests.filter(item => item.status === 'sending'); }
+  allowAllMcp(): void {
+    this.mcpPermissionsDraft = allMcpPermissions();
+  }
+  clearMcpExtras(): void {
+    this.mcpPermissionsDraft = readOnlyMcpPermissions();
+  }
+  async loadMcpActivity(): Promise<void> {
+    if (!this.ai.ready || this.mcpActivityLoading) return;
+    const revision = this.auctionOnline.sessionRevision;
+    this.mcpActivityLoading = true;
+    try {
+      const [requests, history] = await Promise.all([api.mcpListRequests(), api.mcpHistory()]);
+      if (!this.ai.ready || revision !== this.auctionOnline.sessionRevision) return;
+      const old = new Map(this.mcpRequests.map(item => [item.id, item.status]));
+      const applied = this.mcpActivityReady && requests.some(item => item.status === 'applied' && old.get(item.id) !== 'applied');
+      const failed = this.mcpActivityReady ? requests.find(item => item.status === 'failed' && old.get(item.id) !== 'failed') : undefined;
+      this.mcpRequests = requests;
+      this.mcpHistory = history;
+      this.mcpActivityReady = true;
+      if (applied && !this.busy) await this.refresh();
+      if (failed) this.errorMessage = `${this.mcpRequestLabel(failed.operation)}: ${failed.error ?? this.tr('Richiesta non applicata')}`;
+    } catch (error) {
+      if (this.ai.ready && revision === this.auctionOnline.sessionRevision) this.errorMessage = this.error(error);
+    } finally {
+      this.mcpActivityLoading = false;
+      this.change.detectChanges();
+    }
+  }
+  async saveMcpPermissions(): Promise<void> {
+    if (!this.ai.ready || this.busy) return;
+    if (enablesDirectWrites(this.mcpPermissionsDraft, this.mcpPermissions) &&
+        !(await confirmed(this.tr('Nelle categorie abilitate, gli assistenti potranno modificare opere e collezionisti senza chiedere conferma ogni volta. Continuare?')))) return;
+    if (!this.ai.ready) return;
+    this.busy = true;
+    try {
+      this.mcpPermissions = await api.mcpSavePermissions(this.mcpPermissionsDraft);
+      this.mcpPermissionsDraft = { ...this.mcpPermissions };
+      this.notice = this.tr('Permessi MCP salvati');
+      await this.loadMcpActivity();
+    } catch (error) { this.errorMessage = this.error(error); }
+    finally { this.busy = false; this.change.detectChanges(); }
+  }
+  async decideMcpRequest(request: McpRequest, approve: boolean): Promise<void> {
+    if (!this.ai.ready || this.busy || (approve && request.conflict)) return;
+    this.busy = true;
+    try {
+      this.mcpRequests = await api.mcpDecideRequest(request.id, approve, request.preview_hash, request.related_label, request.outstanding_cents);
+      const result = this.mcpRequests.find(item => item.id === request.id);
+      try { this.mcpHistory = await api.mcpHistory(); } catch { /* The decision may already have completed. */ }
+      if (!result) {
+        this.errorMessage = this.tr('Richiesta non applicata');
+      } else if (result.status === 'failed' || (approve && result.status === 'rejected')) {
+        this.errorMessage = result.error ?? this.tr('Richiesta non applicata');
+      } else if (result.status === 'sending') {
+        this.notice = this.tr('Invio in corso o da verificare');
+      } else if (result.status === 'applied') {
+        this.notice = request.operation === 'mail_send' ?
+          this.tr(result.result?.['sent_copy'] !== 'saved' ? 'Email inviata, ma la copia in Posta inviata non è stata salvata.' : 'Email inviata') : this.tr('Modifica applicata');
+        if (request.operation !== 'mail_send') await this.refresh();
+      } else {
+        this.notice = this.tr(result.status === 'rejected' ? 'Richiesta rifiutata' : 'Richiesta in attesa');
+      }
+    } catch (error) {
+      const message = this.error(error);
+      await this.loadMcpActivity();
+      const latest = this.mcpRequests.find(item => item.id === request.id);
+      if (request.operation === 'mail_send' && approve && latest?.status === 'applied') {
+        this.errorMessage = '';
+        this.notice = this.tr(latest.result?.['sent_copy'] !== 'saved' ? 'Email inviata, ma la copia in Posta inviata non è stata salvata.' : 'Email inviata');
+      } else {
+        this.errorMessage = request.operation === 'mail_send' && approve ?
+          this.tr('Esito dell’invio non confermato. Controlla la posta inviata prima di riprovare.') : message;
+      }
+    }
+    finally { this.busy = false; this.change.detectChanges(); }
+  }
+  mcpDiff(before: Record<string, unknown> | null, after: Record<string, unknown>): { label: string; before: string; after: string }[] {
+    const labels: Record<string, string> = {
+      code: 'Codice', title: 'Titolo', title_en: 'Titolo in inglese', description_en: 'Descrizione in inglese',
+      year: 'Anno', technique: 'Tecnica', support: 'Supporto', description: 'Descrizione', location: 'Posizione',
+      width_cm: 'Larghezza (cm)', height_cm: 'Altezza (cm)', depth_cm: 'Profondità (cm)', status: 'Stato',
+      signed: 'Firmata', final_varnish: 'Vernice finale', framed: 'Incorniciata',
+      artist_coefficient_override: 'Coefficiente artista', fixed_price_cents: 'Prezzo fisso',
+      work_hours: 'Ore di lavoro', hourly_rate_override_cents: 'Valore orario',
+      price_method: 'Metodo di calcolo', translations: 'Traduzioni', first_name: 'Nome', last_name: 'Cognome', name: 'Nome',
+      email: 'Email', phone: 'Telefono', address: 'Indirizzo', instagram: 'Instagram', facebook: 'Facebook', tiktok: 'TikTok',
+      website: 'Sito web', linkedin: 'LinkedIn', collector_id: 'ID collezionista', artwork_id: 'ID opera', sale_id: 'ID vendita',
+      amount_cents: 'Importo', sold_at: 'Data vendita', tax_cents: 'Tasse', shipping_cents: 'Spedizione',
+      payment_method: 'Metodo di pagamento', channel: 'Canale', campaign: 'Campagna', received_at: 'Data incasso', method: 'Metodo',
+      reference: 'Riferimento', artist_name: 'Artista', collector_name: 'Collezionista', notes: 'Note', language: 'Lingua',
+      to: 'A', cc: 'CC', bcc: 'CCN', subject: 'Oggetto', body: 'Testo', in_reply_to: 'Messaggio originale', references: 'Conversazione',
+      sections: 'Sezioni', cross_review: 'Revisione trasversale', independent_review: 'Prima lettura indipendente',
+      place: 'Luogo', materials: 'Materiali', artwork_type: 'Tipologia opera', signature_position: 'Posizione della firma'
+    };
+    const value = (key: string, item: unknown): string => item === null || item === undefined || item === '' ? '—' :
+      key.endsWith('_cents') && typeof item === 'number' ? this.euros(item) :
+      typeof item === 'object' ? JSON.stringify(item, null, 2) : typeof item === 'boolean' ? this.tr(item ? 'Sì' : 'No') : String(item);
+    return Object.entries(after).filter(([key]) => key !== 'collector_revision')
+      .map(([key, next]) => ({label: this.tr(labels[key] ?? key), before: value(key, before?.[key]), after: value(key, next)}));
+  }
+  mcpAnalysisSections(request: McpRequest): { label: string; summary: string; claims: { text: string; review: boolean }[] }[] {
+    const sections = request.changes['sections'];
+    if (!Array.isArray(sections)) return [];
+    return sections.filter(section => section && typeof section === 'object').map(section => {
+      const type = typeof section.asset_type === 'string' ? section.asset_type : '';
+      const claims = Array.isArray(section.affermazioni) ? section.affermazioni.filter((claim: any) => claim && typeof claim.affermazione === 'string')
+        .map((claim: any) => ({ text: claim.affermazione as string, review: claim.richiede_revisione_umana === true })) : [];
+      return { label: aiText(this.language, ASSET_LABELS[type] ?? type), summary: typeof section.sintesi === 'string' ? section.sintesi : '', claims };
+    });
+  }
+  mcpRequestLabel(operation: McpRequest['operation']): string {
+    const labels: Record<McpRequest['operation'], string> = { create: 'Nuova opera', update: 'Modifica opera',
+      collector_create: 'Nuovo collezionista', collector_update: 'Modifica collezionista', sale: 'Nuova vendita',
+      receipt: 'Nuovo incasso', certificate: 'Emissione certificato', mail_send: 'Invio email', analysis_save: 'Salvataggio analisi' };
+    return this.tr(labels[operation]);
+  }
+  mcpHistoryLabel(item: McpHistory): string {
+    const category: Record<McpHistory['category'], string> = { artwork: 'Opera', collector: 'Collezionista', sale: 'Vendita',
+      receipt: 'Incasso', certificate: 'Certificato' };
+    return this.tr(category[item.category]);
   }
   clientStatusLabel(client: McpClientStatus): string {
     if (client.error) return this.tr('Configurazione non leggibile');
@@ -814,7 +1052,8 @@ export class AppComponent implements OnInit {
     }
   }
   private error(error: unknown): string {
-    return typeof error === 'string' ? error : error instanceof Error ? error.message : 'Operazione non riuscita';
+    const message = typeof error === 'string' ? error : error instanceof Error ? error.message : 'Operazione non riuscita.';
+    return this.tr(message);
   }
   private queueArtworkThumbnails(artworks: Artwork[], priority = false): void {
     this.artworkThumbnailQueue.enqueue(artworks.filter(a => !!a.image_path && !this.thumbnails[a.id])
@@ -982,10 +1221,9 @@ export class AppComponent implements OnInit {
     const draft: StudioSettings = {...this.settingsDraft,
       hourly_rate_cents:hourly,
       base_price_cm2_cents:base,default_tax_bp:tax,
-      ui_language:this.languageChoice==='system'?null:this.languageChoice as AppLanguage};
+      ui_language:this.settings.ui_language};
     if (await this.run(async()=>{this.settings=await api.saveSettings(draft);this.settingsDraft={...this.settings};},
       this.tr('Salva impostazioni'))) {
-      this.applyLanguage(this.languageChoice==='system'?this.systemLanguage:chooseLanguage(this.languageChoice));
       await this.loadFinanceYear();
     }
   }
@@ -1101,8 +1339,24 @@ export class AppComponent implements OnInit {
     const name = part ? ('name' in part ? part.name : '') : '';
     return name ? this.partName(fund, name) : fund;
   }
-  selectLanguage(): void {
-    this.applyLanguage(this.languageChoice === 'system' ? this.systemLanguage : chooseLanguage(this.languageChoice));
+  async selectLanguage(choice: AppLanguage | 'system'): Promise<void> {
+    const language = choice === 'system' ? null : choice;
+    if (this.busy || language === this.settings.ui_language) return;
+    this.busy = true;
+    this.errorMessage = '';
+    this.languageChoice = choice;
+    this.applyLanguage(language ?? this.systemLanguage);
+    try {
+      await api.saveUiLanguage(language);
+      this.settings.ui_language = language;
+      this.settingsDraft.ui_language = language;
+    } catch {
+      this.languageChoice = this.settings.ui_language ?? 'system';
+      this.applyLanguage(this.settings.ui_language ?? this.systemLanguage);
+      this.errorMessage = this.tr('Impossibile salvare la lingua dell’app.');
+    } finally {
+      this.busy = false;
+    }
   }
   newExpense(): void {
     this.expenseDraft={id:undefined,expense_date:today(),category:'painting-materials',description:'',amount_eur:null,
@@ -1257,7 +1511,11 @@ export class AppComponent implements OnInit {
   fileName(path: string): string { return path.split(/[\\/]/).pop() ?? path; }
   async newArtwork(): Promise<void> {
     this.artworkDialogVersion++;
-    this.artworkDraft = freshArtwork(); this.artworkTranslationRows = []; this.priceMode = 'auto'; this.syncMenus();
+    this.artworkDraft = { ...freshArtwork(), original_language: this.language };
+    this.artworkTranslationRows = [];
+    this.customArtworkLanguage = false;
+    this.resetArtworkTexts();
+    this.priceMode = 'auto'; this.syncMenus();
     this.newCover = null; this.newGallery = []; this.newRawPath = null; this.withSale = false; this.sessionImports.clear();
     this.newSaleDraft = this.freshNewSale(); this.newSalePayment = emptyPayment(today()); this.nextCode = '';
     this.artworkDialog = true;
@@ -1395,7 +1653,7 @@ export class AppComponent implements OnInit {
           if (this.galleryVersion === galleryVersion && this.galleryArtwork?.id === artworkId) {
             this.galleryImages = images;
             this.galleryCaption = '';
-            void this.previewAddedGalleryImage(item, images, galleryVersion);
+            this.queueGalleryPreviews();
           }
         }
       }
@@ -1419,9 +1677,16 @@ export class AppComponent implements OnInit {
   async editGalleryPicture(image: GalleryImage): Promise<void> {
     const artwork = this.galleryArtwork;
     if (!artwork) return;
+    const version = this.galleryVersion;
     await this.editStoredPicture(image.image_path, artwork, async () => {
-      this.galleryPreviews = {};
-      this.galleryImages = await api.listArtworkGallery(artwork.id);
+      const images = await api.listArtworkGallery(artwork.id);
+      if (this.galleryVersion === version && this.galleryArtwork?.id === artwork.id) {
+        this.galleryPreviewQueue.reset();
+        this.galleryPreviews = {};
+        this.galleryPreviewErrors = {};
+        this.galleryImages = images;
+        this.queueGalleryPreviews();
+      }
       await this.refresh();
     });
   }
@@ -1434,6 +1699,7 @@ export class AppComponent implements OnInit {
   async cancelArtworkDialog(): Promise<void> {
     this.artworkDialogVersion++;
     this.artworkDialog = false;
+    this.closeGallery();
     await this.finishPhotoSession(new Set());
   }
   async pickRaw(droppedPath?: string): Promise<void> {
@@ -1514,9 +1780,12 @@ export class AppComponent implements OnInit {
     }, this.tr('Codice archivio salvato'));
   }
   editArtwork(a: Artwork): void {
+    if (this.busy) return;
     this.artworkDialogVersion++;
+    this.resetArtworkTexts();
     this.artworkDraft = {
       id: a.id, code: a.code, title: a.title, title_en: a.title_en ?? null, year: a.year, technique: a.technique,
+      original_language: a.original_language ?? null, technique_en: a.technique_en ?? null, support_en: a.support_en ?? null,
       is_sculpture: a.is_sculpture, support: a.support, width_cm: a.width_cm, height_cm: a.height_cm,
       depth_cm: a.depth_cm, description: a.description, description_en: a.description_en ?? null, translations: a.translations ?? [], location: a.location, status: a.status,
       signed: a.signed, final_varnish: a.final_varnish, varnish_finish: a.varnish_finish ?? null,
@@ -1524,18 +1793,30 @@ export class AppComponent implements OnInit {
       artist_coefficient_override: a.artist_coefficient_override, fixed_price_cents: a.fixed_price_cents,
       work_hours: a.work_hours, hourly_rate_override_cents: a.hourly_rate_override_cents, price_method: a.price_method
     };
-    this.artworkTranslationRows = translationRows(a);
+    this.artworkTranslationRows = (a.translations ?? []).map(row => ({ ...row }));
+    this.customArtworkLanguage = !!a.original_language && !Object.hasOwn(APP_LANGUAGES, a.original_language);
     this.syncMenus();
     this.priceMode = priceModeOf(a.artist_coefficient_override, a.fixed_price_cents, a.price_method, this.settings.price_method);
     this.artworkDialog = true;
+    void this.loadArtworkTexts();
+    void this.openGallery(a, false);
   }
   async saveArtwork(): Promise<void> {
+    if (this.busy || this.artworkTextsLoading) return;
     if (this.artworkTranslationError) { this.errorMessage = this.artworkTranslationError; return; }
     const priced = this.priceFields();
     if (!priced) return;
-    this.artworkDraft = { ...this.artworkDraft, ...priced, ...splitTranslations(this.artworkTranslationRows) };
+    this.artworkDraft = {
+      ...this.artworkDraft,
+      ...priced,
+      translations: normalizedTranslations(this.artworkTranslationRows),
+      text_edits: changedArtworkTexts(this.savedArtworkTexts, this.artworkTexts),
+    };
     if (this.artworkDraft.id) {
-      if (await this.run(() => api.saveArtwork(this.artworkDraft), this.tr('Opera salvata'))) this.artworkDialog = false;
+      if (await this.run(() => api.saveArtwork(this.artworkDraft), this.tr('Opera salvata'))) {
+        this.artworkDialog = false;
+        this.closeGallery();
+      }
       return;
     }
     let sale: NewArtworkInput['sale'] = null;
@@ -1697,28 +1978,46 @@ export class AppComponent implements OnInit {
     } catch (error) { this.errorMessage = this.error(error); }
     this.change.detectChanges();
   }
-  async openGallery(artwork: Artwork): Promise<void> {
+  async openGallery(artwork: Artwork, showDialog = true): Promise<void> {
     if (this.busy) return;
     this.galleryVersion++;
+    const version = this.galleryVersion;
+    this.galleryPreviewQueue.reset();
     this.galleryArtwork = artwork;
+    this.galleryDialog = showDialog;
     this.galleryImages = [];
     this.galleryPreviews = {};
+    this.galleryPreviewErrors = {};
+    this.galleryLoading = true;
+    this.galleryLoadError = '';
     this.galleryCaption = '';
     this.galleryKind = 'OTHER';
     this.cancelGalleryCaptionEdit();
     try {
-      this.galleryImages = await api.listArtworkGallery(artwork.id);
-      if (this.galleryImages.length) await this.loadGalleryPreview(this.galleryImages[0]);
+      const images = await api.listArtworkGallery(artwork.id);
+      if (this.galleryVersion !== version) return;
+      this.galleryImages = images;
+      this.queueGalleryPreviews();
     } catch (error) {
-      this.errorMessage = this.error(error);
+      if (this.galleryVersion === version) this.galleryLoadError = this.error(error);
+    } finally {
+      if (this.galleryVersion === version) {
+        this.galleryLoading = false;
+        this.change.detectChanges();
+      }
     }
-    this.change.detectChanges();
   }
   closeGallery(): void {
+    this.galleryDialog = false;
+    if (this.artworkDialog && this.artworkDraft.id === this.galleryArtwork?.id) return;
     this.galleryVersion++;
+    this.galleryPreviewQueue.reset();
     this.galleryArtwork = null;
     this.galleryImages = [];
     this.galleryPreviews = {};
+    this.galleryPreviewErrors = {};
+    this.galleryLoading = false;
+    this.galleryLoadError = '';
     this.galleryCaption = '';
     this.galleryKind = 'OTHER';
     this.cancelGalleryCaptionEdit();
@@ -1763,35 +2062,18 @@ export class AppComponent implements OnInit {
       this.change.detectChanges();
     }
   }
-  async loadGalleryPreview(image: GalleryImage): Promise<void> {
-    if (this.galleryPreviews[image.id]) return;
-    const version = this.galleryVersion;
-    const isCurrent = () => this.galleryVersion === version && this.galleryArtwork?.id === image.artwork_id &&
-      this.galleryImages.some(row => row.id === image.id);
-    try {
-      const data = await api.artworkGalleryImageData(image.id);
-      if (isCurrent()) this.galleryPreviews[image.id] = data;
-    } catch (error) {
-      if (isCurrent()) this.errorMessage = this.error(error);
-    }
-    this.change.detectChanges();
+  private queueGalleryPreviews(): void {
+    this.galleryPreviewQueue.enqueue(this.galleryImages
+      .filter(image => !this.galleryPreviews[image.id] && !this.galleryPreviewErrors[image.id])
+      .map(image => ({ id: image.id, path: image.image_path })));
   }
-  private async previewAddedGalleryImage(item: MediaItem, images: GalleryImage[], version: number): Promise<void> {
-    const image = images.find(row => row.image_path === item.image_path);
-    if (!image) return;
-    const isCurrent = () => this.galleryVersion === version && this.galleryArtwork?.id === image.artwork_id &&
-      this.galleryImages.some(row => row.id === image.id);
-    try {
-      const preview = await api.mediaThumbnail(item.id);
-      if (isCurrent()) this.galleryPreviews[image.id] = preview;
-    } catch {
-      if (isCurrent()) await this.loadGalleryPreview(image);
-    }
-    this.change.detectChanges();
+  loadGalleryPreview(image: GalleryImage): void {
+    delete this.galleryPreviewErrors[image.id];
+    this.queueGalleryPreviews();
   }
   async addGalleryPhoto(droppedPath?: string): Promise<void> {
     const artwork = this.galleryArtwork;
-    if (!artwork || this.busy) return;
+    if (!artwork || this.busy || this.galleryLoading || this.galleryLoadError) return;
     const version = this.galleryVersion;
     const isCurrent = () => this.galleryVersion === version && this.galleryArtwork === artwork;
     try {
@@ -1800,20 +2082,18 @@ export class AppComponent implements OnInit {
       const caption = this.galleryCaption || null;
       const kind = this.galleryKind;
       let applied = false;
-      let addedItem: MediaItem | undefined;
       if (await this.run(async () => {
         const [item] = await this.importToLibrary([path]);
         if (!item) return;
         this.sessionImports.delete(item.id);
         if (this.galleryArtwork !== artwork) return;
         await api.artworkAddGalleryFromMedia(artwork.id, item.id, caption, kind);
-        addedItem = item;
         applied = true;
       }, this.tr('Fotografia aggiunta alla galleria')) && applied && isCurrent()) {
         const images = await api.listArtworkGallery(artwork.id);
         if (isCurrent()) {
           this.galleryImages = images; this.galleryCaption = '';
-          if (addedItem) void this.previewAddedGalleryImage(addedItem, images, version);
+          this.queueGalleryPreviews();
         }
       }
     } catch (error) { this.errorMessage = this.error(error); }
@@ -1850,9 +2130,10 @@ export class AppComponent implements OnInit {
       if (!isCurrent()) return;
       this.galleryArtwork = this.artworks.find(item => item.id === artwork.id) ?? artwork;
       this.galleryPreviews = {};
+      this.galleryPreviewErrors = {};
       this.cancelGalleryCaptionEdit();
       this.galleryImages = updated;
-      if (updated.length) await this.loadGalleryPreview(updated[0]);
+      if (updated.length) this.queueGalleryPreviews();
     } catch (error) {
       if (isCurrent()) this.errorMessage = this.error(error);
     }

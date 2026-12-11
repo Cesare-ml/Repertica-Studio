@@ -140,7 +140,9 @@ export function filterArtworks(
       ? sourceStatuses[(a.local_status ?? a.source_status)!] === filters.status : a.status === filters.status)) &&
     (acquiredIds === null || acquiredIds.has(a.id)) &&
     matchesTerms(terms, [a.title, a.code, a.year, a.technique, a.support,
-      a.description, a.location, indexes.byArtwork[a.id]?.collector_name,
+      a.description, a.title_en, a.description_en, a.technique_en, a.support_en,
+      ...(a.translations ?? []).flatMap(row => [row.title, row.description]),
+      a.location, indexes.byArtwork[a.id]?.collector_name,
       ...artworkDimensionFields(a)]));
 
   if (filters.order === 'title') {

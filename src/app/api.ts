@@ -1,12 +1,12 @@
 import type { DeletionImpact } from './deletion-impact';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import type {
-  Artwork, ArtworkInput, Brochure, Collector, CollectorInput, Sale, SaleInput,
-  MailAccount, MailAccountInput, MailFolder, MailList, MailDetail, MailDraft, MailSyncState, MailOverview,
+  Artwork, ArtworkInput, ArtworkText, Brochure, Collector, CollectorInput, Sale, SaleInput,
+  MailAccount, MailAccountInput, MailAttachmentDownload, MailConnectionCheck, MailFolder, MailList, MailPageCursor, MailDetail, MailDraft, MailSyncState, MailOverview,
   MailDraftInput, MailSendInput, MailSendResult,
   Certificate, CertificateInput, Overview, BackupSummary, RestoreSummary,
   StudioSettings, Expense, ExpenseInput, FinanceOverview, GalleryImage,
-  SaleReceipt, SaleReceiptInput, SaleBalance, ReceiptYearOverview, ReceiptAttachment, MediaAudit, McpSetup,
+  SaleReceipt, SaleReceiptInput, SaleBalance, ReceiptYearOverview, ReceiptAttachment, MediaAudit, McpSetup, McpPermissions, McpRequest, McpHistory,
   NewArtworkInput, PhotoKind, CodePolicy, McpClientStatus, CollectorImage, NewCollectorInput,
   AllocationPlan, AllocationPlanInput, BackupScheduleStatus, BackupScheduleInput,
   Installment, InstallmentLineInput, PlanLine,
@@ -21,12 +21,17 @@ export const api = {
   mailListAccounts: () => invoke<MailAccount[]>('mail_list_accounts'),
   mailSaveAccount: (input: MailAccountInput) => invoke<MailAccount>('mail_save_account', {input}),
   mailRemoveAccount: (accountId: string) => invoke<void>('mail_remove_account', {accountId}),
-  mailTestAccount: (accountId: string) => invoke<{ok: boolean; folders: number}>('mail_test_account', {accountId}),
+  mailTestAccount: (accountId: string) => invoke<MailConnectionCheck>('mail_test_account', {accountId}),
   mailListFolders: (accountId: string) => invoke<MailFolder[]>('mail_list_folders', {accountId}),
   mailOverview: (accountId: string, folder: string | null) => invoke<MailOverview>('mail_overview',{accountId,folder}),
-  mailListMessages: (accountId: string, folder: string) => invoke<MailList>('mail_list_messages',{accountId,folder}),
+  mailListMessages: (accountId: string, folder: string, cursor?: MailPageCursor) =>
+    invoke<MailList>('mail_list_messages', {accountId, folder, cursor}),
+  mailSearchMessages: (accountId: string, folder: string, query: string, cursor?: MailPageCursor) =>
+    invoke<MailList>('mail_search_messages', {accountId, folder, query, cursor}),
   mailReadMessage: (accountId: string, folder: string, uid: number, uidValidity: number) =>
     invoke<MailDetail>('mail_read_message',{accountId,folder,uid,uidValidity}),
+  mailSaveAttachment: (input: MailAttachmentDownload) => invoke<string>('mail_save_attachment', {input}),
+  mailOpenLink: (url: string) => invoke<void>('mail_open_link', {url}),
   mailSetSeen: (accountId: string, folder: string, uid: number, uidValidity: number, seen: boolean) =>
     invoke<void>('mail_set_seen',{accountId,folder,uid,uidValidity,seen}),
   mailSyncState: () => invoke<MailSyncState>('mail_sync_state'),
@@ -42,6 +47,7 @@ export const api = {
   exportBrochurePdf: (brochureId: string, destination: string) =>
     invoke<string>('export_brochure_pdf', { brochureId, destination }),
   listArtworks: () => invoke<Artwork[]>('list_artworks'),
+  getArtworkTexts: (artworkId: string) => invoke<ArtworkText[]>('get_artwork_texts', { artworkId }),
   importedArtworkDetails: (artworkId: string) => invoke<ImportedArtworkDetails | null>('imported_artwork_details', { artworkId }),
   saveImportedArtworkDetails: (artworkId: string, edit: ImportedArtworkEdit) => invoke<ImportedArtworkDetails>('save_imported_artwork_details', { artworkId, edit }),
   importedArtworkHistory: (artworkId: string) => invoke<ImportedArtworkRevision[]>('imported_artwork_history', { artworkId }),
@@ -79,6 +85,7 @@ export const api = {
   moveArtworkGalleryImage: (artworkId: string, imageId: string, direction: 'up' | 'down') =>
     invoke<void>('move_artwork_gallery_image', { artworkId, imageId, direction }),
   artworkGalleryImageData: (imageId: string) => invoke<string>('artwork_gallery_image_data', { imageId }),
+  artworkGalleryThumbnail: (imageId: string) => invoke<string>('artwork_gallery_thumbnail', { imageId }),
   deleteArtworkGalleryImage: (imageId: string) => invoke<void>('delete_artwork_gallery_image', { imageId }),
   auditArtworkMedia: () => invoke<MediaAudit>('audit_artwork_media'),
   listCollectors: () => invoke<Collector[]>('list_collectors'),
@@ -118,6 +125,7 @@ export const api = {
   restoreBackup: (folder: string) => invoke<RestoreSummary>('restore_backup', { folder }),
   getSettings: () => invoke<StudioSettings>('get_studio_settings'),
   saveSettings: (input: StudioSettings) => invoke<StudioSettings>('save_studio_settings', {input}),
+  saveUiLanguage: (language: StudioSettings['ui_language']) => invoke<void>('save_ui_language', { language }),
   listExpenses: () => invoke<Expense[]>('list_expenses'),
   saveExpense: (input: ExpenseInput) => invoke<Expense>('save_expense', {input}),
   deleteExpense: (id: string) => invoke<void>('delete_expense', {id}),
@@ -177,6 +185,12 @@ export const api = {
   saveAllocationPlan: (input: AllocationPlanInput) => invoke<AllocationPlan>('save_allocation_plan', {input}),
   financeOverview: (year: number) => invoke<FinanceOverview>('finance_overview', {year}),
   mcpSetupInfo: () => invoke<McpSetup>('mcp_setup_info'),
+  mcpPermissions: () => invoke<McpPermissions>('mcp_permissions'),
+  mcpSavePermissions: (input: McpPermissions) => invoke<McpPermissions>('mcp_save_permissions', { input }),
+  mcpListRequests: () => invoke<McpRequest[]>('mcp_list_requests'),
+  mcpHistory: () => invoke<McpHistory[]>('mcp_history'),
+  mcpDecideRequest: (requestId: string, approve: boolean, previewHash: string, previewRelated: string | null, previewOutstanding: number | null) =>
+    invoke<McpRequest[]>('mcp_decide_request', { requestId, approve, previewHash, previewRelated, previewOutstanding }),
   mcpClientsStatus: () => invoke<McpClientStatus[]>('mcp_clients_status'),
   mcpClientConfigure: (clientId: string) => invoke<McpClientStatus>('mcp_client_configure', { clientId }),
   mcpClientRemove: (clientId: string) => invoke<McpClientStatus>('mcp_client_remove', { clientId }),
