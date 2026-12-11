@@ -32,6 +32,7 @@ export class AuctionOnlineService {
   tenantId: string | null = null;
   /** null until the server confirms the signed-in account's test-auction permission. */
   testCapability: boolean | null = null;
+  readonly testCapabilityChanges = new Subject<void>();
   publications: PendingPublication[] = [];
   pendingChange: PendingAuctionChange | null = null;
   cache: AuctionCache | null = null;
@@ -172,6 +173,7 @@ export class AuctionOnlineService {
     const allowed = parseTestCapability(response);
     if (!this.status.signedIn || revision !== this.sessionRevision) throw new Error('sign_in_required');
     this.testCapability = allowed;
+    this.testCapabilityChanges.next();
     return allowed;
   }
 

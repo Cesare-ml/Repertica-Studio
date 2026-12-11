@@ -1,0 +1,61 @@
+# Studio Desktop · Sito indipendente / Independent site
+
+## Italiano
+
+**Solo sviluppo, con opere fittizie.** Questo ramo non va inserito in una release. Il catalogo storico in sola lettura, le pubblicazioni dei certificati e la modalità offline di Studio restano separati. Il pilota prevede un archivio attivo su un solo computer per sito.
+
+### Chi lo vede
+
+| Contesto | Risultato |
+| --- | --- |
+| Build ordinaria senza debug | Il comando nativo e la coda sono esclusi dalla compilazione. |
+| Browser, utente disconnesso, permesso assente o negato | La sezione e la colonna sono nascoste. |
+| Tauri in sviluppo, account autorizzato dal server | Compare **Impostazioni → Profilo → Il mio sito web**. |
+| Sito verificato e collegato | Compare anche **Archivio → Sito indipendente**. |
+
+Il pilota riusa il permesso di collaudo delle aste. Il server verifica l’identità e restituisce `canTestAuctions` da `GET /api/artist/test-capability`. Serve il valore booleano vero. La configurazione attuale di questo controllo supporta un solo soggetto. Nessun indirizzo email o elenco di account viene inserito nel client. L’accesso standard a Studio non cambia. Prima di ampliare il gruppo, introdurre un permesso indipendente per la pubblicazione.
+
+### Percorso di prova
+
+1. Predisporre un ambiente HTTPS separato con il protocollo v1 descritto sotto, una chiave dedicata e dati fittizi. Tenere il bucket delle foto privato. Il catalogo del sito è pubblico per chi può raggiungere il dominio. Il permesso tester protegge i comandi di Studio. Per un sito riservato occorre limitare anche l’accesso all’origine.
+2. Avviare `npm run tauri:dev` su una macchina di prova con le dipendenze di Studio. La configurazione di sviluppo usa il normale percorso dei dati di Studio. Usare un profilo del sistema operativo isolato. Non usare l’archivio personale per le prove. Accedere con il tester abilitato.
+3. Inserire l’origine esatta, ad esempio `https://portfolio.example`, e la chiave dedicata. Verificare il dominio prima di confermare. La chiave passa dal campo temporaneo al processo nativo e viene conservata nel portachiavi di sistema. Il sito riceve solo la propria chiave. Il token di Repertica viene usato esclusivamente dal client Repertica.
+4. Attivare una sola opera. Controllare titolo, anno, tecnica, supporto, misure e copertina. Descrizione, prezzo fisso in euro, disponibilità, prime cinque immagini della galleria con didascalie e traduzioni sono facoltativi e iniziano disattivati. Esaminare i testi liberi. Studio ricodifica le foto in JPEG senza metadati. Nessun dato su collezionisti, ricevute, note interne o file RAW fa parte del contratto.
+5. Aprire il catalogo e la scheda stabile `/opere/{id}`. Modificare un campo approvato e uno privato. Controllare che il sito riceva solo il primo. Dopo la conferma iniziale anche le modifiche future ai campi selezionati vengono inviate. I testi oltre il limite devono essere corretti dall’artista.
+6. Interrompere la connessione e disattivare l’opera. Finché il sito non conferma, la scheda può essere visibile. Riavviare Studio, riconnettersi e verificare che pagina, API e precedenti URL delle foto restituiscano 404. Le copie già scaricate dai visitatori restano disponibili sui loro dispositivi.
+7. Verificare il comportamento con una chiave revocata, una seconda sessione, un account ordinario, una conferma tardiva, una revisione più recente sul sito e un ripristino da backup. Una risposta incerta lascia la richiesta in attesa. Un conflitto richiede una scelta esplicita.
+8. Per concludere, ritirare le opere e attendere la conferma prima di scollegare il sito. Scollegare interrompe gli aggiornamenti e rimuove la chiave locale. Le opere online restano visibili. Per invalidare la chiave presso il sito occorre sostituire o rimuovere il segreto del servizio.
+
+### Ripresa e recupero
+
+La coda locale `site-pilot.sqlite` è separata dall’archivio. La connessione è associata all’account e all’archivio. La coda è distinta anche per origine e identificativo del sito. Dopo un ripristino occorre ricollegare il sito. Ad ogni collegamento manuale Studio controlla gli ID online, 25 per pagina, fino a 10.000 opere. Se trova opere sconosciute interrompe il collegamento. Non cerca corrispondenze per titolo. Per il recupero usare il dispositivo originale oppure lo strumento di inventario e ritiro condizionato del servizio. Questo strumento non ricostruisce i collegamenti persi.
+
+## English
+
+**Development only, with sample works.** Keep this branch out of releases. Use one active desktop archive per site. The historical read-only catalog, certificate publication and local archive remain separate.
+
+Run `npm run tauri:dev` in an isolated OS profile with the usual Studio dependencies. Development uses the normal app data location. Use a separate HTTPS test site and a dedicated publishing key. Only a development Tauri client with a server-verified tester account can open **Settings → Profile → My website**. The pilot reuses the existing Auctions test permission, currently assigned to a single subject. Ordinary accounts, signed-out sessions and the browser cannot enter the pilot.
+
+Confirm the exact origin before sharing the site key. In the archive, review one work and select any optional fields intentionally. The default includes the cover, title and available year, technique, support and dimensions. Description, fixed EUR price, availability, five extra photos with captions and translations remain off until selected. Review free text for personal data. The app automatically syncs future changes to selected fields. Test an edit, interruption, restart, late reply and withdrawal with sample data. Check for 404 responses on the page, API and old media links after confirmation.
+
+Disconnecting stops sync and removes the local key. It leaves existing publications online. Withdraw works first. Revoking tester permission does not revoke the separate website key. Rotate the site secret if necessary. Keep the media bucket private. Anyone with access to the origin can browse the sample portfolio. Restrict the origin separately for private testing.
+
+### Protocol and failure handling
+
+- The native command accepts only status, connect, disconnect, set and sync. It verifies tester status on the fixed production service for status, connection and each send batch. Arbitrary development identity services cannot grant access. A local intent or disconnect is accepted for up to five minutes after verification while the native account and token are still valid. A new session must start online.
+- The system vault holds the site key. Only the site receives this key. The app rejects origin credentials, paths, IP literals, reserved destinations and redirects, pins the checked DNS answers for the batch and does not use a proxy. Use the site's own HTTPS domain. A local loopback Worker cannot pair with the real client.
+- A manual connection checks `GET /v1/publisher/info` and the paged authenticated inventory at `/v1/publisher/inventory`. An unknown live ID blocks connection. Restoring a backup requires a fresh link. Recovery can list live works and conditionally withdraw a reviewed revision. It cannot infer lost local mappings.
+- Studio reconciles selected works on archive refresh and while running online, including after a restart. Withdrawals take priority. Each sync processes at most five changes, with at most ten successive batches per tick. Published state requires a matching site ID, public work ID, revision and visibility. A lost reply can be retried. A later revision wins. A conflict requires an explicit artist decision.
+- The site accepts authenticated PUT and DELETE on `/v1/publisher/artworks/{id}` with `X-Catalog-Site` and `X-Catalog-Revision`. A deletion retains a revision marker. The public list and individual records are served from `/_repertica/artworks` and `/_repertica/artworks/{id}`. No publishing key belongs in a public script.
+- The artist site operates independently of a Repertica account. The account check controls this Desktop pilot. This protocol does not grant auction or bid access.
+
+### Verifiche locali / Local checks
+
+```sh
+npm run build
+npm run test:unit
+npm run prepare:icons
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+```
+
+The native tests use sample data. They do not establish that the production account has tester permission, that an OS vault is available on every device, or that a site is deployed.

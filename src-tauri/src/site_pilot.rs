@@ -1,0 +1,738 @@
+//! Independent catalog pilot. The module and its IPC command exist only in
+//! development. Repertica verifies the tester. Only the selected host receives
+//! the artwork and its separate publishing credential.
+use crate::{
+    auction_online::{self, AuctionSession, Endpoints},
+    db::Database,
+    site_queue::{self as queue, Job, Options, Row},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    net::{IpAddr, ToSocketAddrs},
+    time::{Duration, Instant},
+};
+use tauri::Manager;
+
+const DENIED: &str = "pilot_denied";
+const CHANGED: &str = "session_changed";
+const INVALID: &str = "invalid_site";
+const STORAGE: &str = "storage_unavailable";
+const NETWORK: &str = "network_unavailable";
+const LEASE: Duration = Duration::from_secs(300);
+
+// Serializes link changes and sends. No archive lock survives an await.
+// Log-out is independent of this lock and invalidates the native generation.
+static PILOT: tokio::sync::Mutex<Option<Grant>> = tokio::sync::Mutex::const_new(None);
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
+pub enum Request {
+    Status {},
+    Connect {
+        session: String,
+        origin: String,
+        token: String,
+    },
+    Disconnect {
+        session: String,
+    },
+    Sync {
+        session: String,
+    },
+    Set {
+        session: String,
+        #[serde(rename = "artworkId")]
+        artwork_id: String,
+        // Required. Only an explicit JSON null means "take offline".
+        options: Value,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    session: String,
+    origin: Option<String>,
+    site_id: Option<String>,
+    rows: Vec<Row>,
+    error: Option<String>,
+}
+
+struct Grant {
+    session: String,
+    revision: u64,
+    account: String,
+    archive: String,
+    checked: Instant,
+    destination: Option<String>,
+}
+
+impl Grant {
+    fn active(&self, auth: &AuctionSession) -> bool {
+        self.checked.elapsed() < LEASE && auth.matches_pilot_account(self.revision, &self.account)
+    }
+
+    fn verify(&self, auth: &AuctionSession, db: &Database) -> Result<(), String> {
+        if !self.active(auth) || !queue::same_archive(db, &self.archive)? {
+            return Err(CHANGED.into());
+        }
+        Ok(())
+    }
+
+    fn vault(&self) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(
+            "repertica-studio-site-pilot-v1",
+            &digest(&[&self.account, &self.archive]),
+        )
+        .map_err(|_| STORAGE.into())
+    }
+}
+
+fn digest(parts: &[&str]) -> String {
+    format!("{:x}", Sha256::digest(parts.join("\0")))
+}
+
+fn permitted(status: u16, response: &Value) -> bool {
+    status == 200 && response.get("canTestAuctions").and_then(Value::as_bool) == Some(true)
+}
+
+async fn authorize(auth: &AuctionSession) -> Result<(u64, String), String> {
+    let revision = auth.revision();
+    let endpoints = Endpoints::current()
+        .filter(|e| e.studio == auction_online::STUDIO_ORIGIN)
+        .ok_or(DENIED)?;
+    let bearer = auction_online::refresh_if_needed(auth, &endpoints)
+        .await
+        .ok_or(DENIED)?;
+    if !auth.is_current(revision) {
+        return Err(CHANGED.into());
+    }
+    let client = auction_online::http_client(&endpoints)?;
+    let response = auction_online::send_api(
+        &client,
+        &endpoints,
+        &bearer,
+        "GET",
+        "/api/artist/test-capability",
+        None,
+        None,
+    )
+    .await?;
+    if !auth.is_current(revision) || !permitted(response.status, &response.body) {
+        return Err(DENIED.into());
+    }
+    let account = auction_online::account_binding(&bearer).ok_or(DENIED)?;
+    Ok((revision, account))
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Link {
+    origin: String,
+    site_id: String,
+    token: String,
+}
+
+impl Link {
+    fn scope(&self, grant: &Grant) -> String {
+        format!(
+            "{}:{}",
+            grant.archive,
+            digest(&[&grant.account, &self.origin, &self.site_id])
+        )
+    }
+
+    fn load(grant: &Grant) -> Result<Option<Self>, String> {
+        let raw = match grant.vault()?.get_password() {
+            Ok(value) => value,
+            Err(keyring::Error::NoEntry) => return Ok(None),
+            Err(_) => return Err(STORAGE.into()),
+        };
+        let site: Self = serde_json::from_str(&raw).map_err(|_| STORAGE)?;
+        host_of(&site.origin)?;
+        if !valid_id(&site.site_id) || !valid_key(&site.token) {
+            return Err(STORAGE.into());
+        }
+        Ok(Some(site))
+    }
+}
+
+fn valid_id(value: &str) -> bool {
+    (1..=80).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+fn valid_key(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+// Require a canonical HTTPS origin, no path, port, encoded labels or credentials.
+fn host_of(origin: &str) -> Result<&str, String> {
+    let host = origin.strip_prefix("https://").ok_or(INVALID)?;
+    let valid_label = |s: &str| {
+        (1..=63).contains(&s.len())
+            && !s.starts_with('-')
+            && !s.ends_with('-')
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    if host.len() > 253
+        || !host.contains('.')
+        || !host.split('.').all(valid_label)
+        || [
+            "localhost",
+            "local",
+            "internal",
+            "home.arpa",
+            "repertica.com",
+        ]
+        .iter()
+        .any(|x| host == *x || host.ends_with(&format!(".{x}")))
+    {
+        return Err(INVALID.into());
+    }
+    let url = reqwest::Url::parse(origin).map_err(|_| INVALID)?;
+    if url.domain() != Some(host) {
+        return Err(INVALID.into());
+    }
+    Ok(host)
+}
+
+fn public_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            a != 0
+                && a < 224
+                && !ip.is_private()
+                && !ip.is_loopback()
+                && !ip.is_link_local()
+                && !ip.is_documentation()
+                && !(a == 100 && (64..=127).contains(&b))
+                && !(a == 198 && (18..=19).contains(&b))
+                && !(a == 192 && ((b == 0 && c == 0) || (b == 88 && c == 99)))
+        }
+        IpAddr::V6(ip) => {
+            let [a, b, ..] = ip.segments();
+            (0x2000..0x4000).contains(&a)
+                && a != 0x2002
+                && !(a == 0x2001 && (b < 0x200 || b == 0xdb8))
+                && !(a == 0x3fff && b < 0x1000)
+        }
+    }
+}
+
+async fn transport(origin: &str) -> Result<reqwest::Client, String> {
+    let host = host_of(origin)?.to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let addresses: Vec<_> = (host.as_str(), 443)
+            .to_socket_addrs()
+            .map_err(|_| NETWORK)?
+            .collect();
+        if addresses.is_empty() {
+            return Err(NETWORK.into());
+        }
+        if !addresses.iter().all(|addr| public_address(addr.ip())) {
+            return Err(INVALID.into());
+        }
+        reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .resolve_to_addrs(&host, &addresses)
+            .connect_timeout(Duration::from_secs(8))
+            .timeout(Duration::from_secs(45))
+            .build()
+            .map_err(|_| NETWORK.into())
+    })
+    .await
+    .map_err(|_| NETWORK)?
+}
+
+async fn exchange(request: reqwest::RequestBuilder, key: &str) -> Result<(u16, Value), String> {
+    let mut reply = request
+        .bearer_auth(key)
+        .header("Accept", "application/json")
+        .send()
+        .await
+        .map_err(|_| NETWORK)?;
+    let status = reply.status().as_u16();
+    match status {
+        401 | 403 => return Err("site_unauthorized".into()),
+        422 => return Ok((status, Value::Null)),
+        200 | 409 => (),
+        429 | 500..=599 => return Err(NETWORK.into()),
+        _ => return Err(INVALID.into()),
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = reply.chunk().await.map_err(|_| NETWORK)? {
+        if data.len() + chunk.len() > 4096 {
+            return Err(INVALID.into());
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok((status, serde_json::from_slice(&data).map_err(|_| INVALID)?))
+}
+
+async fn identify(client: &reqwest::Client, origin: &str, key: &str) -> Result<String, String> {
+    let (code, data) = exchange(client.get(format!("{origin}/v1/publisher/info")), key).await?;
+    let id = data["siteId"]
+        .as_str()
+        .filter(|s| valid_id(s))
+        .ok_or(INVALID)?;
+    if code != 200 || data["version"].as_u64() != Some(1) {
+        return Err(INVALID.into());
+    }
+    Ok(id.to_owned())
+}
+
+fn accept_page(data: &Value, site: &str, live: &mut BTreeMap<String, i64>) -> Result<bool, String> {
+    if data["siteId"] != site || data.get("next").is_none() {
+        return Err(INVALID.into());
+    }
+    let items = data["items"]
+        .as_array()
+        .filter(|items| items.len() <= 25)
+        .ok_or(INVALID)?;
+    for row in items {
+        let id = row["id"].as_str().ok_or(INVALID)?;
+        let rev = row["revision"]
+            .as_i64()
+            .filter(|n| (1..=9_007_199_254_740_991).contains(n))
+            .ok_or(INVALID)?;
+        if id.len() != 32
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            || live
+                .last_key_value()
+                .is_some_and(|(last, _)| last.as_str() >= id)
+        {
+            return Err(INVALID.into());
+        }
+        live.insert(id.to_owned(), rev);
+    }
+    if data["next"].is_null() {
+        return Ok(false);
+    }
+    if items.len() != 25 || data["next"] != items[24]["id"] {
+        return Err(INVALID.into());
+    }
+    Ok(true)
+}
+
+async fn reconcile_link(
+    client: &reqwest::Client,
+    link: &Link,
+    grant: &Grant,
+    auth: &AuctionSession,
+    db: &Database,
+) -> Result<(), String> {
+    let mut live = BTreeMap::new();
+    let base = format!("{}/v1/publisher/inventory", link.origin);
+    // Bound even a malicious server returning an endless chain of valid cursors.
+    for _ in 0..400 {
+        grant.verify(auth, db)?;
+        let url = match live.last_key_value() {
+            None => base.clone(),
+            Some((after, _)) => format!("{base}?after={after}"),
+        };
+        let request = client.get(url).header("X-Catalog-Site", &link.site_id);
+        let (status, page) = exchange(request, &link.token).await?;
+        if status != 200 {
+            return Err(INVALID.into());
+        }
+        if !accept_page(&page, &link.site_id, &mut live)? {
+            grant.verify(auth, db)?;
+            return queue::check_inventory(db, &link.scope(grant), live);
+        }
+    }
+    Err("site_recovery".into())
+}
+
+fn acknowledged(data: &Value, site: &str, job: &Job) -> bool {
+    data["siteId"] == site
+        && data["id"] == job.public_id
+        && data["revision"].as_i64() == Some(job.revision)
+        && data["visible"].as_bool() == Some(job.body.is_some())
+}
+
+async fn drain(
+    app: &tauri::AppHandle,
+    grant: &Grant,
+    link: &Link,
+    scope: &str,
+) -> Result<(), String> {
+    let auth = app.state::<AuctionSession>();
+    let db = app.state::<Database>();
+    let client = transport(&link.origin).await?;
+    grant.verify(&auth, &db)?;
+    if identify(&client, &link.origin, &link.token).await? != link.site_id {
+        return Err(INVALID.into());
+    }
+    let mut issue = None;
+    for _ in 0..5 {
+        grant.verify(&auth, &db)?;
+        let handle = app.clone();
+        let partition = scope.to_owned();
+        let next = tauri::async_runtime::spawn_blocking(move || {
+            queue::next(&handle.state::<Database>(), &partition, &[])
+        })
+        .await
+        .map_err(|_| STORAGE)??;
+        let Some(job) = next else { break };
+        if !queue::current(&db, scope, &job)? {
+            continue;
+        }
+        let url = format!("{}/v1/publisher/artworks/{}", link.origin, job.public_id);
+        let request = match job.body.as_ref() {
+            Some(body) => client
+                .put(url)
+                .header("Content-Type", "application/json")
+                .body(body.clone()),
+            None => client.delete(url),
+        }
+        .header("X-Catalog-Site", &link.site_id)
+        .header("X-Catalog-Revision", job.revision.to_string());
+        grant.verify(&auth, &db)?;
+        let (code, response) = exchange(request, &link.token).await?;
+        grant.verify(&auth, &db)?;
+        match code {
+            200 if acknowledged(&response, &link.site_id, &job) => queue::ack(&db, scope, &job)?,
+            409 => {
+                let remote = response["revision"]
+                    .as_i64()
+                    .filter(|n| *n >= job.revision)
+                    .ok_or(INVALID)?;
+                queue::conflict(&db, scope, &job, remote)?;
+                issue = Some("site_conflict");
+            }
+            422 if job.body.is_some() => {
+                queue::invalid(&db, scope, &job)?;
+                issue = Some("invalid_artwork");
+            }
+            _ => return Err(INVALID.into()),
+        }
+    }
+    issue.map_or(Ok(()), |e| Err(e.into()))
+}
+
+fn nonce() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+#[tauri::command]
+pub async fn site_pilot(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> {
+    let mut state = PILOT.lock().await;
+    let auth = app.state::<AuctionSession>();
+    let db = app.state::<Database>();
+    if state.as_ref().is_some_and(|grant| !grant.active(&auth)) {
+        *state = None;
+    }
+    let expected = match &request {
+        Request::Status {} => None,
+        Request::Sync { session }
+        | Request::Connect { session, .. }
+        | Request::Disconnect { session }
+        | Request::Set { session, .. } => Some(session),
+    };
+    if let Some(session) = expected {
+        let grant = state
+            .as_ref()
+            .filter(|g| &g.session == session)
+            .ok_or(CHANGED)?;
+        grant.verify(&auth, &db)?;
+    }
+    // Local intent and local disconnection are available briefly while offline.
+    // Never transfer anything under a cached tester grant alone.
+    if matches!(
+        request,
+        Request::Status {} | Request::Sync { .. } | Request::Connect { .. }
+    ) {
+        let (revision, account) = match authorize(&auth).await {
+            Ok(verified) => verified,
+            Err(error) => {
+                if error != NETWORK {
+                    *state = None;
+                }
+                return Err(error);
+            }
+        };
+        let archive = queue::archive_id(&db)?;
+        if expected.is_none() {
+            *state = Some(Grant {
+                session: nonce(),
+                revision,
+                account,
+                archive,
+                checked: Instant::now(),
+                destination: None,
+            });
+        } else {
+            let current = state.as_mut().ok_or(CHANGED)?;
+            if (current.revision, &current.account, &current.archive)
+                != (revision, &account, &archive)
+            {
+                *state = None;
+                return Err(CHANGED.into());
+            }
+            current.checked = Instant::now();
+        }
+    }
+    let grant = state.as_mut().ok_or(DENIED)?;
+    grant.verify(&auth, &db)?;
+    let mut link = Link::load(grant)?;
+    let destination = link.as_ref().map(|s| s.scope(grant));
+    if expected.is_some() && grant.destination != destination {
+        return Err(CHANGED.into());
+    }
+    grant.verify(&auth, &db)?;
+    let syncing = matches!(request, Request::Sync { .. });
+    match request {
+        Request::Connect { origin, token, .. } => {
+            if link.is_some() || !valid_key(&token) {
+                return Err(INVALID.into());
+            }
+            let client = transport(&origin).await?;
+            grant.verify(&auth, &db)?;
+            let site_id = identify(&client, &origin, &token).await?;
+            let new = Link {
+                origin,
+                site_id,
+                token,
+            };
+            reconcile_link(&client, &new, grant, &auth, &db).await?;
+            let json = serde_json::to_string(&new).map_err(|_| STORAGE)?;
+            grant.verify(&auth, &db)?;
+            grant.vault()?.set_password(&json).map_err(|_| STORAGE)?;
+            link = Some(new);
+            grant.session = nonce();
+        }
+        Request::Disconnect { .. } => {
+            match grant.vault()?.delete_credential() {
+                Ok(()) | Err(keyring::Error::NoEntry) => (),
+                Err(_) => return Err(STORAGE.into()),
+            }
+            link = None;
+            grant.session = nonce();
+        }
+        Request::Set {
+            artwork_id,
+            options,
+            ..
+        } => {
+            let scope = destination.as_deref().ok_or(CHANGED)?;
+            let options: Option<Options> =
+                serde_json::from_value(options).map_err(|_| "invalid_artwork")?;
+            queue::set(&db, scope, &artwork_id, options)?;
+        }
+        Request::Sync { .. } | Request::Status {} => (),
+    }
+    grant.destination = link.as_ref().map(|s| s.scope(grant));
+    let mut rows = Vec::new();
+    let mut error = None;
+    if let (Some(site), Some(scope)) = (&link, &grant.destination) {
+        rows = queue::snapshot(&db, scope)?;
+        if syncing && rows.iter().any(|r| r.state.starts_with("pending-")) {
+            error = drain(&app, grant, site, scope).await.err();
+            grant.verify(&auth, &db)?;
+            rows = queue::snapshot(&db, scope)?;
+        }
+    }
+    grant.verify(&auth, &db)?;
+    Ok(Snapshot {
+        session: grant.session.clone(),
+        origin: link.as_ref().map(|l| l.origin.clone()),
+        site_id: link.map(|l| l.site_id),
+        rows,
+        error,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_verified_tester_capability_can_grant_access() {
+        let allow = json!({"canTestAuctions":true, "currencies":["EUR"]});
+        assert!(permitted(200, &allow));
+        for code in [201, 204, 302, 401, 403, 503] {
+            assert!(!permitted(code, &allow));
+        }
+        for value in [
+            json!(true),
+            json!({}),
+            json!({"canTestAuctions":"true"}),
+            json!({"canTestAuctions":false}),
+            json!({"canTestAuctions":1}),
+        ] {
+            assert!(!permitted(200, &value));
+        }
+        assert!(serde_json::from_value::<Request>(json!({"action":"sync"})).is_err());
+        assert!(serde_json::from_value::<Request>(json!({"action":"status"})).is_ok());
+        assert!(
+            serde_json::from_value::<Request>(json!({"action":"status","tester":true})).is_err()
+        );
+    }
+
+    #[test]
+    fn origin_and_dns_are_both_constrained() {
+        assert_eq!(
+            host_of("https://artists.example.org").unwrap(),
+            "artists.example.org"
+        );
+        for bad in [
+            "https://repertica.com",
+            "https://studio.repertica.com",
+            "https://home.local",
+            "http://artist.org",
+            "https://artist.org:443",
+            "https://artist.org?key=x",
+            "https://artist.org/",
+            "https://user@artist.org",
+            "https://artist.org#x",
+            "https://artist.org/..",
+            "https://artist.org.",
+            "https://127.0.0.1",
+            "https://127.1",
+            "https://[::1]",
+            "https://192.168.0.2",
+            "https://a..org",
+            "https://a-.org",
+            "https://x.%61.org",
+        ] {
+            assert!(host_of(bad).is_err(), "{bad}");
+        }
+        for bad in [
+            "0.0.0.0",
+            "127.0.0.1",
+            "10.0.0.1",
+            "169.254.169.254",
+            "192.168.1.2",
+            "172.16.0.4",
+            "100.64.0.1",
+            "203.0.113.99",
+            "198.19.255.255",
+            "224.0.0.1",
+            "::1",
+            "::ffff:127.0.0.1",
+            "fd12::1",
+            "fe80::2",
+            "2001:db8::1",
+            "2002:7f00:1::",
+        ] {
+            assert!(!public_address(bad.parse().unwrap()), "{bad}");
+        }
+        for valid in ["1.1.1.1", "2606:4700:4700::1111"] {
+            assert!(public_address(valid.parse().unwrap()));
+        }
+    }
+
+    #[test]
+    fn set_requires_explicit_consent_or_explicit_null() {
+        let value = json!({"action":"set","session":"opaque","artworkId":"a"});
+        assert!(serde_json::from_value::<Request>(value.clone()).is_err());
+        let mut withdrawal = value;
+        withdrawal["options"] = Value::Null;
+        let Request::Set { options, .. } = serde_json::from_value::<Request>(withdrawal).unwrap()
+        else {
+            panic!()
+        };
+        assert!(serde_json::from_value::<Option<Options>>(options)
+            .unwrap()
+            .is_none());
+        assert!(serde_json::from_value::<Options>(json!({"includePrice":true})).is_err());
+        assert!(serde_json::from_value::<Options>(
+            json!({"includePrice":false,"includeDescription":false,
+            "includeStatus":false,"includeGallery":false,"includeTranslations":false})
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn ack_requires_exact_destination_revision_id_and_visibility() {
+        let job = Job {
+            public_id: "a".repeat(32),
+            revision: 13,
+            body: None,
+        };
+        let ack = json!({"siteId":"east","id":job.public_id,"revision":13,"visible":false});
+        assert!(acknowledged(&ack, "east", &job));
+        for (key, value) in [
+            ("id", json!("x")),
+            ("siteId", json!("west")),
+            ("revision", json!(12)),
+            ("visible", json!(true)),
+            ("visible", Value::Null),
+        ] {
+            let mut bad = ack.clone();
+            bad[key] = value;
+            assert!(!acknowledged(&bad, "east", &job));
+        }
+    }
+
+    #[test]
+    fn inventory_rejects_unknown_site_bad_revision_repeated_ids_and_cursors() {
+        let rows: Vec<_> = (1..=25)
+            .map(|n| json!({"id":format!("{n:032x}"),"revision":n}))
+            .collect();
+        let page = json!({"siteId":"east","items":rows,"next":rows[24]["id"]});
+        let mut live = BTreeMap::new();
+        assert!(accept_page(&page, "west", &mut live).is_err());
+        assert!(accept_page(&page, "east", &mut live).unwrap());
+        assert_eq!(live.len(), 25);
+        assert!(accept_page(&page, "east", &mut live).is_err());
+        for bad in [
+            json!({"siteId":"east","items":[]}),
+            json!({"siteId":"east","items":[],"next":"?a"}),
+            json!({"siteId":"east","items":[{"id":"a".repeat(32),"revision":0}],"next":null}),
+            json!({"siteId":"east","items":[{"id":"invalid","revision":2}],"next":null}),
+        ] {
+            assert!(accept_page(&bad, "east", &mut live).is_err());
+        }
+        let end = json!({"siteId":"east","items":[],"next":null});
+        assert!(!accept_page(&end, "east", &mut live).unwrap());
+    }
+
+    #[test]
+    fn the_vault_secret_never_appears_in_a_snapshot_or_queue_scope() {
+        let grant = Grant {
+            archive: "a".repeat(32),
+            account: "tester".into(),
+            revision: 7,
+            session: nonce(),
+            checked: Instant::now(),
+            destination: None,
+        };
+        let mut site = Link {
+            origin: "https://atelier.example".into(),
+            site_id: "one".into(),
+            token: "f".repeat(64),
+        };
+        let scope = site.scope(&grant);
+        assert!(!scope.contains(&site.token));
+        site.token = "d".repeat(64);
+        assert_eq!(scope, site.scope(&grant));
+        site.site_id = "two".into();
+        assert_ne!(scope, site.scope(&grant));
+        let snapshot = Snapshot {
+            session: grant.session,
+            origin: Some(site.origin),
+            site_id: Some(site.site_id),
+            rows: Vec::new(),
+            error: None,
+        };
+        let data = serde_json::to_string(&snapshot).unwrap();
+        assert!(!data.contains(&site.token) && !data.contains("tester") && !data.contains("token"));
+        assert!(data.contains("siteId"));
+    }
+}

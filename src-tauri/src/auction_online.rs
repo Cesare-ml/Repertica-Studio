@@ -94,6 +94,12 @@ impl AuctionSession {
         self.revision() == revision && self.bearer().is_some() && self.revision() == revision
     }
 
+    #[cfg(debug_assertions)]
+    pub(crate) fn matches_pilot_account(&self, revision: u64, account: &str) -> bool {
+        self.revision() == revision && self.bearer().and_then(|b| account_binding(&b)).as_deref() == Some(account)
+            && self.revision() == revision
+    }
+
     fn bearer(&self) -> Option<String> {
         let mut guard = self.token.lock().ok()?;
         match guard.as_ref() {
@@ -163,7 +169,7 @@ impl AuctionSession {
 
 /// The access token comes only from the fixed HTTPS identity provider. Keep it
 /// native; expose only a stable, domain-separated binding to its account sub.
-fn account_binding(bearer: &str) -> Option<String> {
+pub(crate) fn account_binding(bearer: &str) -> Option<String> {
     let mut parts=bearer.split('.');
     let (Some(_header),Some(payload),Some(_signature),None)=(parts.next(),parts.next(),parts.next(),parts.next()) else {return None};
     let bytes=URL_SAFE_NO_PAD.decode(payload).ok()?;
@@ -901,6 +907,24 @@ mod tests {
     fn account_token(id:u32) -> String {
         let payload=serde_json::json!({"sub":format!("repertica:{id}")}).to_string();
         format!("aaa.{}.ccc",URL_SAFE_NO_PAD.encode(payload.as_bytes()))
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn pilot_lease_cannot_survive_a_token_for_another_account_or_logout() {
+        let session = AuctionSession::default();
+        let install = |id| session.store(session.revision(), Token {
+            value: account_token(id), expires_at: Instant::now() + Duration::from_secs(60)
+        });
+        let account = account_binding(&account_token(7)).unwrap();
+        assert!(!session.matches_pilot_account(0, &account));
+        assert!(install(7));
+        assert!(session.matches_pilot_account(0, &account));
+        assert!(install(8));
+        assert!(!session.matches_pilot_account(0, &account));
+        session.sign_out();
+        assert!(install(7));
+        assert!(!session.matches_pilot_account(0, &account));
     }
 
     fn local() -> Endpoints {

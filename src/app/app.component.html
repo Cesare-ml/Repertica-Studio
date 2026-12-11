@@ -126,6 +126,10 @@
           <app-studio-download [language]="language" [disabled]="!initialized" (downloaded)="refresh()"></app-studio-download>
           <button class="primary action-glyph action-glyph--artworks" type="button" (click)="newArtwork()" [disabled]="!initialized">{{ tr('+ Aggiungi opera') }}</button>
         </div></div>
+      <div *ngIf="website.origin && website.error as siteError" class="alert error" role="alert">
+        {{ website.text(siteError) }}
+        <button type="button" class="small" (click)="website.tick(true)" [disabled]="website.busy">{{ website.text('sync') }}</button>
+      </div>
       <div class="filter-row archive-filters">
         <input type="search" [placeholder]="tr('Titolo, codice, tecnica, collezionista…')" [(ngModel)]="search" (ngModelChange)="prioritizeArtworkThumbnails()" [attr.aria-label]="tr('Cerca opere')">
         <label class="filter-control"><span>{{ tr('Stato') }}</span><select [(ngModel)]="artworkStatusFilter" [attr.aria-label]="tr('Filtra opere per stato')">
@@ -148,7 +152,7 @@
         <button type="button" class="small danger-text action-glyph action-glyph--delete" [disabled]="busy" (click)="deleteSelectedArtworks()">{{ tr('Elimina selezionati') }}</button>
         <button type="button" class="small" (click)="selectedArtworkIds.clear()">{{ tr('Deseleziona') }}</button></div>
       <div class="panel table-scroll">
-        <table><thead><tr><th class="pick"><input type="checkbox" [checked]="allPicked(visibleArtworks, selectedArtworkIds)" (change)="toggleAll(visibleArtworks, selectedArtworkIds)" [attr.aria-label]="tr('Seleziona tutti')"></th><th>{{ tr('Opera') }}</th><th>{{ tr('Anno / tecnica') }}</th><th>{{ tr('Misure') }}</th><th>{{ tr('Prezzo') }}</th><th>{{ tr('Stato') }}</th><th *ngIf="siteCatalog.ready" [title]="tr('La selezione non conferma la pubblicazione online.')">{{ tr('Sito artista') }}</th><th>{{ tr('Collezionista') }}</th><th>{{ tr('Operazioni') }}</th></tr></thead>
+        <table><thead><tr><th class="pick"><input type="checkbox" [checked]="allPicked(visibleArtworks, selectedArtworkIds)" (change)="toggleAll(visibleArtworks, selectedArtworkIds)" [attr.aria-label]="tr('Seleziona tutti')"></th><th>{{ tr('Opera') }}</th><th>{{ tr('Anno / tecnica') }}</th><th>{{ tr('Misure') }}</th><th>{{ tr('Prezzo') }}</th><th>{{ tr('Stato') }}</th><th *ngIf="website.origin as origin" [title]="origin">{{ website.text('column') }}</th><th *ngIf="siteCatalog.ready" [title]="tr('La selezione non conferma la pubblicazione online.')">{{ tr('Sito artista') }}</th><th>{{ tr('Collezionista') }}</th><th>{{ tr('Operazioni') }}</th></tr></thead>
           <tbody><tr *ngFor="let a of visibleArtworks">
             <td class="pick"><input type="checkbox" [checked]="selectedArtworkIds.has(a.id)" (change)="toggleId(selectedArtworkIds, a.id)" [attr.aria-label]="tr('Seleziona') + ': ' + a.title"></td>
             <td><div class="work-cell"><button type="button" class="work-open" (click)="openViewer(a)" [attr.aria-label]="tr('Apri a schermo intero') + ': ' + a.title" [title]="tr('Apri a schermo intero')"><span class="work-image"><img *ngIf="thumbnails[a.id]" [src]="thumbnails[a.id]" alt=""><span *ngIf="!thumbnails[a.id]">R</span></span></button>
@@ -157,6 +161,17 @@
             <td>{{ dimensions(a) }}</td>
             <td>{{ priceLabel(a) }}<small class="stacked" *ngIf="priceNote(a)">{{ priceNote(a) }}</small><small class="stacked" *ngIf="hourValueNote(a)">{{ hourValueNote(a) }}</small></td>
             <td><span class="status" [ngClass]="a.status">{{ artworkStatusLabel(a) }}</span></td>
+            <td *ngIf="website.origin as origin">
+              <div class="backup-actions">
+                <button type="button" role="switch" class="chip-toggle" [class.on]="website.selected(a.id)"
+                  [attr.aria-checked]="website.selected(a.id)" [attr.aria-label]="website.text('publish') + ' · ' + a.title + ' · ' + origin"
+                  [disabled]="busy || website.busy" (click)="website.toggle(a)">
+                  <span class="chip-mark" aria-hidden="true"></span>{{ website.status(a.id) }}
+                </button>
+                <button class="small" type="button" *ngIf="website.selected(a.id) || website.conflict(a.id)"
+                  [disabled]="busy || website.busy" (click)="website.open(a)">{{ website.text('options') }}</button>
+              </div>
+            </td>
             <td *ngIf="siteCatalog.ready"><span class="status" [attr.title]="tr('La selezione non conferma la pubblicazione online.')">{{ siteCatalogLabel(a.id) }}</span></td>
             <td><button *ngIf="salesByArtwork[a.id] as sale" type="button" class="link-button"
               (click)="openCollectorFromArtwork(a.id)" [attr.aria-label]="'Apri il collezionista ' + sale.collector_name">{{ sale.collector_name }}</button>
@@ -370,6 +385,37 @@
         <div class="settings-content">
       <div class="settings-tab" *ngIf="settingsTab === 'profile'" role="tabpanel" [attr.aria-labelledby]="'settings-tab-profile'">
         <header class="settings-head"><h3>{{ tr(settingsTabInfo('profile').title) }}</h3><p>{{ tr(settingsTabInfo('profile').description) }}</p></header>
+        <div *ngIf="website.ready" class="backup-block">
+          <h3>{{ website.text('settings') }} · {{ website.text('pilot') }}</h3>
+          <ng-container *ngIf="website.origin as origin; else linkIndependentSite">
+            <strong>{{ origin }}</strong>
+            <p>{{ website.text('auto') }}</p>
+            <div class="backup-actions">
+              <button type="button" class="primary" (click)="website.tick(true)" [disabled]="website.busy">{{ website.text(website.progress ? 'progress' : 'sync') }}</button>
+              <button type="button" class="secondary" (click)="website.disconnect()" [disabled]="website.busy">{{ website.text('disconnect') }}</button>
+              <span role="status" *ngIf="website.pendingCount">{{ website.text('waiting') }} · {{ website.pendingCount }}</span>
+            </div>
+            <div *ngFor="let conflict of website.conflicts">
+              <p>{{ website.text('conflict') }}</p>
+              <div class="backup-actions">
+                <code>{{ conflict.publicId }}</code>
+                <button type="button" class="small danger-text" [disabled]="website.busy" (click)="website.remove(conflict.artworkId)">{{ website.text('remove') }}</button>
+              </div>
+            </div>
+          </ng-container>
+          <ng-template #linkIndependentSite>
+            <p>{{ website.text('setup') }}</p>
+            <div class="settings-form-grid">
+              <label class="settings-input"><span>{{ website.text('origin') }}</span>
+                <input type="url" [(ngModel)]="website.address" [disabled]="website.busy" placeholder="https://atelier.example" autocomplete="off" spellcheck="false"></label>
+              <label class="settings-input"><span>{{ website.text('key') }}</span>
+                <input #publishKey type="password" autocomplete="new-password" spellcheck="false" [disabled]="website.busy" aria-describedby="key-instructions"></label>
+            </div>
+            <p class="hint" id="key-instructions">{{ website.text('keyHint') }}</p>
+            <button type="button" class="primary" (click)="website.connect(publishKey)" [disabled]="website.busy || !website.address.trim()">{{ website.text('connect') }}</button>
+          </ng-template>
+          <p role="alert" *ngIf="website.error as problem" class="warning">{{ website.text(problem) }}</p>
+        </div>
         <div class="backup-block artist-block">
           <h3>{{ tr('Artista e certificati') }}</h3>
           <p>{{ tr('Il nome e cognome firma la dichiarazione dei certificati; il nome d’artista, se c’è, compare al suo posto come autore sui certificati e nelle brochure.') }}</p>
@@ -667,6 +713,11 @@
 
 <rp-artwork-viewer *ngIf="viewerIndex !== null" [artworks]="viewerArtworks" [startIndex]="viewerIndex" [language]="language" [buyers]="buyersByArtwork" [prices]="pricesByArtwork" [aiAvailable]="ai.ready"
   (closed)="viewerIndex = null" (edit)="viewerIndex = null; editArtwork($event)" (gallery)="viewerIndex = null; openGallery($event)" (assistant)="viewerIndex = null; openAi($event)"></rp-artwork-viewer>
+
+<rp-site-publisher-review *ngIf="website.origin && website.review as review"
+  [publisher]="website" [review]="review" [thumbnail]="thumbnails[review.artwork.id]"
+  [measurements]="dimensions(review.artwork)" [availability]="review.artwork.status === 'archived' ? website.text('notForSale') : artworkStatusLabel(review.artwork)"
+  [price]="review.artwork.fixed_price_cents === null ? '' : euros(review.artwork.fixed_price_cents)"></rp-site-publisher-review>
 
 <rp-ai-assistant *ngIf="ai.ready && aiArtwork as permittedArtwork" [artwork]="permittedArtwork" [language]="language" (closed)="aiArtwork = null" (saved)="aiSaved()"></rp-ai-assistant>
 

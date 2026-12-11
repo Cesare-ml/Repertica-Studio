@@ -1,0 +1,264 @@
+import type { Artwork } from './models';
+import type { AppLanguage } from './i18n';
+import { siteText, type SiteLabel } from './site-publisher-text';
+
+export const optionKeys = ['includeDescription', 'includePrice', 'includeStatus', 'includeGallery', 'includeTranslations'] as const;
+export type PublicationOptions = Record<typeof optionKeys[number], boolean>;
+const defaults: PublicationOptions = {
+  includeDescription: false, includePrice: false, includeGallery: false, includeStatus: false, includeTranslations: false
+};
+const labels = {
+  private: 'private', published: 'published', 'pending-publish': 'publishPending',
+  'pending-remove': 'removalPending', conflict: 'conflict', invalid: 'invalidWork'
+} as const;
+type SiteRow = {
+  artworkId: string; publicId: string; revision: number; state: keyof typeof labels;
+  visible: boolean; options: PublicationOptions | null
+};
+type Snapshot = { session: string; siteId: string | null; origin: string | null; rows: SiteRow[]; error: string | null };
+type Context = { signedIn: boolean; revision: number; tester: boolean | null; online: boolean; language: AppLanguage };
+type Action = {action: 'status' | 'sync' | 'disconnect'}
+  | {action: 'connect'; origin: string; token: string}
+  | {action: 'set'; artworkId: string; options: PublicationOptions | null};
+type Bridge = (request: Action & { session?: string }) => Promise<unknown>;
+export type Review = { artwork: Artwork; options: PublicationOptions; conflict: boolean; update: boolean };
+
+function originOf(address: string): string | null {
+  // Also reject normalized traversal, credentials, fragments and trailing query delimiters.
+  if (!/^https:\/\/[a-zA-Z0-9.-]+\/?$/.test(address)) return null;
+  try {
+    const url = new URL(address);
+    return url.hostname.includes('.') && !url.hostname.endsWith('.') ? url.origin : null;
+  } catch { return null; }
+}
+
+function parseSnapshot(raw: unknown): Snapshot {
+  const x = raw as Snapshot;
+  if (!x || typeof x.session !== 'string' || !x.session || !Array.isArray(x.rows)
+      || (x.origin === null ? x.siteId !== null || x.rows.length !== 0
+        : typeof x.origin !== 'string' || originOf(x.origin) !== x.origin
+          || typeof x.siteId !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(x.siteId))
+      || (x.error !== null && typeof x.error !== 'string')) throw Error('invalid_snapshot');
+  const seen = new Set<string>();
+  for (const row of x.rows) {
+    if (!row || !row.artworkId || typeof row.artworkId !== 'string' || seen.has(row.artworkId)
+        || typeof row.publicId !== 'string' || !/^[a-f0-9]{32}$/.test(row.publicId)
+        || typeof row.state !== 'string' || !Object.hasOwn(labels, row.state) || typeof row.visible !== 'boolean'
+        || !Number.isSafeInteger(row.revision) || row.revision < 0
+        || (row.options !== null && (!row.options || optionKeys.some(k => typeof row.options![k] !== 'boolean'))))
+      throw Error('invalid_snapshot');
+    seen.add(row.artworkId);
+  }
+  return x;
+}
+
+/** The native pilot checks its own authorization. Never persist a grant or a publishing key here. */
+export class SitePublisher {
+  private readonly send: Bridge;
+  private readonly context: () => Context;
+  private readonly changed: () => void;
+  private readonly confirm: (message: string) => Promise<boolean>;
+  private readonly clock: () => number;
+  private rows = new Map<string, SiteRow>();
+  private snapshot: Snapshot | null = null;
+  private epoch = 0;
+  private sessionRevision = -1;
+  private deadline = 0;
+  private lastCheck = 0;
+  private syncing = false;
+  private resync = false;
+  private destroyed = false;
+  private retryAt = 0;
+  private failures = 0;
+  private expiry?: ReturnType<typeof setTimeout>;
+  review: Review | null = null;
+  error: SiteLabel | null = null;
+  busy = false;
+  pendingCount = 0;
+  conflicts: SiteRow[] = [];
+  address = '';
+  readonly keys = optionKeys;
+
+  constructor(send: Bridge, context: () => Context, changed: () => void,
+    confirm: (message: string) => Promise<boolean>, clock = () => Date.now()) {
+    this.send = send;
+    this.context = context;
+    this.changed = changed;
+    this.confirm = confirm;
+    this.clock = clock;
+  }
+
+  text(key: SiteLabel): string { return siteText(key, this.context().language); }
+  get ready(): boolean {
+    const c = this.context();
+    return !this.destroyed && !!this.snapshot && c.signedIn && c.revision === this.sessionRevision
+      && c.tester !== false && this.clock() < this.deadline;
+  }
+  get origin(): string | null { return this.ready ? this.snapshot!.origin : null; }
+  selected(id: string): boolean { return this.ready && this.rows.get(id)?.visible === true; }
+  status(id: string): string {
+    const state = this.ready ? this.rows.get(id)?.state : null;
+    return state ? this.text(labels[state]) : this.text('private');
+  }
+  conflict(id: string): boolean { return this.ready && this.rows.get(id)?.state === 'conflict'; }
+  get progress(): boolean { return this.syncing; }
+
+  invalidate(): void {
+    this.epoch++;
+    clearTimeout(this.expiry);
+    this.snapshot = null;
+    this.rows.clear();
+    this.conflicts = [];
+    this.review = null;
+    this.address = '';
+    this.busy = this.syncing = this.resync = false;
+    this.deadline = this.retryAt = this.pendingCount = this.lastCheck = this.failures = 0;
+    this.error = null;
+  }
+  destroy(): void { this.destroyed = true; this.invalidate(); }
+
+  /** A temporary null capability during a refresh cannot grant a new session. */
+  sessionChanged(): void {
+    if (this.destroyed) return;
+    const c = this.context();
+    if (this.sessionRevision !== c.revision || !c.signedIn || c.tester === false) {
+      this.invalidate();
+      this.sessionRevision = c.revision;
+      this.changed();
+    }
+    if (c.signedIn && c.tester === true && !this.snapshot) void this.tick();
+  }
+
+  async tick(force = false): Promise<void> {
+    const c = this.context();
+    if (this.destroyed || !c.signedIn || !c.online || c.tester === false || this.busy || this.review) return;
+    if (!this.ready && c.tester !== true) return;
+    if (!force && this.clock() < this.retryAt) return;
+    if (!this.ready || !this.origin) {
+      if (!force && this.lastCheck && this.clock() - this.lastCheck < 50_000) return;
+      if (!await this.run({ action: 'status' }) || !this.origin) return;
+    }
+    // Bound any one drain. Pending rows remaining after ten batches resume on the next tick.
+    for (let n = 0; n < 10 && this.origin && this.context().online; n++) {
+      if (!await this.run({action: 'sync'}) || !this.pendingCount) return;
+    }
+  }
+
+  archiveChanged(): void {
+    if (!this.origin) return;
+    this.review = null;
+    if (this.busy) this.resync = true;
+    else void this.tick();
+  }
+
+  async connect(field: HTMLInputElement): Promise<void> {
+    const token = field.value.trim();
+    field.value = '';
+    if (!this.ready || this.busy || this.origin) return;
+    const origin = originOf(this.address.trim());
+    if (!origin || !/^[a-f0-9]{64}$/.test(token)) { this.error = 'invalid'; return; }
+    const epoch = this.epoch;
+    if (!await this.confirm(this.text('confirmTarget') + '\n' + origin)
+        || epoch !== this.epoch || !this.ready || this.origin || origin !== originOf(this.address.trim())) return;
+    if (await this.run({action:'connect', origin, token})) {
+      this.address = '';
+      await this.tick(true);
+    }
+  }
+  async disconnect(): Promise<void> {
+    const epoch = this.epoch;
+    const origin = this.origin;
+    if (!origin || this.busy || !await this.confirm(origin + '\n\n' + this.text('disconnectHint'))
+        || epoch !== this.epoch || origin !== this.origin) return;
+    await this.run({action: 'disconnect'});
+  }
+
+  open(artwork: Artwork): void {
+    if (!this.origin || this.busy) return;
+    const row = this.rows.get(artwork.id);
+    this.error = null;
+    const options = row?.visible && row.options ? row.options : defaults;
+    this.review = { artwork, options: {...options}, conflict: row?.state === 'conflict', update: !!row?.visible };
+  }
+  async toggle(artwork: Artwork): Promise<void> {
+    if (!this.origin || this.busy) return;
+    if (!this.selected(artwork.id)) { this.open(artwork); return; }
+    await this.remove(artwork.id);
+  }
+  async remove(id: string): Promise<void> {
+    const epoch = this.epoch;
+    const row = this.rows.get(id);
+    if (!row || !this.origin || this.busy) return;
+    if (row.state === 'conflict' && !await this.confirm(this.origin + '\n' + row.publicId + '\n' + this.text('withdrawConflict'))) return;
+    if (epoch !== this.epoch || !this.origin || row !== this.rows.get(id)) return;
+    if (await this.run({action:'set', artworkId:id, options:null})) {
+      this.review = null;
+      await this.tick(true);
+    }
+  }
+  async save(review: Review): Promise<void> {
+    if (this.review !== review || this.busy || !this.origin || !review.artwork.image_path) return;
+    if (review.conflict && !await this.confirm(this.origin + '\n' + this.text('replaceConflict'))) return;
+    if (!this.origin || this.review !== review) return;
+    if (await this.run({action:'set', artworkId:review.artwork.id, options:{...review.options}})) {
+      this.review = null;
+      await this.tick(true);
+    }
+  }
+
+  private async run(request: Action): Promise<boolean> {
+    const c = this.context(), epoch = this.epoch;
+    const checking = request.action === 'status';
+    if (this.busy || this.destroyed || !c.signedIn || (checking ? c.tester !== true : !this.ready)) return false;
+    const valid = () => !this.destroyed && epoch === this.epoch && c.revision === this.context().revision
+      && this.context().signedIn && this.context().tester !== false;
+    this.busy = true;
+    this.syncing = request.action === 'sync';
+    this.changed();
+    try {
+      const raw = await this.send(checking ? request : {...request, session:this.snapshot!.session});
+      if (!valid()) return false;
+      const data = parseSnapshot(raw);
+      this.sessionRevision = c.revision;
+      if (checking || this.syncing || request.action === 'connect') {
+        this.lastCheck = this.clock();
+        this.deadline = this.lastCheck + 300_000;
+        clearTimeout(this.expiry);
+        this.expiry = setTimeout(() => {
+          if (valid()) { this.invalidate(); this.changed(); }
+        }, 300_000);
+      }
+      this.snapshot = data;
+      this.rows = new Map(data.rows.map(row => [row.artworkId, row]));
+      this.conflicts = data.rows.filter(row => row.state === 'conflict');
+      this.pendingCount = data.rows.filter(row => row.state.startsWith('pending-')).length;
+      if (data.error) throw data.error;
+      this.error = null;
+      this.retryAt = this.failures = 0;
+      return true;
+    } catch (e) {
+      if (!valid()) return false;
+      const code = typeof e === 'string' ? e : e instanceof Error ? e.message : '';
+      if (['pilot_denied', 'sign_in_required', 'session_changed', 'site_link_changed', 'invalid_snapshot'].includes(code)
+          || (checking && code !== 'network_unavailable')) {
+        this.invalidate();
+      } else {
+        this.error = code === 'site_conflict' ? 'conflict' : code === 'site_unauthorized' ? 'unauthorized'
+          : ['invalid_artwork','artwork_not_found'].includes(code) ? 'invalidWork'
+          : ['storage_unavailable','site_queue_unavailable'].includes(code) ? 'storage'
+          : code === 'site_recovery' ? 'recovery' : code === 'invalid_site' ? 'invalid' : 'failure';
+        this.retryAt = this.clock() + Math.min(300_000, 15_000 * 2 ** Math.min(this.failures++, 5));
+      }
+      return false;
+    } finally {
+      if (valid()) {
+        this.busy = this.syncing = false;
+        this.changed();
+        if (this.resync) { this.resync = false; queueMicrotask(() => void this.tick()); }
+      } else if (!this.destroyed) {
+        if (epoch === this.epoch) this.invalidate();
+        this.changed();
+      }
+    }
+  }
+}

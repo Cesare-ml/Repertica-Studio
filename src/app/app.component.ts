@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { ChangeDetectorRef, Component, OnInit } from '@angular/core';
+import { ChangeDetectorRef, Component, isDevMode, OnDestroy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -18,6 +18,8 @@ import type { EditorResult } from './image-edit';
 import { BrochuresComponent } from './brochures.component';
 import { AuctionsComponent } from './auctions.component';
 import { AuctionOnlineService } from './auction-online.service';
+import { SitePublisher } from './site-publisher';
+import { SitePublisherReviewComponent } from './site-publisher-review.component';
 import { SiteCatalogView, type SiteCatalogSnapshot } from './site-catalog-view';
 import { BusinessMailComponent } from './business-mail.component';
 import type { WinnerMailDraft } from './auction-winner-mail';
@@ -95,11 +97,11 @@ const sourceStatuses: Record<string, string> = { VENDUTA: 'Venduta', DONATA: 'Do
 @Component({
   selector: 'rp-root',
   standalone: true,
-  imports: [CommonModule, FormsModule, ImageDropDirective, StudioDownloadComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent, AiAssistantComponent, AiCostsComponent],
+  imports: [CommonModule, FormsModule, ImageDropDirective, StudioDownloadComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent, AiAssistantComponent, AiCostsComponent, SitePublisherReviewComponent],
   templateUrl: './app.component.html',
   styleUrls: ['./app.component.css']
 })
-export class AppComponent implements OnInit {
+export class AppComponent implements OnInit, OnDestroy {
   artworkStatusLabel(artwork: Artwork): string {
     const source = artwork.local_status ?? artwork.source_status;
     const imported = artwork.status === 'archived' && source ? sourceStatuses[source] : undefined;
@@ -191,6 +193,23 @@ export class AppComponent implements OnInit {
     revision: this.auctionOnline.sessionRevision,
     online: typeof navigator === 'undefined' || navigator.onLine
   }));
+  // The independent site does not reuse the read-only historical catalog or its state.
+  private readonly publisherEnabled = isDevMode() && isTauri();
+  readonly website = new SitePublisher(request => invoke('site_pilot', { request }), () => ({
+    signedIn: this.publisherEnabled && this.auctionOnline.status.signedIn, revision: this.auctionOnline.sessionRevision,
+    tester: this.auctionOnline.testCapability, online: navigator.onLine, language: this.language
+  }), () => this.change.detectChanges(), confirmed);
+  private publisherInterval?: ReturnType<typeof setInterval>;
+  private publisherSubscription?: { unsubscribe(): void };
+  private publisherSession?: { unsubscribe(): void };
+  private readonly resumePublishing = () => void this.website.tick(true);
+  ngOnDestroy(): void {
+    this.publisherSubscription?.unsubscribe();
+    this.publisherSession?.unsubscribe();
+    clearInterval(this.publisherInterval);
+    window.removeEventListener('online', this.resumePublishing);
+    this.website.destroy();
+  }
   private async refreshSiteCatalog(): Promise<void> {
     const pending = this.siteCatalog.refresh();
     this.change.detectChanges();
@@ -415,6 +434,12 @@ export class AppComponent implements OnInit {
       this.initialized = true;
       window.addEventListener('offline', () => { this.siteCatalog.invalidate(); this.change.detectChanges(); });
       window.addEventListener('online', () => void this.refreshSiteCatalog());
+      if (this.publisherEnabled) {
+        this.publisherSubscription = this.auctionOnline.testCapabilityChanges.subscribe(() => this.website.sessionChanged());
+        this.publisherSession = this.auctionOnline.sessionChanges.subscribe(() => this.website.sessionChanged());
+        this.publisherInterval = setInterval(() => void this.website.tick(), 60_000);
+        window.addEventListener('online', this.resumePublishing);
+      }
       this.auctionOnline.sessionChanges.subscribe(() => {
         void this.refreshSiteCatalog();
         if (!this.ai.ready) this.clearExperimentalUi();
@@ -781,6 +806,7 @@ export class AppComponent implements OnInit {
         api.listSaleReceipts(), api.listSaleBalances(), api.receiptYearOverview(this.financeYear),
         invoke<ArtworkTransfer[]>('list_artwork_transfers')
       ]);
+      this.website.archiveChanged();
       this.artworks=artworks; this.collectors=collectors; this.sales=sales; this.certificates=certificates;
       if (this.auctionOnline.status.signedIn) { this.siteCatalog.invalidate(); void this.refreshSiteCatalog(); }
       this.overview=overview; this.dataPath=dataPath; this.expenses=expenses; this.finances=finances; this.transfers=transfers;
@@ -929,7 +955,9 @@ export class AppComponent implements OnInit {
     if (this.busy || this.restoreCandidate !== candidate) return;
     this.busy = true; this.errorMessage = ''; this.notice = '';
     try {
+      this.website.invalidate();
       this.lastRestore = await api.restoreBackup(candidate.directory);
+      this.website.invalidate();
       this.thumbnails = {};
       this.collectorThumbs = {};
       this.closeGallery();

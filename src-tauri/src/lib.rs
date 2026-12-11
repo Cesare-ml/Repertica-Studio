@@ -41,6 +41,10 @@ mod auction_bid_cache;
 mod auction_device_session;
 mod site_certificates;
 mod site_catalog;
+#[cfg(debug_assertions)]
+mod site_queue;
+#[cfg(debug_assertions)]
+mod site_pilot;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -66,6 +70,8 @@ pub fn run() {
             studio_download::download_studio_artworks,
             studio_download::auction_artwork_identity,
             site_catalog::site_catalog_snapshot,
+            #[cfg(debug_assertions)]
+            site_pilot::site_pilot,
             business_mail::mail_list_accounts,
             business_mail::mail_save_account,
             business_mail::mail_remove_account,
