@@ -57,7 +57,7 @@ export class SitePublisher {
   private readonly send: Bridge;
   private readonly context: () => Context;
   private readonly changed: () => void;
-  private readonly confirm: (message: string) => Promise<boolean>;
+  private readonly confirmed: (message: string) => Promise<boolean>;
   private readonly clock: () => number;
   private rows = new Map<string, SiteRow>();
   private snapshot: Snapshot | null = null;
@@ -80,11 +80,11 @@ export class SitePublisher {
   readonly keys = optionKeys;
 
   constructor(send: Bridge, context: () => Context, changed: () => void,
-    confirm: (message: string) => Promise<boolean>, clock = () => Date.now()) {
+    confirmed: (message: string) => Promise<boolean>, clock = () => Date.now()) {
     this.send = send;
     this.context = context;
     this.changed = changed;
-    this.confirm = confirm;
+    this.confirmed = confirmed;
     this.clock = clock;
   }
 
@@ -158,7 +158,7 @@ export class SitePublisher {
     const origin = originOf(this.address.trim());
     if (!origin || !/^[a-f0-9]{64}$/.test(token)) { this.error = 'invalid'; return; }
     const epoch = this.epoch;
-    if (!await this.confirm(this.text('confirmTarget') + '\n' + origin)
+    if (!await this.confirmed(this.text('confirmTarget') + '\n' + origin)
         || epoch !== this.epoch || !this.ready || this.origin || origin !== originOf(this.address.trim())) return;
     if (await this.run({action:'connect', origin, token})) {
       this.address = '';
@@ -168,7 +168,7 @@ export class SitePublisher {
   async disconnect(): Promise<void> {
     const epoch = this.epoch;
     const origin = this.origin;
-    if (!origin || this.busy || !await this.confirm(origin + '\n\n' + this.text('disconnectHint'))
+    if (!origin || this.busy || !await this.confirmed(origin + '\n\n' + this.text('disconnectHint'))
         || epoch !== this.epoch || origin !== this.origin) return;
     await this.run({action: 'disconnect'});
   }
@@ -189,7 +189,7 @@ export class SitePublisher {
     const epoch = this.epoch;
     const row = this.rows.get(id);
     if (!row || !this.origin || this.busy) return;
-    if (row.state === 'conflict' && !await this.confirm(this.origin + '\n' + row.publicId + '\n' + this.text('withdrawConflict'))) return;
+    if (row.state === 'conflict' && !await this.confirmed(this.origin + '\n' + row.publicId + '\n' + this.text('withdrawConflict'))) return;
     if (epoch !== this.epoch || !this.origin || row !== this.rows.get(id)) return;
     if (await this.run({action:'set', artworkId:id, options:null})) {
       this.review = null;
@@ -198,7 +198,7 @@ export class SitePublisher {
   }
   async save(review: Review): Promise<void> {
     if (this.review !== review || this.busy || !this.origin || !review.artwork.image_path) return;
-    if (review.conflict && !await this.confirm(this.origin + '\n' + this.text('replaceConflict'))) return;
+    if (review.conflict && !await this.confirmed(this.origin + '\n' + this.text('replaceConflict'))) return;
     if (!this.origin || this.review !== review) return;
     if (await this.run({action:'set', artworkId:review.artwork.id, options:{...review.options}})) {
       this.review = null;

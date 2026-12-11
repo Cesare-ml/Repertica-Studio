@@ -955,9 +955,9 @@ export class AppComponent implements OnInit, OnDestroy {
     if (this.busy || this.restoreCandidate !== candidate) return;
     this.busy = true; this.errorMessage = ''; this.notice = '';
     try {
-      this.website.invalidate();
+      if (this.publisherEnabled) this.website.invalidate();
       this.lastRestore = await api.restoreBackup(candidate.directory);
-      this.website.invalidate();
+      if (this.publisherEnabled) this.website.invalidate();
       this.thumbnails = {};
       this.collectorThumbs = {};
       this.closeGallery();
