@@ -1,4 +1,4 @@
-import type { MailFolder, MailHeader, MailSyncState } from './models';
+import type { MailFolder, MailHeader, MailList, MailSyncState } from './models';
 
 /** Translator for the mail texts (English keys). */
 export type Translate = (key: string) => string;
@@ -36,6 +36,41 @@ export function senderName(from: string): string {
 export function messageDate(header: Pick<MailHeader, 'date'>): Date | null {
   const date = new Date(header.date);
   return Number.isNaN(date.getTime()) ? null : date;
+}
+/** UIDs identify a message only inside one version of one folder. */
+export function messageKey(header: Pick<MailHeader, 'folder' | 'uid_validity' | 'uid'>): string {
+  return `${header.folder}/${header.uid_validity}/${header.uid}`;
+}
+
+export type LoadedMailList = MailList & { historyLoaded?: true };
+
+function sameMailbox(left: MailList, right: MailList): boolean {
+  return left.folder === right.folder && left.uid_validity === right.uid_validity;
+}
+
+export function appendOlderMail(list: LoadedMailList, older: MailList): LoadedMailList | null {
+  const cursor = list.items.at(-1);
+  if (!cursor || !sameMailbox(list, older)) return null;
+  const items = older.items.filter(item => item.uid < cursor.uid);
+  if (!items.length && older.has_older) return null;
+  return { ...list, exists: older.exists, has_older: older.has_older, items: [...list.items, ...items], historyLoaded: true };
+}
+
+/** Reuse the loaded history only when the refreshed page still overlaps it. Otherwise a gap may have opened. */
+export function refreshRecentMail(previous: LoadedMailList | undefined, recent: MailList): LoadedMailList {
+  const oldest = recent.items.at(-1);
+  if (!previous?.historyLoaded || !oldest || !recent.has_older || !sameMailbox(previous, recent)) return recent;
+  const recentUids = new Set(recent.items.map(item => item.uid));
+  if (!previous.items.some(item => recentUids.has(item.uid))) return recent;
+
+  const history = previous.items.filter(item => item.uid < oldest.uid);
+  if (!history.length) return recent;
+  return {
+    ...recent,
+    has_older: previous.has_older,
+    items: [...recent.items, ...history],
+    historyLoaded: true,
+  };
 }
 /** Messages of the inbox split like the Gestionale does: still to read, and everything else. */
 export function splitInbox<T extends { seen: boolean }>(items: readonly T[]): { unread: T[]; rest: T[] } {

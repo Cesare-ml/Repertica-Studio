@@ -36,6 +36,10 @@
       <div class="alert error" *ngIf="accountError">{{ accountError }} <button type="button" (click)="accountError = ''" [attr.aria-label]="tr('Chiudi errore')">×</button></div>
       <div class="alert error" *ngIf="errorMessage">{{ errorMessage }} <button type="button" (click)="errorMessage = ''" [attr.aria-label]="tr('Chiudi errore')">×</button></div>
       <div class="alert success" *ngIf="notice">{{ notice }} <button type="button" (click)="notice = ''" [attr.aria-label]="tr('Chiudi avviso')">×</button></div>
+      <div class="alert update" *ngIf="ai.ready && mcpPendingRequests.length">
+        <span>{{ tr('Richieste degli assistenti in attesa:') }} {{ mcpPendingRequests.length }}</span>
+        <button type="button" class="small" (click)="goToSettings('ai')">{{ tr('Esamina richieste') }}</button>
+      </div>
       <div class="alert update" *ngIf="(update?.status === 'incompatible_archive' || update?.status === 'unverified_archive' || update?.status === 'not_configured') && !updateBannerHidden">{{ updateText() }} <button type="button" (click)="updateBannerHidden = true" [attr.aria-label]="tr('Chiudi avviso')">×</button></div>
       <div class="alert update" *ngIf="update?.status === 'available' && !updateBannerHidden || updateInstalling">
         <span>{{ tr('Nuova versione disponibile:') }} <strong>{{ update?.version }}</strong>
@@ -54,6 +58,14 @@
           <p>{{ tr('Una vista del tuo archivio e delle attività da seguire.') }}</p></div>
         <button type="button" class="primary" (click)="navigate('artworks'); newArtwork()" [disabled]="!initialized">{{ tr('+ Nuova opera') }}</button>
       </div>
+      <aside class="panel artist-prompt" *ngIf="studioArchive.ready && studioArchive.receive === null" aria-labelledby="archive-preference-title">
+        <div><h3 id="archive-preference-title">{{ tr('Archivio opere') }}</h3>
+          <p>{{ tr('Scegli se ricevere sul computer le opere già salvate nel tuo account Repertica.') }}</p></div>
+        <div class="finance-top-actions">
+          <button type="button" class="secondary" [disabled]="studioArchive.saving" (click)="studioArchive.configure(false)">{{ tr('Solo su questo computer') }}</button>
+          <button type="button" class="primary" [disabled]="studioArchive.saving" (click)="studioArchive.configure(true)">{{ tr('Ricezione automatica delle opere online') }}</button>
+        </div>
+      </aside>
       <aside class="panel artist-prompt" *ngIf="initialized && !artistName" aria-labelledby="artist-prompt-title">
         <div><h3 id="artist-prompt-title">{{ tr('Imposta il tuo profilo') }}</h3>
           <p>{{ tr('Servono per i certificati e per calcolare il prezzo delle opere. Potrai cambiarli quando vuoi in Impostazioni.') }}</p></div>
@@ -113,7 +125,7 @@
         <div class="recent-grid" *ngIf="artworks.length; else noArtworks">
           <div class="recent-item" *ngFor="let a of artworks.slice(0, 4)">
             <div class="recent-image"><img *ngIf="thumbnails[a.id]" [src]="thumbnails[a.id]" alt=""><span *ngIf="!thumbnails[a.id]">R</span></div>
-            <div><strong>{{ a.title }}</strong><small>{{ a.code }} · {{ a.year || 'Anno non indicato' }}</small></div>
+            <div><strong>{{ a.title }}</strong><small>{{ a.code }} · {{ a.year || tr('Anno non indicato') }}</small></div>
           </div>
         </div>
         <ng-template #noArtworks><div class="empty-state"><strong>{{ tr('Nessuna opera in archivio.') }}</strong><p>{{ tr('Crea la prima con «Nuova opera».') }}</p></div></ng-template>
@@ -123,9 +135,17 @@
     <section *ngIf="section === 'artworks'" class="page">
       <div class="section-tools"><div><h2>{{ tr('Archivio opere') }}</h2></div>
         <div class="finance-top-actions">
-          <app-studio-download [language]="language" [disabled]="!initialized" (downloaded)="refresh()"></app-studio-download>
           <button class="primary action-glyph action-glyph--artworks" type="button" (click)="newArtwork()" [disabled]="!initialized">{{ tr('+ Aggiungi opera') }}</button>
         </div></div>
+      <studio-archive-review #archiveReview [language]="language" [auctions]="auctionOnline.cache?.auctions || []"></studio-archive-review>
+      <div class="backup-block" *ngIf="studioArchive.receive && studioArchive.reviews.length">
+        <h3>{{ tr('Opere da verificare') }}</h3>
+        <p *ngFor="let item of studioArchive.reviews">
+          <button type="button" class="link-button" (click)="archiveReview.open(item.onlineId)">
+            {{ tr('Confronta le schede') }} · {{ item.localTitle }} / {{ item.onlineTitle }}
+          </button>
+        </p>
+      </div>
       <div class="filter-row archive-filters">
         <input type="search" [placeholder]="tr('Titolo, codice, tecnica, collezionista…')" [(ngModel)]="search" (ngModelChange)="prioritizeArtworkThumbnails()" [attr.aria-label]="tr('Cerca opere')">
         <label class="filter-control"><span>{{ tr('Stato') }}</span><select [(ngModel)]="artworkStatusFilter" [attr.aria-label]="tr('Filtra opere per stato')">
@@ -152,8 +172,10 @@
           <tbody><tr *ngFor="let a of visibleArtworks">
             <td class="pick"><input type="checkbox" [checked]="selectedArtworkIds.has(a.id)" (change)="toggleId(selectedArtworkIds, a.id)" [attr.aria-label]="tr('Seleziona') + ': ' + a.title"></td>
             <td><div class="work-cell"><button type="button" class="work-open" (click)="openViewer(a)" [attr.aria-label]="tr('Apri a schermo intero') + ': ' + a.title" [title]="tr('Apri a schermo intero')"><span class="work-image"><img *ngIf="thumbnails[a.id]" [src]="thumbnails[a.id]" alt=""><span *ngIf="!thumbnails[a.id]">R</span></span></button>
-              <div><button type="button" class="link-button work-title" (click)="openViewer(a)">{{ a.title }}</button><span class="raw-badge" *ngIf="rawByArtwork[a.id]" [title]="rawByArtwork[a.id].original_name">RAW</span><small>{{ a.code }}<ng-container *ngIf="a.is_sculpture"> · {{ tr('Scultura') }}</ng-container></small></div></div></td>
-            <td>{{ a.year || '—' }}<small class="stacked">{{ a.technique || 'Tecnica non indicata' }}</small></td>
+              <div><button type="button" class="link-button work-title" (click)="openViewer(a)">{{ a.title }}</button>
+                <span *ngIf="studioArchive.linked.has(a.id)" class="archive-sync-icon" role="img" [attr.aria-label]="tr('Collegata a Studio Online')" [attr.title]="tr('Collegata a Studio Online')">✓</span>
+                <span class="raw-badge" *ngIf="rawByArtwork[a.id]" [title]="rawByArtwork[a.id].original_name">RAW</span><small>{{ a.code }}<ng-container *ngIf="a.is_sculpture"> · {{ tr('Scultura') }}</ng-container></small></div></div></td>
+            <td>{{ a.year || '—' }}<small class="stacked">{{ a.technique ? tr(a.technique) : tr('Tecnica non indicata') }}</small></td>
             <td>{{ dimensions(a) }}</td>
             <td>{{ priceLabel(a) }}<small class="stacked" *ngIf="priceNote(a)">{{ priceNote(a) }}</small><small class="stacked" *ngIf="hourValueNote(a)">{{ hourValueNote(a) }}</small></td>
             <td><span class="status" [ngClass]="a.status">{{ artworkStatusLabel(a) }}</span></td>
@@ -162,9 +184,7 @@
               (click)="openCollectorFromArtwork(a.id)" [attr.aria-label]="'Apri il collezionista ' + sale.collector_name">{{ sale.collector_name }}</button>
               <span *ngIf="!salesByArtwork[a.id]">—</span></td>
             <td class="actions"><button class="small action-glyph action-glyph--edit" type="button" (click)="editArtwork(a)">{{ tr('Modifica') }}</button>
-              <button class="small action-glyph action-glyph--photo" type="button" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="chooseCoverPhoto(a, $event[0])" [disabled]="busy" (click)="chooseCoverPhoto(a)">{{ tr('Foto') }}</button>
               <button class="small" type="button" *ngIf="a.status === 'available'" (click)="startAuction(a)">{{ tr('Avvia asta') }}</button>
-              <button class="small action-glyph action-glyph--gallery" type="button" (click)="openGallery(a)">{{ tr('Galleria') }}</button>
               <button class="small" type="button" *ngIf="ai.ready" (click)="openAi(a)" [title]="tr('Assistente IA')">{{ tr('IA') }}</button>
               <button class="small danger-text action-glyph action-glyph--delete" type="button" (click)="deleteArtwork(a)">{{ tr('Elimina') }}</button></td>
           </tr></tbody></table>
@@ -270,8 +290,8 @@
     </section>
 
 
-    <section *ngIf="section === 'mail'" class="page mail-section">
-      <rp-business-mail [language]="language" [collectors]="collectors" [sync]="mailSync" [notifications]="settings.mail_notifications" (notificationsChange)="setMailNotifications($event)" [prefill]="mailPrefill" (prefillUsed)="mailPrefill = null"></rp-business-mail>
+    <section *ngIf="mailVisited" [hidden]="section !== 'mail'" class="page mail-section">
+      <rp-business-mail [active]="section === 'mail'" [language]="language" [collectors]="collectors" [sync]="mailSync" [notifications]="settings.mail_notifications" (notificationsChange)="setMailNotifications($event)" [prefill]="mailPrefill" (prefillUsed)="mailPrefill = null"></rp-business-mail>
     </section>
 
     <section *ngIf="section === 'auctions'" class="page">
@@ -384,8 +404,9 @@
         <div class="backup-block economy-settings">
           <h3>{{ tr('Lingua dell’app') }}</h3><p>{{ tr('La lingua iniziale segue quella del sistema operativo. Se non disponibile, Repertica usa l\'inglese.') }}</p>
           <label class="settings-input"><span>{{ tr('Lingua dell’app') }}</span>
-            <select [(ngModel)]="languageChoice" (ngModelChange)="selectLanguage()">
-              <option *ngFor="let lang of languageOptions" [value]="lang.code">{{ lang.name }}</option>
+            <select [ngModel]="languageChoice" (ngModelChange)="selectLanguage($event)" [disabled]="busy">
+              <option value="system">{{ tr('Lingua di sistema') }}</option>
+              <option *ngFor="let lang of languageOptions" [value]="lang.code" [attr.lang]="lang.code">{{ lang.name }}</option>
             </select>
           </label>
           <p class="backup-note">{{ tr('Le modifiche alla lingua vengono applicate immediatamente.') }}</p>
@@ -462,6 +483,15 @@
       </div>
       <div class="settings-tab" *ngIf="settingsTab === 'archive'" role="tabpanel" [attr.aria-labelledby]="'settings-tab-archive'">
         <header class="settings-head"><h3>{{ tr(settingsTabInfo('archive').title) }}</h3><p>{{ tr(settingsTabInfo('archive').description) }}</p></header>
+        <div class="backup-block">
+          <h3>Studio Online</h3>
+          <label class="inline-toggle">
+            <input type="checkbox" [ngModel]="studioArchive.receive === true" [disabled]="!studioArchive.ready || studioArchive.saving"
+              (ngModelChange)="studioArchive.configure($event)">
+            {{ tr('Ricezione automatica delle opere online') }}
+          </label>
+          <p role="status" *ngIf="studioArchiveStatus">{{ studioArchiveStatus }}</p>
+        </div>
         <div class="backup-block">
           <h3>{{ tr('Cartella dei dati') }}</h3>
           <p>{{ tr('Qui sono salvati archivio, fotografie e copie di lavoro. Tutto resta su questo computer.') }}</p>
@@ -602,8 +632,101 @@
         </div>
         <div class="backup-block mcp-block">
           <h3>{{ tr('Assistenti IA locali (MCP)') }}</h3>
-          <p>{{ tr('Permette a un assistente IA installato sul tuo computer di consultare l’archivio in sola lettura, per esempio per cercare opere o riassumere le vendite. Non può modificare nulla; email, telefoni, indirizzi, note private e fotografie non vengono condivisi.') }}</p>
+          <p>{{ tr('Scegli cosa può fare l’assistente. Le funzioni aggiuntive sono facoltative.') }}</p>
           <p class="hint">{{ tr('Attenzione: ciò che l’assistente legge può essere inviato al suo fornitore. Usa solo assistenti di cui ti fidi.') }}</p>
+          <div class="mcp-permissions">
+            <h4>{{ tr('Cosa può fare l’assistente') }}</h4>
+            <p>{{ tr('Questi permessi valgono per gli assistenti collegati a Studio e per l’analisi delle opere.') }}</p>
+            <div class="mcp-quick-actions">
+              <button type="button" class="secondary small" (click)="allowAllMcp()">{{ tr('Consenti tutto') }}</button>
+              <button type="button" class="secondary small" (click)="clearMcpExtras()">{{ tr('Disattiva funzioni extra') }}</button>
+            </div>
+            <p class="mcp-note">{{ tr('Consenti tutto abilita le analisi automatiche. Le altre modifiche e gli invii richiedono conferma. Premi Salva permessi.') }}</p>
+            <div class="form-grid">
+              <label class="full"><span>{{ tr('Modalità di scrittura') }}</span>
+                <select [(ngModel)]="mcpPermissionsDraft.mode">
+                  <option value="read_only">{{ tr('Sola lettura') }}</option>
+                  <option value="review">{{ tr('Proponi modifiche e attendi conferma') }}</option>
+                  <option value="direct">{{ tr('Scrittura diretta per le categorie abilitate') }}</option>
+                </select></label>
+            </div>
+            <div class="mcp-permission-list">
+              <fieldset class="mcp-permission-group">
+                <legend>{{ tr('Opere') }}</legend>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_photos"><span><strong>{{ tr('Vedere le foto delle opere') }}</strong><small>{{ tr('Condivide le immagini di copertina.') }}</small></span></label>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_artworks" [disabled]="mcpPermissionsDraft.mode === 'read_only'"><span><strong>{{ tr('Creare e modificare opere') }}</strong></span></label>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_analysis_save" [disabled]="mcpPermissionsDraft.mode === 'read_only' || !mcpPermissionsDraft.allow_photos"><span><strong>{{ tr('Salvare automaticamente le analisi delle opere') }}</strong><small>{{ tr('Richiede le foto. Puoi rileggere i risultati nell’assistente IA.') }}</small></span></label>
+              </fieldset>
+              <fieldset class="mcp-permission-group">
+                <legend>{{ tr('Collezionisti') }}</legend>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_collectors" [disabled]="mcpPermissionsDraft.mode === 'read_only'"><span><strong>{{ tr('Creare e modificare collezionisti') }}</strong></span></label>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_contacts" [disabled]="mcpPermissionsDraft.mode === 'read_only' || !mcpPermissionsDraft.allow_collectors"><span><strong>{{ tr('Modificare i contatti dei collezionisti') }}</strong><small>{{ tr('I contatti già presenti non vengono mostrati all’assistente.') }}</small></span></label>
+              </fieldset>
+              <fieldset class="mcp-permission-group">
+                <legend>{{ tr('Posta') }}</legend>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_mail_read"><span><strong>{{ tr('Leggere la posta') }}</strong><small>{{ tr('Legge cartelle, mittenti, oggetti e testi dei messaggi.') }}</small></span></label>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_mail_send" [disabled]="mcpPermissionsDraft.mode === 'read_only'"><span><strong>{{ tr('Inviare email') }}</strong><small>{{ tr('Puoi controllare destinatari e testo prima di ogni invio.') }}</small></span></label>
+              </fieldset>
+              <fieldset class="mcp-permission-group">
+                <legend>{{ tr('Vendite') }}</legend>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_sales" [disabled]="mcpPermissionsDraft.mode === 'read_only'"><span><strong>{{ tr('Registrare vendite e incassi') }}</strong><small>{{ tr('Richiede sempre la tua conferma.') }}</small></span></label>
+              </fieldset>
+              <fieldset class="mcp-permission-group">
+                <legend>{{ tr('Certificati') }}</legend>
+                <label class="mcp-permission"><input type="checkbox" [(ngModel)]="mcpPermissionsDraft.allow_certificates" [disabled]="mcpPermissionsDraft.mode === 'read_only'"><span><strong>{{ tr('Emettere certificati') }}</strong><small>{{ tr('Richiede sempre la tua conferma.') }}</small></span></label>
+              </fieldset>
+            </div>
+            <p class="mcp-note" *ngIf="mcpPermissionsDraft.allow_mail_send">{{ tr('Un’email già in invio non può essere annullata.') }}</p>
+            <p class="mcp-note">{{ tr('Le richieste modificano l’archivio solo mentre Repertica Studio è aperto. Le analisi automatiche e le richieste dirette scadono dopo 30 minuti; le altre proposte dopo sette giorni.') }}</p>
+            <button type="button" class="primary small" (click)="saveMcpPermissions()" [disabled]="busy">{{ tr('Salva permessi') }}</button>
+            <p class="mcp-note">{{ tr('La revoca è immediata. Dopo aver abilitato nuove funzioni, riavvia l’assistente per renderle disponibili.') }}</p>
+          </div>
+          <div class="mcp-requests" *ngIf="mcpPendingRequests.length">
+            <h4>{{ tr('Richieste da esaminare') }}</h4>
+            <article class="mcp-request" *ngFor="let request of mcpPendingRequests">
+              <strong>{{ mcpRequestLabel(request.operation) }}</strong>
+              <small>{{ date(request.created_at) }}</small>
+              <p *ngIf="request.target_label"><span *ngIf="request.operation === 'mail_send'">{{ tr('Mittente') }}: </span>{{ request.target_label }}</p>
+              <p *ngIf="request.related_label && request.operation !== 'mail_send'">{{ tr(request.operation === 'certificate' ? 'Artista' : 'Collezionista') }}: {{ request.related_label }}</p>
+              <p *ngIf="request.outstanding_cents !== null">{{ tr('Residuo da incassare') }}: {{ euros(request.outstanding_cents) }}</p>
+              <p class="mcp-conflict" *ngIf="request.conflict">{{ tr('La scheda è cambiata o non è più disponibile: chiedi all’assistente di rileggerla e riproporre la modifica.') }}</p>
+              <ng-container *ngIf="request.operation === 'analysis_save'; else standardMcpDiff">
+                <article class="mcp-analysis-section" *ngFor="let section of mcpAnalysisSections(request)">
+                  <strong>{{ section.label }}</strong><p *ngIf="section.summary">{{ section.summary }}</p>
+                  <p *ngFor="let claim of section.claims"><span class="mcp-review-flag" *ngIf="claim.review">{{ tr('Da controllare') }} · </span>{{ claim.text }}</p>
+                </article>
+                <details><summary>{{ tr('Dettagli completi') }}</summary><dl class="mcp-diff"><div *ngFor="let field of mcpDiff(request.before, request.changes)"><dt>{{ field.label }}</dt><dd>{{ field.after }}</dd></div></dl></details>
+              </ng-container>
+              <ng-template #standardMcpDiff><dl class="mcp-diff"><div *ngFor="let field of mcpDiff(request.before, request.changes)">
+                <dt>{{ field.label }}</dt><dd><span *ngIf="request.operation === 'update' || request.operation === 'collector_update'">{{ field.before }} → </span>{{ field.after }}</dd>
+              </div></dl></ng-template>
+              <div class="mcp-request-actions">
+                <button type="button" class="primary small" (click)="decideMcpRequest(request, true)" [disabled]="busy || request.conflict">{{ tr(request.operation === 'mail_send' ? 'Invia email' : 'Approva e applica') }}</button>
+                <button type="button" class="secondary small" (click)="decideMcpRequest(request, false)" [disabled]="busy">{{ tr('Rifiuta richiesta') }}</button>
+              </div>
+            </article>
+          </div>
+          <div class="mcp-requests" *ngIf="mcpSendingRequests.length">
+            <h4>{{ tr('Invio in corso o da verificare') }}</h4>
+            <p>{{ tr('Se l’invio resta in sospeso, controlla la posta inviata prima di riprovare.') }}</p>
+          </div>
+          <details class="mcp-manual" *ngIf="mcpFailedRequests.length">
+            <summary>{{ tr('Richieste non applicate') }}</summary>
+            <article class="mcp-request" *ngFor="let request of mcpFailedRequests">
+              <strong>{{ mcpRequestLabel(request.operation) }}</strong><small>{{ date(request.updated_at) }}</small>
+              <p>{{ request.error }}</p>
+            </article>
+          </details>
+          <details class="mcp-manual" *ngIf="mcpHistory.length">
+            <summary>{{ tr('Cronologia modifiche degli assistenti') }}</summary>
+            <article class="mcp-request" *ngFor="let item of mcpHistory">
+              <strong>{{ mcpHistoryLabel(item) }} · {{ item.result['code'] ?? item.result['name'] ?? item.result['serial'] ?? item.target_id }}</strong>
+              <small>{{ date(item.created_at) }}</small>
+              <dl class="mcp-diff"><div *ngFor="let field of mcpDiff(item.before, item.after)">
+                <dt>{{ field.label }}</dt><dd><span *ngIf="item.before">{{ field.before }} → </span>{{ field.after }}</dd>
+              </div></dl>
+            </article>
+          </details>
           <div class="mcp-clients" role="status" aria-live="polite">
             <div class="mcp-client" *ngFor="let client of mcpClients">
               <strong>{{ client.name }}</strong>
@@ -734,8 +857,18 @@
             <button type="button" class="secondary small" (click)="openLibraryPicker('existing-cover', artworkDraft.id)" [disabled]="busy">{{ tr('Dalla libreria') }}</button></div>
         </div>
         <div class="side-panel">
-          <div class="side-head"><strong>{{ tr('Fotografie aggiuntive') }}</strong>
-            <button type="button" class="secondary small action-glyph action-glyph--gallery" (click)="artworkDialog = false; openGallery(editingArtwork!)" [disabled]="!editingArtwork">{{ tr('Galleria') }}</button></div>
+          <div class="side-head"><strong>{{ tr('Fotografie aggiuntive') }} <span class="muted" *ngIf="!galleryLoading">({{ galleryImages.length }})</span></strong>
+            <button type="button" class="secondary small action-glyph action-glyph--gallery" (click)="galleryDialog = true" [disabled]="!galleryArtwork">{{ tr('Gestisci le fotografie') }}</button></div>
+          <p class="side-empty" *ngIf="galleryLoading">{{ tr('Caricamento immagini…') }}</p>
+          <div class="side-empty" *ngIf="galleryLoadError"><span>{{ tr('Immagine non disponibile') }}</span>
+            <button type="button" class="small secondary" (click)="openGallery(editingArtwork!, false)" [disabled]="!editingArtwork">{{ tr('Riprova') }}</button></div>
+          <div class="gallery-tiles existing-gallery-tiles" *ngIf="galleryImages.length">
+            <button type="button" class="existing-gallery-tile" *ngFor="let img of galleryImages; let i = index" (click)="galleryDialog = true" [attr.aria-label]="tr('Apri la fotografia') + ' ' + (i + 1)">
+              <img *ngIf="galleryPreviews[img.id]" [src]="galleryPreviews[img.id]" [alt]="img.caption || ''" decoding="async">
+              <span *ngIf="!galleryPreviews[img.id]">{{ galleryPreviewErrors[img.id] ? tr('Immagine non disponibile') : tr('Caricamento…') }}</span>
+            </button>
+          </div>
+          <p class="side-empty" *ngIf="!galleryLoading && !galleryLoadError && !galleryImages.length">{{ tr('Nessuna fotografia aggiuntiva.') }}</p>
           <div class="raw-card" rpImageDrop [dropDisabled]="busy" [dropExtensions]="rawExtensions" (imageDropError)="errorMessage = tr($event)" (imageDrop)="attachRaw(artworkDraft.id, $event[0])"><div><strong>{{ tr('File RAW') }}</strong>
               <ng-container *ngIf="rawByArtwork[artworkDraft.id] as raw; else noRawFile">
                 <span class="raw-name">{{ raw.original_name }}</span> <span class="file-name muted">({{ bytes(raw.size_bytes) }})</span></ng-container>
@@ -752,11 +885,58 @@
         <div class="full code-field"><span>{{ tr('Codice archivio') }}</span>
           <strong class="code-badge">{{ artworkDraft.id ? artworkDraft.code : (nextCode || '…') }}</strong>
           <small *ngIf="!artworkDraft.id">{{ tr('Assegnato automaticamente al salvataggio') }}</small></div>
-        <label class="full"><span>{{ tr('Titolo *') }}</span><input [(ngModel)]="artworkDraft.title" maxlength="240" [placeholder]="tr('Titolo dell\'opera')"></label>
+        <label><span>{{ tr('Lingua originale dell’opera') }}</span>
+          <select [ngModel]="customArtworkLanguage ? '__other' : (artworkDraft.original_language ?? '')" (ngModelChange)="selectArtworkLanguage($event)">
+            <option value="">{{ tr('Lingua non indicata') }}</option>
+            <option *ngFor="let lang of languageOptions" [value]="lang.code" [attr.lang]="lang.code">{{ lang.name }}</option>
+            <option value="__other">{{ tr('Altra lingua') }}</option>
+          </select>
+        </label>
+        <label *ngIf="customArtworkLanguage"><span>{{ tr('Codice lingua') }}</span>
+          <input [(ngModel)]="artworkDraft.original_language" maxlength="63" placeholder="pt-BR" autocomplete="off">
+        </label>
         <label><span>{{ tr('Anno') }}</span><input [(ngModel)]="artworkDraft.year" maxlength="40" placeholder="2026" (change)="refreshNextCode()"></label>
         <label><span>{{ tr('Stato') }}</span><select [(ngModel)]="artworkDraft.status" [disabled]="artworkDraft.status === 'sold' || withSale">
           <option value="available">{{ tr('Disponibile') }}</option><option value="reserved">{{ tr('Riservata') }}</option><option value="archived">{{ tr('In archivio') }}</option><option value="sold" *ngIf="artworkDraft.status === 'sold' || withSale">{{ tr('Venduta') }}</option></select></label>
       </div>
+    </section>
+    <section class="form-card">
+      <h3>{{ tr('Testi dell’opera') }}</h3>
+      <div class="artwork-language-fields" [class.has-english]="showEnglishArtworkFields">
+        <fieldset class="dialog-section">
+          <legend>{{ tr('Versione originale') }}</legend>
+          <div class="form-grid artwork-language-text">
+            <label><span>{{ tr('Titolo *') }}</span><input [(ngModel)]="artworkDraft.title" maxlength="240" [attr.lang]="artworkDraft.original_language || null" dir="auto"></label>
+            <label><span>{{ tr('Descrizione') }}</span><textarea rows="4" [(ngModel)]="artworkDraft.description" [attr.lang]="artworkDraft.original_language || null" dir="auto"></textarea></label>
+            <ng-container *ngTemplateOutlet="moreArtworkTexts; context: { $implicit: originalArtworkLanguage }"></ng-container>
+          </div>
+        </fieldset>
+        <fieldset class="dialog-section" *ngIf="showEnglishArtworkFields">
+          <legend>{{ tr('Versione inglese') }}</legend>
+          <div class="form-grid artwork-language-text">
+            <label><span>{{ tr('Titolo') }}</span><input [(ngModel)]="artworkDraft.title_en" lang="en" dir="auto"></label>
+            <label><span>{{ tr('Descrizione') }}</span><textarea rows="4" [(ngModel)]="artworkDraft.description_en" lang="en" dir="auto"></textarea></label>
+            <ng-container *ngIf="originalArtworkLanguage !== 'en'">
+              <ng-container *ngTemplateOutlet="moreArtworkTexts; context: { $implicit: 'en' }"></ng-container>
+            </ng-container>
+          </div>
+        </fieldset>
+      </div>
+      <p *ngIf="artworkTextsLoading" role="status">{{ tr('Caricamento testi dell’opera…') }}</p>
+      <div *ngIf="artworkTextsFailed" class="alert error" role="alert">
+        {{ tr('Impossibile caricare i sottotitoli e i testi poetici.') }}
+        <button type="button" class="secondary small" (click)="loadArtworkTexts()">{{ tr('Riprova') }}</button>
+      </div>
+      <ng-template #moreArtworkTexts let-lang>
+        <ng-container *ngIf="!artworkTextsLoading && !artworkTextsFailed">
+          <label><span>{{ tr('Sottotitolo') }}</span>
+            <input [ngModel]="artworkTexts.get(lang)?.subtitle ?? ''" (ngModelChange)="setArtworkText(lang, 'subtitle', $event)" maxlength="400" [attr.lang]="lang" dir="auto">
+          </label>
+          <label><span>{{ tr('Testo poetico') }}</span>
+            <textarea [ngModel]="artworkTexts.get(lang)?.poeticText ?? ''" (ngModelChange)="setArtworkText(lang, 'poeticText', $event)" rows="3" maxlength="8000" [attr.lang]="lang" dir="auto"></textarea>
+          </label>
+        </ng-container>
+      </ng-template>
     </section>
     <section class="form-card">
       <h3>{{ tr('Tecnica e misure') }}</h3>
@@ -774,6 +954,10 @@
             <option *ngFor="let option of supportOptions" [value]="option">{{ tr(option) }}</option>
             <option value="Altro">{{ tr('Altro…') }}</option></select>
           <input *ngIf="supportMenu.choice === 'Altro'" [ngModel]="supportMenu.other" (ngModelChange)="setSupportOther($event)" maxlength="300" [placeholder]="tr('Specifica il supporto')" [attr.aria-label]="tr('Specifica il supporto')"></label>
+        <ng-container *ngIf="showEnglishArtworkFields">
+          <label><span>{{ tr('Tecnica in inglese') }}</span><input [(ngModel)]="artworkDraft.technique_en" maxlength="300" lang="en" dir="auto"></label>
+          <label><span>{{ tr(artworkDraft.is_sculpture ? 'Materiale in inglese' : 'Supporto in inglese') }}</span><input [(ngModel)]="artworkDraft.support_en" maxlength="300" lang="en" dir="auto"></label>
+        </ng-container>
         <div class="full measures" role="group" [attr.aria-label]="tr('Misure (cm)')">
           <label><span>{{ tr('Altezza (cm)') }}</span><input type="number" min="0.01" step="any" [ngModel]="artworkDraft.height_cm" (ngModelChange)="artworkDraft.height_cm = $event"></label>
           <label><span>{{ tr('Larghezza (cm)') }}</span><input type="number" min="0.01" step="any" [ngModel]="artworkDraft.width_cm" (ngModelChange)="artworkDraft.width_cm = $event"></label>
@@ -865,24 +1049,28 @@
       </fieldset>
     </section>
     <section class="form-card">
-      <h3>{{ tr('Descrizione') }}</h3>
-      <div class="form-grid"><label class="full"><span class="sr-only">{{ tr('Descrizione / note sull\'opera') }}</span><textarea rows="4" [(ngModel)]="artworkDraft.description" [placeholder]="tr('Descrizione / note sull\'opera')"></textarea></label></div>
-    </section>
-    <section class="form-card">
-      <h3>{{ tr('Traduzioni') }}</h3>
-      <p class="form-note">{{ tr('Aggiungi titolo e descrizione nelle lingue che desideri. Usa un codice lingua, ad esempio en, fr o pt-BR.') }}</p>
-      <datalist id="artwork-languages"><option value="en">English</option><option value="it">Italiano</option><option value="es">Español</option><option value="fr">Français</option><option value="de">Deutsch</option><option value="pt">Português</option><option value="ja">日本語</option><option value="zh">中文</option><option value="ar">العربية</option></datalist>
+      <h3>{{ tr('Altre traduzioni') }}</h3>
+      <datalist id="artwork-languages">
+        <option *ngFor="let lang of languageOptions" [value]="lang.code" [label]="lang.name" [disabled]="lang.code === 'en'"></option>
+        <option value="pt" label="Português"></option><option value="ja" label="日本語"></option><option value="zh" label="中文"></option><option value="ar" label="العربية"></option>
+      </datalist>
       <fieldset class="dialog-section" *ngFor="let translation of artworkTranslationRows; let i = index">
-        <legend>{{ tr('Traduzione') }} {{ i + 1 }}</legend>
+        <legend>{{ tr('Traduzione') }}</legend>
         <div class="form-grid">
-          <label><span>{{ tr('Codice lingua') }}</span><input [(ngModel)]="translation.language" list="artwork-languages" maxlength="63" placeholder="en, fr, pt-BR" autocomplete="off"></label>
-          <label><span>{{ tr('Titolo') }}</span><input [(ngModel)]="translation.title"></label>
-          <label class="full"><span>{{ tr('Descrizione') }}</span><textarea [(ngModel)]="translation.description" rows="4"></textarea></label>
+          <label><span>{{ tr('Codice lingua') }}</span><input [(ngModel)]="translation.language" list="artwork-languages" maxlength="63" placeholder="fr, pt-BR" autocomplete="off"></label>
+          <label><span>{{ tr('Titolo') }}</span><input [(ngModel)]="translation.title" dir="auto"></label>
+          <label class="full"><span>{{ tr('Descrizione') }}</span><textarea [(ngModel)]="translation.description" rows="4" dir="auto"></textarea></label>
           <div class="full"><button type="button" class="small danger-text" (click)="removeArtworkTranslation(i)">{{ tr('Rimuovi traduzione') }}</button></div>
         </div>
       </fieldset>
+      <fieldset class="dialog-section" *ngFor="let lang of otherArtworkTextLanguages">
+        <legend>{{ artworkLanguageName(lang) }}</legend>
+        <div class="form-grid artwork-language-text">
+          <ng-container *ngTemplateOutlet="moreArtworkTexts; context: { $implicit: lang }"></ng-container>
+        </div>
+      </fieldset>
       <p class="alert error" role="alert" *ngIf="artworkTranslationError">{{ artworkTranslationError }}</p>
-      <button type="button" class="secondary small" (click)="addArtworkTranslation()" [disabled]="busy || artworkTranslationRows.length >= 101">{{ tr('Aggiungi traduzione') }}</button>
+      <button type="button" class="secondary small" (click)="addArtworkTranslation()" [disabled]="busy || artworkTranslationRows.length >= 100">{{ tr('Aggiungi traduzione') }}</button>
     </section>
     <fieldset class="dialog-section" *ngIf="!artworkDraft.id">
       <legend><label class="inline-check"><input type="checkbox" [(ngModel)]="withSale" (ngModelChange)="onWithSaleChange()"> {{ tr('Registra una vendita') }}</label></legend>
@@ -931,11 +1119,11 @@
         <label class="full"><span>{{ tr('Note') }}</span><textarea [(ngModel)]="newSaleDraft.notes" rows="2"></textarea></label>
       </div>
     </fieldset>
-    <div class="dialog-bottom"><button class="secondary" type="button" (click)="cancelArtworkDialog()">{{ tr('Annulla') }}</button><button class="primary action-glyph action-glyph--confirm" type="button" [disabled]="busy || !artworkDraft.title.trim() || !!artworkTranslationError" (click)="saveArtwork()">{{ tr('Salva opera') }}</button></div>
+    <div class="dialog-bottom"><button class="secondary" type="button" (click)="cancelArtworkDialog()">{{ tr('Annulla') }}</button><button class="primary action-glyph action-glyph--confirm" type="button" [disabled]="busy || artworkTextsLoading || !artworkDraft.title.trim() || !!artworkTranslationError" (click)="saveArtwork()">{{ tr('Salva opera') }}</button></div>
   </div>
 </div>
 
-<div class="overlay" *ngIf="photoEditor as pe" role="dialog" aria-modal="true" aria-labelledby="photo-edit-title">
+<div class="overlay photo-tool-overlay" *ngIf="photoEditor as pe" role="dialog" aria-modal="true" aria-labelledby="photo-edit-title">
   <div class="dialog wide"><div class="dialog-top"><h2 id="photo-edit-title">{{ tr('Modifica fotografia') }} · {{ pe.label }}</h2>
     <button type="button" class="close" (click)="closePhotoEditor()" [disabled]="photoEditorSaving" [attr.aria-label]="tr('Chiudi')">×</button></div>
     <p class="alert error" role="alert" *ngIf="errorMessage">{{ errorMessage }}</p>
@@ -944,55 +1132,71 @@
       (applied)="applyLibraryEdit($event)" (cancelled)="closePhotoEditor()"></rp-media-editor></div>
 </div>
 
-<div class="overlay" *ngIf="libraryPicker" role="dialog" aria-modal="true" aria-label="Libreria immagini">
+<div class="overlay photo-tool-overlay" *ngIf="libraryPicker" role="dialog" aria-modal="true" aria-label="Libreria immagini">
   <div class="dialog wide"><div class="dialog-top"><h2>{{ tr('Scegli dalla libreria') }}</h2>
     <button type="button" class="close" (click)="libraryPicker = null" [attr.aria-label]="tr('Chiudi')">×</button></div>
     <rp-media-center [pickerMode]="true" [language]="language" [artworks]="[]" (picked)="onLibraryPicked($event)"></rp-media-center></div>
 </div>
 
-<div class="overlay" *ngIf="galleryArtwork" role="dialog" aria-modal="true" aria-labelledby="gallery-title">
-  <div class="dialog wide">
-    <div class="dialog-top"><h2 id="gallery-title">{{ tr('Fotografie dell’opera') }} · {{ galleryArtwork.title }}</h2>
+<div class="overlay gallery-overlay" *ngIf="galleryDialog && galleryArtwork as gallery" role="dialog" aria-modal="true" aria-labelledby="gallery-title">
+  <div class="dialog gallery-dialog">
+    <div class="dialog-top"><div><span class="gallery-eyebrow">{{ tr('Fotografie aggiuntive') }} <span *ngIf="!galleryLoading">· {{ galleryImages.length }}</span></span>
+      <h2 id="gallery-title">{{ gallery.title }}</h2></div>
       <button class="close" type="button" (click)="closeGallery()" [attr.aria-label]="tr('Chiudi')">×</button></div>
     <div class="alert error" role="alert" *ngIf="errorMessage">{{ errorMessage }}</div>
     <div class="alert success" role="status" *ngIf="notice">{{ notice }}</div>
-    <p class="form-note">{{ tr('Puoi scegliere una fotografia aggiuntiva come nuova copertina.') }}</p>
-    <div class="gallery-upload" rpImageDrop [dropDisabled]="busy" (imageDropError)="errorMessage = tr($event)" (imageDrop)="addGalleryPhoto($event[0])">
-      <label class="settings-input"><span>{{ tr('Tipo di fotografia') }}</span>
-        <select [(ngModel)]="galleryKind"><option *ngFor="let k of photoKinds" [value]="k.code">{{ tr(k.label) }}</option></select></label>
-      <label class="settings-input"><span>{{ tr('Didascalia facoltativa') }}</span><input maxlength="300" [(ngModel)]="galleryCaption"></label>
-      <button class="secondary action-glyph action-glyph--photo" type="button" [disabled]="busy" (click)="addGalleryPhoto()">{{ tr('Aggiungi fotografia') }}</button>
-      <button class="secondary" type="button" [disabled]="busy" (click)="openLibraryPicker('existing-gallery', galleryArtwork.id)">{{ tr('Dalla libreria') }}</button>
+    <p class="gallery-save-note">{{ tr('Le modifiche alle fotografie vengono salvate subito.') }}</p>
+    <div class="gallery-upload" rpImageDrop [dropDisabled]="busy || galleryLoading || !!galleryLoadError" (imageDropError)="errorMessage = tr($event)" (imageDrop)="addGalleryPhoto($event[0])"><span class="drop-hint">{{ tr('Trascina qui le immagini') }}</span>
+      <div class="gallery-upload-heading"><strong>{{ tr('Aggiungi fotografia') }}</strong></div>
+      <div class="gallery-upload-fields"><label class="settings-input"><span>{{ tr('Tipo di fotografia') }}</span>
+        <select [(ngModel)]="galleryKind" [disabled]="busy || galleryLoading || !!galleryLoadError"><option *ngFor="let k of photoKinds" [value]="k.code">{{ tr(k.label) }}</option></select></label>
+      <label class="settings-input"><span>{{ tr('Didascalia facoltativa') }}</span><input maxlength="300" [(ngModel)]="galleryCaption" [disabled]="busy || galleryLoading || !!galleryLoadError"></label>
+      <div class="gallery-upload-actions"><button class="primary action-glyph action-glyph--photo" type="button" [disabled]="busy || galleryLoading || !!galleryLoadError" (click)="addGalleryPhoto()">{{ tr('Aggiungi fotografia') }}</button>
+      <button class="secondary" type="button" [disabled]="busy || galleryLoading || !!galleryLoadError" (click)="openLibraryPicker('existing-gallery', gallery.id)">{{ tr('Dalla libreria') }}</button></div></div>
     </div>
-    <div class="gallery-grid" *ngIf="galleryImages.length; else emptyGallery">
-      <div class="gallery-photo" *ngFor="let img of galleryImages; let i = index">
-        <img *ngIf="galleryPreviews[img.id]" [src]="galleryPreviews[img.id]" [alt]="img.caption || galleryArtwork.title">
-        <button class="secondary" type="button" *ngIf="!galleryPreviews[img.id]" (click)="loadGalleryPreview(img)">{{ tr('Visualizza foto') }}</button>
-        <div class="gallery-caption-edit" *ngIf="editingGalleryCaptionId === img.id; else readGalleryCaption">
-          <label class="settings-input"><span>{{ tr('Didascalia facoltativa') }}</span>
-            <input [(ngModel)]="editingGalleryCaption" maxlength="300" [disabled]="busy"></label>
-          <div class="gallery-caption-actions">
-            <button class="small primary action-glyph action-glyph--confirm" type="button" [disabled]="busy" (click)="saveGalleryCaption(img)">{{ tr('Salva didascalia') }}</button>
-            <button class="small secondary" type="button" [disabled]="busy" (click)="cancelGalleryCaptionEdit()">{{ tr('Annulla') }}</button>
+    <p class="gallery-status" *ngIf="galleryLoading">{{ tr('Caricamento immagini…') }}</p>
+    <div class="gallery-status" *ngIf="galleryLoadError" role="alert">{{ galleryLoadError }}
+      <button type="button" class="small secondary" (click)="openGallery(gallery)">{{ tr('Riprova') }}</button></div>
+    <div class="gallery-grid" *ngIf="galleryImages.length">
+      <article class="gallery-photo" *ngFor="let img of galleryImages; let i = index">
+        <div class="gallery-photo-image">
+          <img *ngIf="galleryPreviews[img.id]" [src]="galleryPreviews[img.id]" [alt]="img.caption || gallery.title" decoding="async">
+          <span *ngIf="!galleryPreviews[img.id] && !galleryPreviewErrors[img.id]">{{ tr('Caricamento…') }}</span>
+          <div class="gallery-preview-error" *ngIf="galleryPreviewErrors[img.id]"><span>{{ tr('Immagine non disponibile') }}</span>
+            <button class="small secondary" type="button" (click)="loadGalleryPreview(img)">{{ tr('Riprova') }}</button></div>
+        </div>
+        <div class="gallery-photo-body">
+          <div class="gallery-photo-top"><span class="gallery-number">{{ tr('Fotografia') }} {{ i + 1 }}</span>
+            <div class="gallery-order" role="group" [attr.aria-label]="tr('Ordina fotografie')">
+              <button class="small secondary" type="button" [disabled]="busy || i === 0" (click)="moveGalleryPhoto(img, 'up')" [attr.aria-label]="tr('Sposta prima')" [title]="tr('Sposta prima')">↑</button>
+              <button class="small secondary" type="button" [disabled]="busy || i === galleryImages.length - 1" (click)="moveGalleryPhoto(img, 'down')" [attr.aria-label]="tr('Sposta dopo')" [title]="tr('Sposta dopo')">↓</button>
+            </div>
+          </div>
+          <div class="gallery-photo-details">
+            <label class="settings-input gallery-kind"><span>{{ tr('Tipo di fotografia') }}</span>
+              <select [ngModel]="img.kind" (ngModelChange)="setGalleryKind(img, $event)" [disabled]="busy">
+                <option *ngFor="let k of photoKinds" [value]="k.code">{{ tr(k.label) }}</option></select></label>
+            <div class="gallery-caption-edit" *ngIf="editingGalleryCaptionId === img.id; else readGalleryCaption">
+              <label class="settings-input"><span>{{ tr('Didascalia facoltativa') }}</span>
+                <input [(ngModel)]="editingGalleryCaption" maxlength="300" [disabled]="busy"></label>
+              <div class="gallery-caption-actions">
+                <button class="small primary" type="button" [disabled]="busy" (click)="saveGalleryCaption(img)">{{ tr('Salva didascalia') }}</button>
+                <button class="small secondary" type="button" [disabled]="busy" (click)="cancelGalleryCaptionEdit()">{{ tr('Annulla') }}</button>
+              </div>
+            </div>
+            <ng-template #readGalleryCaption><div class="gallery-caption-read"><span>{{ tr('Didascalia facoltativa') }}</span>
+              <p>{{ img.caption || tr('Senza didascalia') }}</p>
+              <button class="gallery-caption-link" type="button" [disabled]="busy" (click)="startGalleryCaptionEdit(img)">{{ tr('Modifica') }}</button></div></ng-template>
+          </div>
+          <div class="gallery-photo-actions">
+            <button class="small secondary action-glyph action-glyph--edit" type="button" [disabled]="busy" (click)="editGalleryPicture(img)">{{ tr('Modifica immagine') }}</button>
+            <button class="small secondary" type="button" [disabled]="busy" (click)="makeGalleryPrimary(img)">{{ tr('Imposta come principale') }}</button>
+            <button class="small danger-text action-glyph action-glyph--delete" type="button" [disabled]="busy" (click)="removeGalleryPhoto(img)">{{ tr('Elimina') }}</button>
           </div>
         </div>
-        <label class="settings-input gallery-kind"><span>{{ tr('Tipo di fotografia') }}</span>
-          <select [ngModel]="img.kind" (ngModelChange)="setGalleryKind(img, $event)" [disabled]="busy">
-            <option *ngFor="let k of photoKinds" [value]="k.code">{{ tr(k.label) }}</option></select></label>
-        <ng-template #readGalleryCaption>
-          <p>{{ img.caption || tr('Senza didascalia') }}</p>
-          <button class="small secondary action-glyph action-glyph--edit" type="button" [disabled]="busy" (click)="startGalleryCaptionEdit(img)">{{ tr('Modifica') }}</button>
-        </ng-template>
-        <div class="gallery-caption-actions" role="group" [attr.aria-label]="tr('Ordina fotografie')">
-          <button class="small secondary" type="button" [disabled]="busy || i === 0" (click)="moveGalleryPhoto(img, 'up')">{{ tr('Sposta prima') }}</button>
-          <button class="small secondary" type="button" [disabled]="busy || i === galleryImages.length - 1" (click)="moveGalleryPhoto(img, 'down')">{{ tr('Sposta dopo') }}</button>
-        </div>
-        <button class="small secondary" type="button" [disabled]="busy" (click)="makeGalleryPrimary(img)">{{ tr('Imposta come principale') }}</button>
-        <button class="small secondary action-glyph action-glyph--edit" type="button" [disabled]="busy" (click)="editGalleryPicture(img)">{{ tr('Modifica immagine') }}</button>
-        <button class="small danger-text action-glyph action-glyph--delete" type="button" [disabled]="busy" (click)="removeGalleryPhoto(img)">{{ tr('Elimina') }}</button>
-      </div>
+      </article>
     </div>
-    <ng-template #emptyGallery><p class="empty-state">{{ tr('Nessuna fotografia aggiuntiva.') }}</p></ng-template>
+    <p class="gallery-status" *ngIf="!galleryLoading && !galleryLoadError && !galleryImages.length">{{ tr('Nessuna fotografia aggiuntiva.') }}</p>
     <div class="dialog-bottom"><button class="secondary" type="button" (click)="closeGallery()">{{ tr('Chiudi') }}</button></div>
   </div>
 </div>

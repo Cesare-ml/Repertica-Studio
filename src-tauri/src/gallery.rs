@@ -5,7 +5,7 @@ use chrono::Utc;
 use rusqlite::{params, OptionalExtension, Row};
 use serde::Serialize;
 use std::{fs, io::Read, path::{Component, Path}};
-use tauri::State;
+use tauri::{Manager, State};
 use uuid::Uuid;
 
 #[derive(Debug, Serialize)]
@@ -316,6 +316,22 @@ fn read_gallery_image_file(path: &Path) -> Result<String, String> {
 
 fn gallery_image_data_core(db: &Database, image_id: &str) -> Result<String, String> {
     gallery_image_data_with_reader(db, image_id, read_gallery_image_file)
+}
+fn gallery_thumbnail_core(db: &Database, image_id: &str) -> Result<String, String> {
+    gallery_image_data_with_reader(db, image_id, |path| {
+        let typ = fs::symlink_metadata(path).map_err(err)?.file_type();
+        if !typ.is_file() || typ.is_symlink() { return Err("File media non valido".into()); }
+        let bytes = fs::read(path).map_err(err)?;
+        let thumb = crate::imaging::thumbnail(&bytes, 480)?;
+        Ok(format!("data:{};base64,{}", thumb.mime, STANDARD.encode(thumb.bytes)))
+    })
+}
+#[tauri::command]
+pub async fn artwork_gallery_thumbnail(app: tauri::AppHandle, image_id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = app.state::<Database>();
+        gallery_thumbnail_core(&db, &image_id)
+    }).await.map_err(err)?
 }
 #[tauri::command]
 pub fn artwork_gallery_image_data(db: State<'_, Database>, image_id: String) -> Result<String, String> {
@@ -884,6 +900,26 @@ mod tests {
             "SELECT image_path FROM artwork_images WHERE id='photo'",
             [], |row| row.get(0)).unwrap();
         assert_eq!(reference, "media/photo.jpg");
+    }
+
+    #[test]
+    fn gallery_thumbnail_is_small_and_preserves_the_original() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = crate::db::open(tmp.path().join("app")).unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute("INSERT INTO artworks(id,code,title,created_at,updated_at) VALUES('a','A','A','t','t')", []).unwrap();
+            conn.execute("INSERT INTO artwork_images(id,artwork_id,image_path,created_at) VALUES('p','a','media/photo.png','t')", []).unwrap();
+        }
+        let file = db.directory.join("media/photo.png");
+        image::RgbImage::from_pixel(1200, 800, image::Rgb([30, 80, 110])).save(&file).unwrap();
+        let original = fs::read(&file).unwrap();
+        let data = gallery_thumbnail_core(&db, "p").unwrap();
+        let decoded = STANDARD.decode(data.strip_prefix("data:image/jpeg;base64,").unwrap()).unwrap();
+        let thumbnail = image::load_from_memory(&decoded).unwrap();
+        assert!(thumbnail.width() <= 480 && thumbnail.height() <= 480);
+        assert_eq!(fs::read(&file).unwrap(), original);
+        assert!(gallery_thumbnail_core(&db, "missing").is_err());
     }
 
     #[cfg(unix)]

@@ -36,8 +36,8 @@ test('a fictional-test declaration preserves its confirmation and key after rest
   assert.equal(readAuctionChange(store),null);
 });
 
-test('gallery retry survives restart but another account cannot replay it', () => {
-  for(const kind of ['gallery','gallery/edit']) {
+test('public edits survive restart but another account cannot replay them', () => {
+  for(const kind of ['gallery','gallery/edit','delivery','translation','visibility','close-without-award']) {
     const data=new Map(), store={getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value)};
     const request={tenantId:'artist-a',auctionId:'auc-1',kind,key:'gallery-key-00000001',body:'{}',accountBinding:'a'.repeat(64)};
     saveAuctionChange(store,request);
@@ -51,7 +51,7 @@ test('gallery retry survives restart but another account cannot replay it', () =
 });
 
 test('older gallery pending records are kept but cannot be replayed without an account binding', () => {
-  for (const kind of ['gallery','gallery/edit']) {
+  for (const kind of ['gallery','gallery/edit','close-without-award']) {
     const data=new Map(), store={getItem:key=>data.get(key)??null,setItem:(key,value)=>data.set(key,value)};
     const legacy={tenantId:'artist-a',auctionId:'auc-1',kind,key:'gallery-key-00000001',body:'{}'};
     const original=JSON.stringify(legacy); data.set('repertica-auction-change-v1',original);

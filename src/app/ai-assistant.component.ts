@@ -5,7 +5,7 @@ import { save } from '@tauri-apps/plugin-dialog';
 import { AiCostsComponent, JOB_STATUS_LABELS } from './ai-costs.component';
 import { AiStudioService } from './ai-studio.service';
 import {
-  ASSET_LABELS, ASSET_STATE_LABELS, EFFORT_LABELS, EPISTEMIC_LABELS, OPERATION_LABELS, dataLines, errorCode, errorKey,
+  ASSET_LABELS, ASSET_STATE_LABELS, EFFORT_LABELS, EPISTEMIC_LABELS, OPERATION_LABELS, analysisApprovalLabel, dataLines, errorCode, errorKey,
   formatUsd, isActive, replacesText, textOf, validLanguage, wordCount,
   type AiArtwork, type AiModel, type AiOperation, type AiRun, type AiStartInput, type AiUsage,
 } from './ai-studio';
@@ -21,8 +21,8 @@ const POLL_MS = 3000;
 const LANGUAGE_NAMES: Record<string, string> = { en: 'English', es: 'Español', fr: 'Français', de: 'Deutsch' };
 
 /**
- * Curatorial analysis, poetic text and translations of one artwork. Every result is shown for review: the person
- * edits it, saves it or discards it. Work started here goes on when the window is closed.
+ * Curatorial analysis, poetic text and translations of one artwork. Analyses are validated and saved automatically;
+ * poems and translations are reviewed by the artist. Work started here goes on when the window is closed.
  */
 @Component({
   selector: 'rp-ai-assistant',
@@ -97,6 +97,8 @@ const LANGUAGE_NAMES: Record<string, string> = { en: 'English', es: 'Español', 
 
             <ng-container *ngIf="tab === 'analysis'">
               <p>{{ t('Il modello guarda le fotografie e la scheda dell’opera e produce le sezioni della rubrica curatoriale di Gestionale Opere.') }}</p>
+              <p class="note">{{ t('Le analisi con JSON valido vengono salvate automaticamente e puoi rileggerle qui.') }}</p>
+              <p class="note" *ngIf="visibleRuns.length">{{ t('Per rifare l’analisi scegli un modello e premi Avvia l’analisi. I risultati precedenti restano disponibili.') }}</p>
               <label class="check" *ngIf="d.detailImages"><input type="checkbox" [(ngModel)]="includeDetails">{{ t('Includi le fotografie di dettaglio') }} ({{ d.detailImages }})</label>
               <label class="check" *ngIf="d.hasInterpretation"><input type="checkbox" [(ngModel)]="includeInterpretation">{{ t('Includi l’interpretazione dell’artista già salvata') }}</label>
               <label>{{ t('Intenzione dell’artista (facoltativa)') }}<textarea rows="2" maxlength="8000" [(ngModel)]="artistNote"></textarea></label>
@@ -178,7 +180,7 @@ const LANGUAGE_NAMES: Record<string, string> = { en: 'English', es: 'Español', 
                     <div class="msg warn" *ngIf="run.result.missingAssetTypes?.length">{{ t('Sezioni non prodotte') }}: {{ assetList(run.result.missingAssetTypes) }}</div>
                     <article class="asset" *ngFor="let asset of run.result.record.assets">
                       <header><h4>{{ t(assetLabel(asset.asset_type)) }}</h4>
-                        <label class="check"><input type="checkbox" [disabled]="run.review !== 'pending'" [checked]="draft!.assets.has(asset.asset_type)" (change)="toggle(draft!.assets, asset.asset_type)">{{ t('Approva') }}</label></header>
+                        <label class="check" *ngIf="run.review === 'pending'"><input type="checkbox" [checked]="draft!.assets.has(asset.asset_type)" (change)="toggle(draft!.assets, asset.asset_type)">{{ t('Approva') }}</label></header>
                       <span class="tag">{{ t(stateLabel(asset.stato)) }}</span><span class="tag">{{ t('Confidenza') }} {{ asset.confidenza.generale | percent }}</span>
                       <p *ngIf="asset.sintesi">{{ asset.sintesi }}</p>
                       <details><summary>{{ t('Dettagli') }}</summary>
@@ -202,7 +204,7 @@ const LANGUAGE_NAMES: Record<string, string> = { en: 'English', es: 'Español', 
                       <button type="button" class="action" [disabled]="saving" (click)="discard(run)">{{ t('Scarta') }}</button>
                     </ng-container>
                     <button type="button" class="action" *ngIf="run.operation === 'analysis'" [disabled]="saving" (click)="exportRecord(run)">{{ t('Esporta il file JSON') }}</button>
-                    <span class="note" *ngIf="run.review === 'applied'">{{ run.operation === 'analysis' ? t('Approvata') : t('Salvato nell’opera') }}</span>
+                    <span class="note" *ngIf="run.review === 'applied'">{{ run.operation === 'analysis' ? t(analysisApproval(run)) : t('Salvato nell’opera') }}</span>
                     <span class="note" *ngIf="run.review === 'discarded'">{{ t('Scartato') }}</span>
                   </div>
                 </ng-container>
@@ -277,9 +279,10 @@ export class AiAssistantComponent implements OnInit, OnDestroy {
   runLabel(run: AiRun): string {
     if (run.status !== 'completed') return JOB_STATUS_LABELS[run.status];
     if (run.review === 'discarded') return 'Scartato';
-    if (run.review === 'applied') return run.operation === 'analysis' ? 'Approvata' : 'Salvato';
+    if (run.review === 'applied') return run.operation === 'analysis' ? this.analysisApproval(run) : 'Salvato';
     return 'Da rivedere';
   }
+  analysisApproval(run: AiRun): string { return analysisApprovalLabel(run.applied); }
   failure(run: AiRun): string { return errorKey(run.errorCode); }
   words(text: string): number { return wordCount(text); }
   lines(data: unknown) { return dataLines(data); }
@@ -319,7 +322,7 @@ export class AiAssistantComponent implements OnInit, OnDestroy {
     const defaults = this.ai.status?.defaults[tab];
     if (defaults) { this.model = defaults.model; this.effort = defaults.effort; }
     const runs = this.visibleRuns;
-    this.select(runs.find(r => r.review === 'pending' && r.status !== 'failed') ?? null);
+    this.select(runs.find(r => r.review === 'pending' && r.status !== 'failed') ?? runs[0] ?? null);
   }
   chooseModel(id: string): void {
     this.model = id;
@@ -339,6 +342,7 @@ export class AiAssistantComponent implements OnInit, OnDestroy {
       includeInterpretation: this.tab === 'analysis' && this.includeInterpretation,
     };
     if (this.tab === 'analysis') {
+      input.autoApply = true;
       input.assetTypes = this.assetTypes.filter(type => this.wanted.has(type));
       input.artistNote = this.artistNote;
     } else if (this.tab === 'poem') {

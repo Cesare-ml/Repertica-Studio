@@ -15,7 +15,7 @@ use std::{
 use tauri::State;
 use toml_edit::{value, Array, DocumentMut, Item, Table};
 
-const SERVER_KEY: &str = "repertica-studio";
+const SERVER_KEY: &str = if cfg!(feature = "preview") { "repertica-studio-preview" } else { "repertica-studio" };
 const BACKUP_SUFFIX: &str = ".repertica-backup";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -113,6 +113,22 @@ fn json_entry(client: &Client, command: &str, data_dir: &str) -> Value {
     entry
 }
 
+fn same_local_path(left: &str, right: &str) -> bool {
+    #[cfg(windows)]
+    { left.replace('/', "\\").eq_ignore_ascii_case(&right.replace('/', "\\")) }
+    #[cfg(not(windows))]
+    { left == right }
+}
+
+fn json_matches(existing: &Value, client: &Client, command: &str, data_dir: &str) -> bool {
+    let Some(actual_command) = existing.get("command").and_then(Value::as_str) else { return false };
+    let Some(args) = existing.get("args").and_then(Value::as_array) else { return false };
+    if args.len()!=3 || args[0].as_str()!=Some("--mcp") || args[1].as_str()!=Some("--data-dir") { return false; }
+    let Some(actual_dir) = args[2].as_str() else { return false };
+    same_local_path(actual_command,command) && same_local_path(actual_dir,data_dir)
+        && existing == &json_entry(client,actual_command,actual_dir)
+}
+
 /// Copy of the original file, kept once: it is the untouched original.
 fn back_up(path: &Path) -> Result<(), String> {
     if path.is_file() {
@@ -183,8 +199,12 @@ fn toml_entry(command: &str, data_dir: &str) -> Table {
 
 fn toml_matches(existing: &Item, command: &str, data_dir: &str) -> bool {
     let Some(table) = existing.as_table_like() else { return false };
-    let args: Vec<&str> = table.get("args").and_then(Item::as_array).map(|a| a.iter().filter_map(|v| v.as_str()).collect()).unwrap_or_default();
-    table.get("command").and_then(Item::as_str) == Some(command) && args == ["--mcp", "--data-dir", data_dir]
+    let Some(actual_command) = table.get("command").and_then(Item::as_str) else { return false };
+    let Some(args) = table.get("args").and_then(Item::as_array) else { return false };
+    args.len()==3 && args.get(0).and_then(|v|v.as_str())==Some("--mcp")
+        && args.get(1).and_then(|v|v.as_str())==Some("--data-dir")
+        && args.get(2).and_then(|v|v.as_str()).is_some_and(|actual_dir|same_local_path(actual_dir,data_dir))
+        && same_local_path(actual_command,command)
 }
 
 // ---------------------------------------------------------------- operations
@@ -194,7 +214,7 @@ pub fn status_at(client: &Client, path: &Path, command: &str, data_dir: &str) ->
         Format::Json { key, .. } => {
             let config = read_json(path)?;
             let existing = json_servers(&config, key, path)?.and_then(|s| s.get(SERVER_KEY));
-            (existing.is_some(), existing == Some(&json_entry(client, command, data_dir)))
+            (existing.is_some(), existing.is_some_and(|entry|json_matches(entry,client,command,data_dir)))
         }
         Format::Toml => {
             let doc = read_toml(path)?;
@@ -408,6 +428,21 @@ mod tests {
             assert!(moved.configured && !moved.up_to_date, "{id}");
             assert!(configure_at(by_id(id), &path, r"D:\Portable\Repertica Studio.exe", DATA).unwrap().up_to_date);
         }
+    }
+
+    #[test]
+    fn status_handles_platform_path_case_and_rejects_extra_arguments() {
+        for (id,file) in [("cursor","mcp.json"),("codex","config.toml")] {
+            let (_dir,path)=workspace(file);
+            configure_at(by_id(id),&path,COMMAND,DATA).unwrap();
+            let alternate_command=COMMAND.to_ascii_lowercase();
+            let alternate_data=DATA.to_ascii_lowercase();
+            let status=status_at(by_id(id),&path,&alternate_command,&alternate_data).unwrap();
+            assert_eq!(status.up_to_date,cfg!(windows),"{id}");
+        }
+        let mut table=toml_entry(COMMAND,DATA);
+        table["args"].as_array_mut().unwrap().push(42);
+        assert!(!toml_matches(&Item::Table(table),COMMAND,DATA));
     }
 
     #[test]

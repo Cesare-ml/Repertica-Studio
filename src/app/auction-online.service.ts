@@ -9,7 +9,7 @@ import { isLocalGalleryImageId } from './auction-gallery';
 import { Injectable } from '@angular/core';
 import { Subject } from 'rxjs';
 import { invoke } from '@tauri-apps/api/core';
-import { parseTenants, type ArtistTenant, type AuctionSummary } from './auction-contract';
+import { parseAuction, parseTenants, type ArtistTenant, type AuctionSummary } from './auction-contract';
 import { clearAuctionCache, readAuctionCache, saveAuctionCache, type AuctionCache } from './auction-cache';
 import { parseBidSnapshot, type BidSnapshot } from './auction-bid-snapshot';
 import { createArtistV1Transport } from './auction-http-transport';
@@ -18,8 +18,14 @@ import { createNativeConnection, parseTestCapability, type ConnectionStatus, typ
 import { MAX_AUCTION_GALLERY, publicationChannel, preparePreview, publicArtworkFrom, type AuctionDestination, type AuctionDraft } from './auction-preview';
 import { dropPublication, loadPublications, newIdempotencyKey, recordPublication, type KeyValueStore,
   type PendingPublication } from './auction-publications';
-import { clearAuctionChange, clearUnboundGalleryChange, readAuctionChange, saveAuctionChange, requirePendingGalleryAccount, type PendingAuctionChange } from './auction-change-journal';
+import { clearAuctionChange, clearUnboundGalleryChange, isAccountBoundChange, readAuctionChange, saveAuctionChange, requirePendingGalleryAccount, type PendingAuctionChange } from './auction-change-journal';
 import type { SiteCertificate } from './models';
+import { advertisedAuctionCurrencies, type AuctionCurrency } from './auction-currency';
+import { auctionVideoUrl } from './auction-public-details';
+import { parseDeliverySnapshot } from './auction-public-details';
+import { parsePublicTranslationSnapshot } from './auction-translations';
+import { parseAuctionAnalytics, type AnalyticsDays } from './auction-analytics';
+import { parseTelegramLink, parseTelegramStatus, type TelegramLink, type TelegramStatus } from './auction-telegram';
 
 const OFFLINE: ConnectionStatus = { available: false, signedIn: false, expiresInSeconds: null, development: false, signingIn: false };
 
@@ -32,6 +38,7 @@ export class AuctionOnlineService {
   tenantId: string | null = null;
   /** null until the server confirms the signed-in account's test-auction permission. */
   testCapability: boolean | null = null;
+  publicationCurrencies: AuctionCurrency[] = ['EUR'];
   publications: PendingPublication[] = [];
   pendingChange: PendingAuctionChange | null = null;
   cache: AuctionCache | null = null;
@@ -42,7 +49,7 @@ export class AuctionOnlineService {
   sessionRevision = 0;
   readonly sessionChanges = new Subject<void>();
   private clearPermissions(): void {
-    this.tenants = []; this.tenantId = null; this.testCapability = null;
+    this.tenants = []; this.tenantId = null; this.testCapability = null; this.publicationCurrencies = ['EUR'];
   }
   private invalidateSession(): void { this.sessionRevision++; this.clearPermissions(); this.sessionChanges.next(); }
   private checking = false;
@@ -134,14 +141,23 @@ export class AuctionOnlineService {
   }
 
   async openManagement(): Promise<void> { await this.native.openManagement(); }
+  async openSharing(auction:AuctionSummary):Promise<void> {
+    if (!this.canPublish || auction.tenantId!==this.tenantId) throw new Error('tenant_changed');
+    await this.native.openSharing(auction.auctionId);
+  }
 
-  async gallerySessionContext(tenant:string, revision:number):Promise<{nativeRevision:number;accountBinding:string}> {
+  async accountSessionContext(tenant:string, revision:number):Promise<{nativeRevision:number;accountBinding:string}> {
     const native=await invoke<unknown>('auction_gallery_session');
-    if (revision!==this.sessionRevision || tenant!==this.tenantId || !this.canPublish) throw new Error('sign_in_required');
+    if (revision!==this.sessionRevision || tenant!==this.tenantId || !this.status.signedIn) throw new Error('sign_in_required');
     if (!native || typeof native!=='object' || Array.isArray(native)) throw new Error('invalid_response');
     const value=native as Record<string,unknown>, n=value['revision'], binding=value['accountBinding'];
     if (typeof n!=='number' || !Number.isSafeInteger(n) || n<0 || typeof binding!=='string' || !/^[a-f0-9]{64}$/.test(binding)) throw new Error('invalid_response');
     return {nativeRevision:n,accountBinding:binding};
+  }
+  async gallerySessionContext(tenant:string, revision:number):Promise<{nativeRevision:number;accountBinding:string}> {
+    const context=await this.accountSessionContext(tenant,revision);
+    if (!this.canPublish) throw new Error('sign_in_required');
+    return context;
   }
 
   async publishedGallery(auctionId:string):Promise<PublishedGallery & {nativeRevision:number;accountBinding:string}> {
@@ -153,6 +169,90 @@ export class AuctionOnlineService {
     if (response.status===401) throw new Error('sign_in_required');
     if (response.status!==200) throw new Error('service_unavailable');
     return {...parsePublishedGallery(response.body,auctionId),...context};
+  }
+
+  async setAuctionVideo(auction:AuctionSummary, input:string):Promise<string|null> {
+    const tenant=this.tenantId, revision=this.sessionRevision;
+    if (!tenant || tenant!==auction.tenantId || !this.canPublish) throw new Error('tenant_changed');
+    const videoUrl=auctionVideoUrl(input);
+    const context=await this.gallerySessionContext(tenant,revision);
+    const response=await this.native.port({method:'POST',path:`/api/artist/auctions/${auction.auctionId}/video`,
+      headers:{Accept:'application/json','Content-Type':'application/json','Idempotency-Key':newIdempotencyKey()},
+      body:JSON.stringify({videoUrl}), expectedSessionRevision:context.nativeRevision, expectedAccountBinding:context.accountBinding});
+    if (revision!==this.sessionRevision || tenant!==this.tenantId || !this.canPublish) throw new Error('sign_in_required');
+    if (response.status===401) throw new Error('sign_in_required');
+    if (response.status!==200) {
+      const body=response.body as Record<string,unknown> | null;
+      throw new Error(typeof body?.['error']==='string' ? body['error'] as string : 'service_unavailable');
+    }
+    const value=response.body as Record<string,unknown> | null;
+    const video=value?.['video'] as Record<string,unknown> | null;
+    if (value?.['auctionId']!==auction.auctionId || (videoUrl === null ? video!==null : video?.['url']!==videoUrl)) throw new Error('change_unconfirmed');
+    return videoUrl;
+  }
+
+  async publicAuctionDetails(auctionId:string) {
+    const tenant=this.tenantId, revision=this.sessionRevision;
+    if (!tenant || !this.canPublish) throw new Error('sign_in_required');
+    const context=await this.gallerySessionContext(tenant,revision);
+    const response=await this.native.port({method:'GET',path:`/api/artist/auctions/${auctionId}`,headers:{Accept:'application/json'},
+      expectedSessionRevision:context.nativeRevision,expectedAccountBinding:context.accountBinding});
+    if (revision!==this.sessionRevision || tenant!==this.tenantId || !this.canPublish) throw new Error('sign_in_required');
+    if (response.status===401) throw new Error('sign_in_required');
+    if (response.status!==200 || !response.body || typeof response.body!=='object' || Array.isArray(response.body)) throw new Error('service_unavailable');
+    const raw=(response.body as Record<string,unknown>)['auction'];
+    if (!raw || typeof raw!=='object' || Array.isArray(raw)) throw new Error('invalid_response');
+    const fields=raw as Record<string,unknown>, auction=parseAuction(fields);
+    if (auction.auctionId!==auctionId || auction.tenantId!==tenant) throw new Error('invalid_response');
+    return {auction, delivery:parseDeliverySnapshot(fields['delivery']), translations:parsePublicTranslationSnapshot(fields),...context};
+  }
+
+  async auctionAnalytics(auction:AuctionSummary, days:AnalyticsDays) {
+    const tenant=this.tenantId, revision=this.sessionRevision;
+    if (!tenant || tenant!==auction.tenantId || !this.canPublish || auction.test || ![7,30,90].includes(days)) throw new Error('tenant_changed');
+    const context=await this.gallerySessionContext(tenant,revision);
+    const response=await this.native.port({method:'GET',path:`/api/artist/auctions/${auction.auctionId}/analytics?days=${days}`,
+      headers:{Accept:'application/json'},expectedSessionRevision:context.nativeRevision,expectedAccountBinding:context.accountBinding});
+    if (revision!==this.sessionRevision || tenant!==this.tenantId || !this.canPublish) throw new Error('sign_in_required');
+    if (response.status===401) throw new Error('sign_in_required');
+    if (response.status!==200) throw new Error('service_unavailable');
+    return parseAuctionAnalytics(response.body,days);
+  }
+
+  private async telegramRequest(action:'status'|'link'|'confirm'|'disconnect', confirmationId?:string):Promise<unknown> {
+    const tenant=this.tenantId, revision=this.sessionRevision;
+    if (!tenant || !this.canPublish) throw new Error('sign_in_required');
+    if (action==='confirm' && (!confirmationId || !/^[A-Za-z0-9_-]{32}$/.test(confirmationId))) throw new Error('invalid_response');
+    const context=await this.gallerySessionContext(tenant,revision);
+    const method=action==='status' ? 'GET' : 'POST';
+    const response=await this.native.port({method,path:`/api/artist/telegram${action==='status' ? '' : '/'+action}`,
+      headers:method==='GET' ? {Accept:'application/json'} : {Accept:'application/json','Content-Type':'application/json','Idempotency-Key':newIdempotencyKey()},
+      ...(method==='POST' ? {body:JSON.stringify(action==='confirm' ? {confirmationId} : {})} : {}),
+      expectedSessionRevision:context.nativeRevision,expectedAccountBinding:context.accountBinding});
+    if (revision!==this.sessionRevision || tenant!==this.tenantId || !this.canPublish) throw new Error('sign_in_required');
+    if (response.status===401) throw new Error('sign_in_required');
+    if (response.status!==200) {
+      const body=response.body as Record<string,unknown> | null, error=body?.['error'];
+      throw new Error(typeof error==='string' && /^[a-z_]{3,64}$/.test(error) ? error : 'service_unavailable');
+    }
+    return response.body;
+  }
+  async telegramStatus():Promise<TelegramStatus> {return parseTelegramStatus(await this.telegramRequest('status'));}
+  async startTelegramLink():Promise<TelegramLink> {return parseTelegramLink(await this.telegramRequest('link'));}
+  async confirmTelegramLink(id:string):Promise<TelegramStatus> {
+    const status=parseTelegramStatus(await this.telegramRequest('confirm',id));
+    if (!status.linked || status.pending) throw new Error('invalid_response');
+    return status;
+  }
+  async disconnectTelegram():Promise<TelegramStatus> {
+    const status=parseTelegramStatus(await this.telegramRequest('disconnect'));
+    if (status.linked || status.pending) throw new Error('invalid_response');
+    return status;
+  }
+  async openTelegram(link:TelegramLink):Promise<void> {
+    if (link.expiresAt<=Date.now()) throw new Error('telegram_link_unavailable');
+    parseTelegramLink(link);
+    await this.native.openTelegram(link.url);
   }
 
   async publishedImage(auctionId:string,imageId:string,nativeRevision:number,accountBinding:string):Promise<string> {
@@ -168,10 +268,12 @@ export class AuctionOnlineService {
     if (!this.status.signedIn || this.offlineMode) throw new Error('sign_in_required');
     const revision = this.sessionRevision;
     this.testCapability = null;
+    this.publicationCurrencies = ['EUR'];
     const response = await this.native.port({ method:'GET', path:'/api/artist/test-capability', headers:{ Accept:'application/json' } });
     const allowed = parseTestCapability(response);
     if (!this.status.signedIn || revision !== this.sessionRevision) throw new Error('sign_in_required');
     this.testCapability = allowed;
+    this.publicationCurrencies = advertisedAuctionCurrencies((response.body as Record<string, unknown>)['currencies']);
     return allowed;
   }
 
@@ -277,7 +379,11 @@ export class AuctionOnlineService {
     titleEn: string | null = null): Promise<PublicationOutcome> {
     const tenantId = this.tenantId;
     if (!this.canPublish || !tenantId) throw new Error('tenant_not_selected');
-    if (draft.test === true && !(await this.refreshTestCapability())) throw new Error('test_auction_not_authorized');
+    if (draft.test === true || (draft.currency ?? 'EUR') !== 'EUR') {
+      const testAllowed = await this.refreshTestCapability();
+      if (draft.test === true && !testAllowed) throw new Error('test_auction_not_authorized');
+      if (!this.publicationCurrencies.includes(draft.currency ?? 'EUR')) throw new Error('auction_currency_unavailable');
+    }
     if (!this.canPublish || this.tenantId !== tenantId) throw new Error('tenant_changed');
     const grantedSite = this.selectedTenant?.personalSite?.slug ?? null;
     // The target must be explicit, including the reviewed site capability for Auctions-only.
@@ -354,52 +460,58 @@ export class AuctionOnlineService {
     if (store) this.publications = dropPublication(store, entry.prepared.idempotencyKey);
   }
 
-  async changeAuction(auctionId: string, kind: PendingAuctionChange['kind'], body: object, nativeRevision?:number, accountBinding?:string): Promise<{ status:number; error:string|null; version:number|null }> {
+  async changeAuction(auctionId: string, kind: PendingAuctionChange['kind'], body: object, nativeRevision?:number, accountBinding?:string): Promise<{ status:number; error:string|null; version:number|null; revision:number|null }> {
     const store = this.store;
-    if (!store || !this.tenantId || !this.canPublish || (!['gallery','gallery/edit','artwork-reference','fictional-test'].includes(kind) && !this.selectedTenant?.personalSite)) throw new Error('storage_unavailable');
+    if (!store || !this.tenantId || !this.canPublish || (!['gallery','gallery/edit','artwork-reference','fictional-test','delivery','translation','visibility','close-without-award'].includes(kind) && !this.selectedTenant?.personalSite)) throw new Error('storage_unavailable');
     if (kind === 'fictional-test' && this.testCapability !== true) throw new Error('test_auction_not_authorized');
-    if ((kind === 'gallery/edit' || kind==='gallery') && (!Number.isSafeInteger(nativeRevision) || nativeRevision! < 0 || !accountBinding || !/^[a-f0-9]{64}$/.test(accountBinding))) throw new Error('sign_in_required');
+    if (isAccountBoundChange(kind) && (!Number.isSafeInteger(nativeRevision) || nativeRevision! < 0 || !accountBinding || !/^[a-f0-9]{64}$/.test(accountBinding))) throw new Error('sign_in_required');
     if (this.pendingChange) throw new Error('change_pending');
     const entry:PendingAuctionChange = { tenantId:this.tenantId, auctionId, kind, key:newIdempotencyKey(), body:JSON.stringify(body),
-      ...((kind==='gallery/edit' || kind==='gallery') ? {accountBinding} : {}) };
+      ...(isAccountBoundChange(kind) ? {accountBinding} : {}) };
     saveAuctionChange(store, entry);
     this.pendingChange = entry;
     return this.retryChange(nativeRevision,accountBinding);
   }
 
-  async retryChange(nativeRevision?:number, accountBinding?:string): Promise<{ status:number; error:string|null; version:number|null }> {
+  async retryChange(nativeRevision?:number, accountBinding?:string): Promise<{ status:number; error:string|null; version:number|null; revision:number|null }> {
     const entry = this.pendingChange, store = this.store;
     if (!entry || !store) throw new Error('storage_unavailable');
     if (entry.kind === 'fictional-test' && !(await this.refreshTestCapability())) throw new Error('test_auction_not_authorized');
-    if (entry.tenantId !== this.tenantId || !this.canPublish || (!['gallery','gallery/edit','artwork-reference','fictional-test'].includes(entry.kind) && !this.selectedTenant?.personalSite)) throw new Error('tenant_changed');
+    if (entry.tenantId !== this.tenantId || !this.canPublish || (!['gallery','gallery/edit','artwork-reference','fictional-test','delivery','translation','visibility','close-without-award'].includes(entry.kind) && !this.selectedTenant?.personalSite)) throw new Error('tenant_changed');
     const revision=this.sessionRevision;
     // A manually retried pending edit obtains a fresh native binding; an initial
     // edit must carry the binding captured when its gallery was loaded.
     let context:{nativeRevision:number;accountBinding:string}|undefined;
-    if (entry.kind==='gallery/edit' || entry.kind==='gallery') {
+    if (isAccountBoundChange(entry.kind)) {
       if (!entry.accountBinding) throw new Error('account_binding_unavailable');
       context=nativeRevision===undefined || accountBinding===undefined
         ? await this.gallerySessionContext(entry.tenantId,revision) : {nativeRevision,accountBinding};
       requirePendingGalleryAccount(entry,context.accountBinding);
     }
     if (revision!==this.sessionRevision || entry.tenantId!==this.tenantId || !this.canPublish) throw new Error('tenant_changed');
-    const response = await this.native.port({ method:'POST', path:`/api/artist/auctions/${entry.auctionId}/${entry.kind}`,
+    const endpoint=entry.kind==='delivery' || entry.kind==='translation' ? 'edit' : entry.kind;
+    const response = await this.native.port({ method:'POST', path:`/api/artist/auctions/${entry.auctionId}/${endpoint}`,
       headers:{ 'Content-Type':'application/json', Accept:'application/json', 'Idempotency-Key':entry.key }, body:entry.body,
       ...(context ? {expectedSessionRevision:context.nativeRevision,expectedAccountBinding:context.accountBinding} : {}) });
-    if ((entry.kind==='gallery/edit' || entry.kind==='gallery') && (revision!==this.sessionRevision || entry.tenantId!==this.tenantId || !this.canPublish)) throw new Error('tenant_changed');
+    if (isAccountBoundChange(entry.kind) && (revision!==this.sessionRevision || entry.tenantId!==this.tenantId || !this.canPublish)) throw new Error('tenant_changed');
     const value = response.body && typeof response.body === 'object' && !Array.isArray(response.body)
       ? response.body as Record<string,unknown> : {};
     const error = typeof value['error'] === 'string' ? value['error'] : null;
-    let version:number|null = null;
+    let version:number|null = null, detailRevision:number|null = null;
     if (response.status === 200 || response.status === 201) {
       if (value['auctionId'] !== entry.auctionId || typeof value['version'] !== 'number'
           || !Number.isSafeInteger(value['version']) || value['version'] < 0) throw new Error('invalid_response');
       version = value['version'];
+      if (entry.kind==='delivery' || entry.kind==='translation') {
+        const key=entry.kind==='delivery' ? 'deliveryRevision' : 'contentRevision', returned=value[key];
+        if (typeof returned!=='number' || !Number.isSafeInteger(returned) || returned<(entry.kind==='delivery' ? 1 : 0)) throw new Error('invalid_response');
+        detailRevision=returned;
+      }
     }
     if (response.status >= 400 && response.status < 500 && ![401,408,429].includes(response.status)) {
       clearAuctionChange(store); this.pendingChange = null;
     }
-    return { status:response.status, error, version };
+    return { status:response.status, error, version, revision:detailRevision };
   }
 
   confirmChange(): void {
@@ -410,7 +522,7 @@ export class AuctionOnlineService {
   /** Resolve an unverifiable legacy journal only after the artist's explicit warning/confirmation. */
   discardUnboundGalleryChange(entry:PendingAuctionChange):void {
     const store=this.store;
-    if (!store || this.pendingChange!==entry || !['gallery','gallery/edit'].includes(entry.kind) || entry.accountBinding) throw new Error('change_unconfirmed');
+    if (!store || this.pendingChange!==entry || !isAccountBoundChange(entry.kind) || entry.accountBinding) throw new Error('change_unconfirmed');
     clearUnboundGalleryChange(store,entry); this.pendingChange=null;
   }
 

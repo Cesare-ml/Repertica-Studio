@@ -12,6 +12,15 @@ Questo documento consolida **idee e requisiti emersi nella pianificazione**, non
 - Offerte atomiche, anti-sniping, email verificata per offerenti senza account obbligatorio, notifiche, audit, separazione tra aggiudicazione e vendita effettivamente conclusa.
 - Protezione assoluta dei tre account e delle opere/immagini del pilot Studio Online: nessun cutover senza parità funzionale, backup, test e rollback.
 
+## Sincronizzazione delle opere in Studio Desktop
+
+- Al primo avvio l’artista sceglie dove conservare le opere create sul computer. Studio Desktop salva la preferenza e la rende modificabile in **Impostazioni → Archivio**. Con l’archivio online autorizzato, Desktop riceve automaticamente le opere registrate in Studio Online, comprese quelle create da Auctions. La modalità sincronizzata abilita anche l’invio delle opere dal computer.
+- I trasferimenti partono in automatico dopo l’attivazione, all’avvio dell’app e dopo le modifiche. Riprendono al ritorno della rete e vengono ritentati automaticamente in caso di errore temporaneo. Quando la ricezione automatica sostituisce l’import attuale, vengono rimossi da tutta l’app il pulsante **Scarica da Studio Online**, il relativo modulo di accesso e i comandi che avviano o riprovano un trasferimento manualmente.
+- In **Opere** lo stato è visibile con una piccola icona sulla scheda interessata, con una descrizione accessibile per attesa, trasferimento, completamento o problema. Le opere conservate solo sul computer non mostrano icone di sincronizzazione.
+- Per un possibile doppione, Desktop propone **Riunisci in una sola scheda** o **Mantieni separate**. Nel confronto mostra affiancati i valori Desktop e Online dei campi diversi. L’artista può scegliere la provenienza di ogni singolo valore e vedere la scheda risultante prima di confermare. I valori uguali passano direttamente alla scheda risultante. Quando un valore è presente da una sola parte, Desktop lo propone già selezionato. La scheda riunita conserva i riferimenti a certificati, vendite e aste.
+- Se la scheda Online è collegata a un’asta, il confronto mostra l’asta interessata prima della conferma. La riunione associa la scheda Desktop all’identificativo Online già usato da Auctions e conserva l’identificativo locale per i riferimenti esistenti. I valori scelti si applicano alla scheda di archivio secondo la modalità attiva. Auctions continua a usare i dati e i file della propria pubblicazione, con il suo indirizzo, le offerte, le scadenze e lo storico. Le modifiche all’asta passano dai comandi in **Aste**. Per confermare la riunione occorre poter associare con certezza i due riferimenti allo stesso artista e alla stessa opera.
+- L’archivio riusa l’identità Repertica con un’autorizzazione dedicata. Prima di attivare il flusso occorre verificare che lo stesso account possa leggere il proprio archivio, che i riferimenti Desktop–Online restino stabili e che una sessione revocata arresti i trasferimenti.
+
 ## Idee evolutive da valutare dopo l'MVP
 1. Import/export interoperabile e formati aperti per archivi di grandi dimensioni.
 2. Backup versionati e verifica periodica del ripristino, con NAS/dischi esterni.

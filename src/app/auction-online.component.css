@@ -217,10 +217,10 @@ details > summary:focus-visible { outline: 2px solid var(--auction-accent); outl
 details[open] > summary { margin-bottom: 12px; }
 details.online-edit > :not(summary) { margin-top: 12px; }
 details.online-edit > p { margin-bottom: 0; font-size: 13px; }
-.online-check, .od-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
+.online .online-check, .od-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 13px; }
 .od-filters { gap: 16px; }
 .online-cancel .online-check { display: flex; }
-.online-check input { accent-color: var(--auction-accent); }
+.online-check input { flex: 0 0 auto; accent-color: var(--auction-accent); }
 .od-section details { border: 1px solid var(--auction-line); border-radius: 8px; padding: 10px 12px; }
 .publication-channel {
   display: flex;

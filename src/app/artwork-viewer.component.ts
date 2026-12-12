@@ -1,11 +1,13 @@
 import { CommonModule } from '@angular/common';
 import { ChangeDetectorRef, Component, ElementRef, EventEmitter, HostListener, Input, OnChanges, OnDestroy, Output, SimpleChanges, ViewChild, ViewEncapsulation } from '@angular/core';
+import { FormsModule } from '@angular/forms';
 import { api } from './api';
+import { artworkLanguageName, artworkMaterials, translatedArtwork } from './artwork-translations';
 import { confirmed } from './confirm-dialog';
 import { ImportedDataEditorComponent } from './imported-data-editor.component';
 import { AppLanguage, translate } from './i18n';
 import { PHOTO_KINDS } from './models';
-import type { Artwork, ImportedArtworkDetails } from './models';
+import type { Artwork, ArtworkText, ImportedArtworkDetails } from './models';
 import { zoomGeometry, type ZoomGeometry } from './viewer-zoom';
 
 interface ViewerImage { url: string; title: string; caption: string | null; }
@@ -22,17 +24,18 @@ const CACHE_LIMIT = 6;
 @Component({
   selector: 'rp-artwork-viewer',
   standalone: true,
-  imports: [CommonModule, ImportedDataEditorComponent],
+  imports: [CommonModule, FormsModule, ImportedDataEditorComponent],
   encapsulation: ViewEncapsulation.None,
   styles: [`
     .av-overlay{position:fixed;inset:0;z-index:1000;display:flex;align-items:stretch;justify-content:center;padding:24px;background:rgba(3,7,18,.86);backdrop-filter:blur(10px)}
-    .av-shell{position:relative;width:min(1480px,100%);height:calc(100vh - 48px);border-radius:24px;overflow:auto;background:#0f172a;color:#f8fafc;box-shadow:0 24px 80px rgba(0,0,0,.45)}
-    .av-layout{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(320px,400px);min-height:100%}
-    .av-main{position:relative;min-width:0;display:flex;flex-direction:column}
+    .av-shell{position:relative;width:min(1480px,100%);height:calc(100vh - 48px);border-radius:24px;overflow:hidden;background:#0f172a;color:#f8fafc;box-shadow:0 24px 80px rgba(0,0,0,.45)}
+    /* Constrain the desktop columns so long details scroll without moving the image. */
+    .av-layout{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(320px,400px);grid-template-rows:minmax(0,1fr);height:100%;min-height:0}
+    .av-main{position:relative;min-width:0;min-height:0;display:flex;flex-direction:column}
     .av-main>.av-media{flex:1}
-    .av-media{display:flex;flex-direction:column;padding:28px 32px 28px;background:radial-gradient(circle at top,rgba(148,163,184,.18),transparent 40%),#020617;overflow:auto;min-width:0}
+    .av-media{display:flex;flex-direction:column;padding:28px 32px 28px;background:radial-gradient(circle at top,rgba(148,163,184,.18),transparent 40%),#020617;overflow:auto;min-width:0;min-height:0}
     .av-counter{align-self:flex-start;font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:#94a3b8;margin-bottom:10px}
-    .av-frame{position:relative;display:flex;align-items:center;justify-content:center;flex:1;min-height:52vh;padding:8px 64px}
+    .av-frame{position:relative;display:flex;align-items:center;justify-content:center;flex:1 0 auto;min-height:52vh;padding:8px 64px}
     .av-stage{position:relative;display:flex;align-items:center;justify-content:center;max-width:100%}
     .av-image{display:block;max-width:100%;max-height:64vh;border-radius:14px;object-fit:contain;box-shadow:0 24px 60px rgba(0,0,0,.45)}
     .av-lens{position:absolute;border-radius:999px;border:1px solid rgba(255,255,255,.75);background:rgba(255,255,255,.18);box-shadow:0 8px 30px rgba(0,0,0,.35);pointer-events:none}
@@ -40,12 +43,13 @@ const CACHE_LIMIT = 6;
     .av-loading{display:flex;align-items:center;justify-content:center;min-height:50vh;color:#cbd5e1;text-align:center}
     .av-caption{margin-top:14px;color:#e5e7eb;font-size:14px}
     .av-caption small{display:block;color:#94a3b8;margin-top:2px}
-    .av-thumbs{display:flex;gap:10px;margin-top:14px;padding-bottom:6px;overflow-x:auto}
+    .av-thumbs{display:flex;flex-shrink:0;gap:10px;margin-top:14px;padding-bottom:6px;overflow-x:auto}
     .av-thumb{flex:0 0 auto;width:68px;height:68px;padding:0;border-radius:12px;border:2px solid transparent;overflow:hidden;background:#111827;cursor:pointer}
     .av-thumb img{width:100%;height:100%;object-fit:cover}
     .av-thumb.active{border-color:#f8fafc}
-    .av-side{display:flex;flex-direction:column;gap:14px;padding:32px 28px;background:linear-gradient(180deg,rgba(30,41,59,.96) 0%,#0f172a 100%);overflow:auto;min-width:0}
+    .av-side{display:flex;flex-direction:column;gap:14px;padding:32px 28px;background:linear-gradient(180deg,rgba(30,41,59,.96) 0%,#0f172a 100%);overflow:auto;min-width:0;min-height:0}
     .av-eyebrow{font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:#94a3b8}
+    .av-language{align-self:flex-start;border:1px solid #64748b;border-radius:8px;padding:5px 8px;background:#0f172a;color:#f8fafc;font:inherit;font-size:12px}
     .av-title{margin:0;font:500 30px/1.1 Georgia,'Times New Roman',serif;overflow-wrap:anywhere}
     .av-sub{color:#cbd5e1;font-size:13px}
     .av-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
@@ -77,8 +81,8 @@ const CACHE_LIMIT = 6;
     .av-imgnav button:disabled{opacity:.3;cursor:default}
     @media (hover:none),(pointer:coarse){.av-lens,.av-pane{display:none!important}}
     @media (max-width:1024px){
-      .av-overlay{padding:0}.av-shell{height:100dvh;border-radius:0}
-      .av-layout{grid-template-columns:1fr}
+      .av-overlay{padding:0}.av-shell{height:100dvh;border-radius:0;overflow:auto}
+      .av-layout{grid-template-columns:1fr;grid-template-rows:auto;height:auto;min-height:100%}
       .av-media{padding:64px 14px 14px}.av-frame{padding:8px 44px;min-height:40vh}.av-image{max-height:56vh}
       .av-side{padding:20px}
     }
@@ -115,9 +119,14 @@ const CACHE_LIMIT = 6;
             </div>
           </div>
           </div>
-          <aside class="av-side">
+          <aside class="av-side" *ngIf="currentText(a) as text">
             <div class="av-eyebrow">{{ a.code }}</div>
-            <h2 class="av-title">{{ a.title }}</h2>
+            <select class="av-language" [(ngModel)]="textLanguage" *ngIf="textLanguages.length" [attr.aria-label]="tr('Lingua dei testi dell’opera')">
+              <option value="">{{ tr('Versione originale') }}</option>
+              <option *ngFor="let code of textLanguages" [value]="code" [attr.lang]="code">{{ artworkLanguageName(code) }}</option>
+            </select>
+            <h2 class="av-title" dir="auto">{{ text.title }}</h2>
+            <div class="av-sub" *ngIf="text.subtitle" dir="auto">{{ text.subtitle }}</div>
             <div class="av-sub">{{ subtitle(a) }}</div>
             <div class="av-tags" *ngIf="a.is_sculpture || a.signed || a.final_varnish || a.framed">
               <span class="av-tag" *ngIf="a.is_sculpture">{{ tr('Scultura') }}</span>
@@ -133,7 +142,8 @@ const CACHE_LIMIT = 6;
               <div class="av-fact wide" *ngIf="prices[a.id]"><b>{{ tr('Prezzo') }}</b>{{ prices[a.id] }}</div>
               <div class="av-fact wide" *ngIf="buyers[a.id]"><b>{{ tr('Venduta a') }}</b>{{ buyers[a.id] }}</div>
             </div>
-            <p class="av-desc" *ngIf="a.description">{{ a.description }}</p>
+            <p class="av-desc" *ngIf="text.description" dir="auto">{{ text.description }}</p>
+            <p class="av-desc" *ngIf="text.poeticText" dir="auto">{{ text.poeticText }}</p>
             <rp-imported-data-editor *ngIf="imported as details" [artwork]="a" [details]="details" [language]="language"
               (updated)="importedUpdated($event)" (editingChange)="importedEditing = $event"></rp-imported-data-editor>
             <div class="av-actions">
@@ -170,6 +180,9 @@ export class ArtworkViewerComponent implements OnChanges, OnDestroy {
   error = '';
   imported: ImportedArtworkDetails | null = null;
   importedEditing = false;
+  textLanguage = '';
+  artworkTexts: ArtworkText[] = [];
+  readonly artworkLanguageName = artworkLanguageName;
   zoom: ZoomGeometry | null = null;
   private cache = new Map<string, ViewerImage[]>();
   private token = 0;
@@ -183,6 +196,28 @@ export class ArtworkViewerComponent implements OnChanges, OnDestroy {
   get current(): Artwork | null { return this.artworks[this.index] ?? null; }
   get image(): ViewerImage | null { return this.images[this.imageIndex] ?? null; }
   tr(text: string): string { return translate(text, this.language); }
+  get textLanguages(): string[] {
+    const artwork = this.current;
+    if (!artwork) return [];
+    const codes = new Set((artwork.translations ?? []).map(row => row.language));
+    if (artwork.title_en || artwork.description_en || artwork.technique_en || artwork.support_en) codes.add('en');
+    for (const row of this.artworkTexts) {
+      if (row.language !== (artwork.original_language ?? 'it')) codes.add(row.language);
+    }
+    return [...codes];
+  }
+  currentText(artwork: Artwork): { title: string; description: string; subtitle: string | null; poeticText: string | null } {
+    const original = this.artworkTexts.find(row => row.language === (artwork.original_language ?? 'it'));
+    const translated = this.artworkTexts.find(row => row.language === this.textLanguage);
+    const work = this.textLanguage
+      ? translatedArtwork(artwork, this.textLanguage)
+      : { title: artwork.title, description: artwork.description ?? '' };
+    return {
+      ...work,
+      subtitle: translated?.subtitle ?? original?.subtitle ?? null,
+      poeticText: translated?.poeticText ?? original?.poeticText ?? null,
+    };
+  }
 
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['startIndex'] || changes['artworks']) {
@@ -208,6 +243,7 @@ export class ArtworkViewerComponent implements OnChanges, OnDestroy {
       const source = details.data.opera;
       if (source && (typeof source['titolo_en'] === 'string' || source['titolo_en'] === null)) artwork.title_en = source['titolo_en'];
       if (source && (typeof source['descrizione_en'] === 'string' || source['descrizione_en'] === null)) artwork.description_en = source['descrizione_en'];
+      void this.loadTexts(artwork.id, this.token);
     }
   }
   private async canLeave(): Promise<boolean> {
@@ -237,12 +273,25 @@ export class ArtworkViewerComponent implements OnChanges, OnDestroy {
   }
   zoomStop(): void { this.zoom = null; }
 
+  private async loadTexts(artworkId: string, token: number): Promise<void> {
+    try {
+      const rows = await api.getArtworkTexts(artworkId);
+      if (token !== this.token) return;
+      this.artworkTexts = rows;
+      if (!this.textLanguages.includes(this.textLanguage)) this.textLanguage = '';
+      this.change.detectChanges();
+    } catch { /* The artwork still shows its title and description. */ }
+  }
+
   private async load(): Promise<void> {
     const artwork = this.current;
     const token = ++this.token;
     this.error = '';
     this.imported = null;
+    this.textLanguage = '';
+    this.artworkTexts = [];
     if (!artwork) { this.images = []; return; }
+    void this.loadTexts(artwork.id, token);
     void api.importedArtworkDetails(artwork.id).then(details => {
       if (token === this.token) { this.imported = details; this.change.detectChanges(); }
     }).catch(() => { /* Native artworks have no imported details. */ });
@@ -281,9 +330,9 @@ export class ArtworkViewerComponent implements OnChanges, OnDestroy {
   statusLabel(a: Artwork): string { const source = a.local_status ?? a.source_status; return (a.status === 'archived' && source && SOURCE_STATUS[source]) || STATUS[a.status] || a.status; }
   subtitle(a: Artwork): string { return [a.year, this.techniqueLine(a) !== '—' ? this.techniqueLine(a) : ''].filter(Boolean).join(' · '); }
   techniqueLine(a: Artwork): string {
-    const technique = a.technique ? this.tr(a.technique) : '';
-    const support = a.support ? this.tr(a.support) : '';
-    return [technique, support].filter(Boolean).join(' · ') || '—';
+    const [technique, support] = artworkMaterials(a, this.textLanguage);
+    const language = this.textLanguage === 'en' ? 'en' : this.language;
+    return [technique, support].filter((value): value is string => !!value).map(value => translate(value, language)).join(' · ') || '—';
   }
   dimensions(a: Artwork): string {
     const parts = [a.height_cm, a.width_cm, a.depth_cm].filter(v => v !== null);

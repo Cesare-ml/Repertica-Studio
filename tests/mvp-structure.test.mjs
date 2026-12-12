@@ -4,12 +4,12 @@ import { readdirSync, readFileSync } from 'node:fs';
 
 const get = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
 
-test('no cloud or Sites dependency in runtime', () => {
+test('network integrations use fixed native endpoints while local features stay local', () => {
   const cargo = get('src-tauri/Cargo.toml');
   const api = get('src/app/api.ts');
   assert.doesNotMatch(api, /fetch\(|axios|http:\/\/|https:\/\//);
   assert.doesNotMatch(cargo, /sqlx|postgres|aws-sdk/);
-  // The archive is local. Network actions need the artist's request or, for AI and Auctions, a Repertica sign-in.
+  // Network actions require an authorized Repertica session or a separate, explicit local operation.
   const sources = readdirSync(new URL('../src-tauri/src/', import.meta.url)).filter(file => file.endsWith('.rs'));
   for (const file of sources.filter(file => !['ai_studio.rs', 'auction_online.rs', 'studio_download.rs', 'site_catalog.rs'].includes(file))) {
     assert.doesNotMatch(get('src-tauri/src/' + file), /reqwest|rustls/, file);
@@ -30,11 +30,14 @@ test('no cloud or Sites dependency in runtime', () => {
   assert.match(siteCatalog, /client\.get\(url\)\.bearer_auth\(bearer\)/);
   assert.match(siteCatalog, /session\.is_current\(revision\)/);
   assert.doesNotMatch(siteCatalog, /\.post\(|\.put\(|\.patch\(|\.delete\(|\.redirect\(|https?:\/\//);
-  const downloader = get('src-tauri/src/studio_download.rs');
-  assert.match(downloader, /const STUDIO: &str = "https:\/\/studio\.repertica\.com\/api";/);
-  assert.match(downloader, /\.https_only\(true\)/);
-  assert.match(downloader, /reqwest::redirect::Policy::none\(\)/);
+  const receiver = get('src-tauri/src/studio_download/automatic.rs');
+  assert.match(receiver, /\/api\/desktop\/archive\/v1\/artworks/);
+  assert.match(receiver, /auction_online::http_client\(&endpoints\)/);
+  assert.match(receiver, /auction_online::refresh_if_needed\(session, &endpoints\)/);
+  assert.doesNotMatch(receiver, /\/auth\/login|\.post\(|\.put\(|\.patch\(|\.delete\(/);
   const online = get('src-tauri/src/auction_online.rs');
+  assert.match(online, /\.https_only\(endpoints\.secure\(\)\)/);
+  assert.match(online, /reqwest::redirect::Policy::none\(\)/);
   assert.match(online, /pub const ONLINE_ENABLED: bool = (false|true);/);
   assert.match(online, /const STUDIO_ORIGIN: &str = "https:\/\/studio\.repertica\.com";/);
   assert.match(online, /const AUCTIONS_ORIGIN: &str = "https:\/\/auctions\.repertica\.com";/);

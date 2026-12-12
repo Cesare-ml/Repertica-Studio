@@ -30,6 +30,10 @@ mod raw_files;
 mod receipts;
 mod util;
 pub mod mcp;
+mod mcp_bridge;
+mod mcp_audit;
+mod mcp_mail;
+mod mcp_analysis;
 mod mcp_client;
 mod receipt_attachments;
 mod updater;
@@ -52,6 +56,7 @@ pub fn run() {
         .manage(updater::UpdateState::default())
         .manage(mail_watch::MailWatch::default())
         .manage(auction_online::AuctionSession::default())
+        .manage(studio_download::automatic::ArchiveSync::default())
         .setup(|app| {
             use tauri::Manager;
             let directory = app.path().app_local_data_dir()?;
@@ -60,10 +65,16 @@ pub fn run() {
             app.manage(database);
             auto_backup::start(app.handle().clone());
             mail_watch::start(app.handle().clone());
+            mcp_bridge::start(app.handle().clone());
+            ai_studio::start_automatic_analysis(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            studio_download::download_studio_artworks,
+            studio_download::automatic::archive_receive_preference,
+            studio_download::automatic::archive_set_receive,
+            studio_download::automatic::archive_receive_online,
+            studio_download::automatic::archive_review_details,
+            studio_download::automatic::archive_resolve_review,
             studio_download::auction_artwork_identity,
             site_catalog::site_catalog_snapshot,
             business_mail::mail_list_accounts,
@@ -72,8 +83,11 @@ pub fn run() {
             business_mail::mail_test_account,
             business_mail::mail_list_folders,
             business_mail::mail_list_messages,
+            business_mail::mail_search_messages,
             business_mail::mail_overview,
             business_mail::mail_read_message,
+            business_mail::mail_save_attachment,
+            business_mail::mail_open_link,
             business_mail::mail_set_seen,
             mail_watch::mail_sync_state,
             mail_watch::mail_sync_now,
@@ -86,6 +100,7 @@ pub fn run() {
             brochures::delete_brochure,
             brochures::export_brochure_pdf,
             commands::list_artworks,
+            commands::get_artwork_texts,
             imported_details::imported_artwork_details,
             imported_auctions::imported_auction_history,
             imported_business::imported_business_history,
@@ -142,6 +157,7 @@ pub fn run() {
             gallery::promote_artwork_gallery_image,
             gallery::move_artwork_gallery_image,
             gallery::artwork_gallery_image_data,
+            gallery::artwork_gallery_thumbnail,
             gallery::delete_artwork_gallery_image,
             media_audit::audit_artwork_media,
             backup::create_backup,
@@ -149,6 +165,7 @@ pub fn run() {
             backup::restore_backup,
             finance::get_studio_settings,
             finance::save_studio_settings,
+            finance::save_ui_language,
             finance::list_expenses,
             finance::save_expense,
             finance::delete_expense,
@@ -165,6 +182,11 @@ pub fn run() {
             receipt_attachments::export_sale_receipt_attachment,
             export::export_ledger_csv,
             mcp::mcp_setup_info,
+            mcp_bridge::mcp_permissions,
+            mcp_bridge::mcp_save_permissions,
+            mcp_bridge::mcp_list_requests,
+            mcp_bridge::mcp_history,
+            mcp_bridge::mcp_decide_request,
             mcp_client::mcp_clients_status,
             mcp_client::mcp_client_configure,
             mcp_client::mcp_client_remove,
@@ -218,6 +240,8 @@ pub fn run() {
             auction_online::auction_sign_in,
             auction_online::auction_sign_out,
             auction_online::auction_open_management,
+            auction_online::auction_open_sharing,
+            auction_online::auction_open_telegram,
             auction_online::auction_api_request,
             auction_online::auction_gallery_session,
             auction_online::auction_published_image,
