@@ -249,3 +249,58 @@ test('unknown remote records block linking and show a recovery hint', async t =>
   assert.equal(view.error,'recovery');
   assert.equal(calls.length,2);
 });
+
+test('membership is explicit, scoped to published site suggestions, and clears without withdrawal', async t => {
+  let rows = [
+    {...published, options:{...options, collections:['Paesaggi', 'Cieli']}},
+    {...hidden, artworkId:'b', options:{...options, collections:['Withdrawn']}},
+    {...published, artworkId:'c', state:'pending-publish', options:{...options, collections:['Pending']}}
+  ];
+  const {view,c,calls}=setup(t, req => {
+    if (req.action==='set') rows = [{...published,options:req.options}];
+    return {...linked,rows};
+  });
+  await view.tick();
+  c.online=false;
+  view.open({...artwork,id:'b',collections:['Private archive tag']});
+  assert.deepEqual(view.review.collections,[]);
+  assert.deepEqual(view.review.suggestions,['Cieli','Paesaggi']);
+  view.open(artwork);
+  assert.deepEqual(view.review.collections,['Paesaggi','Cieli']);
+  view.review.collections[0]='Cancelled';
+  view.open(artwork);
+  assert.deepEqual(view.review.collections,['Paesaggi','Cieli']);
+  view.review.collections=['Paesaggi','Estate, 2026','夏'];
+  const draft=view.review;
+  await view.save(draft);
+  draft.collections[0]='Too late';
+  assert.deepEqual(calls.at(-1).options,{...options,collections:['Paesaggi','Estate, 2026','夏']});
+  view.open(artwork);
+  assert.deepEqual(view.review.collections,['Paesaggi','Estate, 2026','夏']);
+  view.review.collections=[];
+  await view.save(view.review);
+  assert.deepEqual(calls.at(-1),{action:'set',session:linked.session,artworkId:'a',options});
+  assert.equal(view.selected('a'),true);
+});
+
+test('malformed collection names are rejected in snapshots and draft edits with no queued write', async t => {
+  const {view,c,calls}=setup(t,()=>linked);
+  await view.tick();
+  c.online=false;
+  view.open(artwork);
+  for(const names of [null,'single',[5],[''],[' a'],['a '],['x','x'],['X\u2029Y'],['\ud800'],
+    ['a\nb'],['a\u0085b'],['🌊'.repeat(81)],Array.from({length:9},(_,i)=>String(i))]) {
+    view.review.collections=names;
+    assert.equal(view.collectionsValid,false);
+    await view.save(view.review);
+    assert.ok(view.review);
+    const bad=setup(t,()=>({...linked,rows:[{...published, options:{...options,collections:names}}]}));
+    await bad.view.tick();
+    assert.equal(bad.view.ready,false);
+  }
+  assert.equal(calls.some(req=>req.action==='set'),false);
+  view.review.collections=['🌊'.repeat(80),'Cieli','cieli','1','2','3','4','5'];
+  assert.equal(view.collectionsValid,true);
+  await view.save(view.review);
+  assert.equal(calls.at(-1).options.collections.length,8);
+});

@@ -17,7 +17,7 @@ const MAX_REVISION: i64 = 9_007_199_254_740_991;
 const QUEUE_ERROR: &str = "site_queue_unavailable";
 const LINK_CHANGED: &str = "site_link_changed";
 
-#[derive(Default, Debug, Clone, Copy, Deserialize, Serialize)]
+#[derive(Default, Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Options {
     pub include_description: bool,
@@ -25,6 +25,33 @@ pub struct Options {
     pub include_status: bool,
     pub include_translations: bool,
     pub include_price: bool,
+    // Public membership is explicit per work and site. Older queue entries have no such field.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "collection_names"
+    )]
+    collections: Vec<String>,
+}
+
+fn collection_names<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<String>, D::Error> {
+    let names = Vec::<String>::deserialize(de)?;
+    if names.len() > 8 {
+        return Err(serde::de::Error::custom("too many collections"));
+    }
+    for (index, name) in names.iter().enumerate() {
+        if name.is_empty()
+            || name.chars().count() > 80
+            || name.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}') != name.as_str()
+            || name
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            || names[..index].contains(name)
+        {
+            return Err(serde::de::Error::custom("invalid collection name"));
+        }
+    }
+    Ok(names)
 }
 
 #[derive(Debug, Serialize)]
@@ -228,7 +255,7 @@ fn text(data: &mut Value, key: &str, s: Option<String>) {
 fn projection(
     archive: &Connection,
     id: &str,
-    options: Options,
+    options: &Options,
 ) -> Result<Option<Projection>, String> {
     let item = archive
         .query_row(
@@ -273,6 +300,9 @@ fn projection(
     let Some(mut result) = item else {
         return Ok(None);
     };
+    if !options.collections.is_empty() {
+        result.data["collections"] = json!(options.collections);
+    }
     if options.include_gallery {
         let mut stmt = archive.prepare(
             "SELECT image_path,caption FROM artwork_images WHERE artwork_id=? ORDER BY sort_order,id LIMIT 5"
@@ -356,10 +386,11 @@ pub fn set(
         });
         row.visible = options.is_some();
         if let Some(opts) = options {
-            let selected = projection(archive, artwork_id, opts)?.ok_or("artwork_not_found")?;
+            let selected = projection(archive, artwork_id, &opts)?.ok_or("artwork_not_found")?;
             row.options = opts;
             row.fingerprint = selected.fingerprint()?;
         } else {
+            row.options.collections.clear();
             row.fingerprint.clear();
         }
         advance(&mut row)?;
@@ -379,11 +410,12 @@ fn reconcile(
     if !row.visible || row.state == "conflict" {
         return Ok(None);
     }
-    let selected = projection(archive, &row.artwork_id, row.options)?;
+    let selected = projection(archive, &row.artwork_id, &row.options)?;
     let fingerprint = match &selected {
         Some(item) => item.fingerprint()?,
         None => {
             row.visible = false;
+            row.options.collections.clear();
             String::new()
         }
     };
@@ -643,6 +675,59 @@ mod tests {
     }
 
     #[test]
+    fn public_collections_are_optional_and_validated_on_both_input_and_reload() {
+        let mut raw = serde_json::to_value(Options::default()).unwrap();
+        assert!(raw.get("collections").is_none());
+        let legacy: Options = serde_json::from_value(raw.clone()).unwrap();
+        assert!(legacy.collections.is_empty());
+        for invalid in [
+            Value::Null,
+            json!("string"),
+            json!([""]),
+            json!(["Dipinti", "Dipinti"]),
+            json!([" Roma"]),
+            json!(["Luce\u{feff}"]),
+            json!(["a\u{0085}b"]),
+            json!(["a\u{2028}b"]),
+            json!(["a\nb"]),
+            json!(["🌊".repeat(81)]),
+            json!(["1", "2", "3", "4", "5", "6", "7", "8", "9"]),
+        ] {
+            raw["collections"] = invalid;
+            assert!(serde_json::from_value::<Options>(raw.clone()).is_err());
+        }
+        raw["collections"] = json!(["🌊".repeat(80), "Luce", "luce"]);
+        assert!(serde_json::from_value::<Options>(raw).is_ok());
+    }
+
+    #[test]
+    fn collection_changes_survive_retry_and_clear_without_withdrawing_the_work() {
+        let (root, db, scope) = fixture();
+        let options = Options {
+            collections: vec!["Cieli".into(), "Estate".into()],
+            ..Options::default()
+        };
+        set(&db, &scope, "local-1", Some(options)).unwrap();
+        let initial = first(&db, &scope);
+        let body: Value = serde_json::from_str(initial.body.as_ref().unwrap()).unwrap();
+        assert_eq!(body["collections"], json!(["Cieli", "Estate"]));
+        drop(db);
+        let db = crate::db::open(root.path().join("active")).unwrap();
+        let retry = first(&db, &scope);
+        assert_eq!(retry.revision, initial.revision);
+        assert_eq!(retry.body, initial.body);
+        set(&db, &scope, "local-1", Some(Options::default())).unwrap();
+        ack(&db, &scope, &initial).unwrap();
+        let cleared = first(&db, &scope);
+        assert_eq!(initial.public_id, cleared.public_id);
+        assert!(cleared.revision > initial.revision);
+        let data: Value = serde_json::from_str(cleared.body.as_ref().unwrap()).unwrap();
+        assert!(data.get("collections").is_none());
+        ack(&db, &scope, &cleared).unwrap();
+        assert_eq!(state(&db, &scope).state, "published");
+    }
+
+    #[test]
     fn connecting_after_loss_of_the_queue_never_claims_existing_public_works() {
         let (_root, db, scope) = fixture();
         let remote = std::collections::BTreeMap::from([("b".repeat(32), 8)]);
@@ -698,7 +783,7 @@ mod tests {
             include_translations: true,
             ..Options::default()
         };
-        set(&db, &scope, "local-1", Some(options)).unwrap();
+        set(&db, &scope, "local-1", Some(options.clone())).unwrap();
         let titles: Value = serde_json::from_str(&first(&db, &scope).body.unwrap()).unwrap();
         assert_eq!(
             titles["translations"],

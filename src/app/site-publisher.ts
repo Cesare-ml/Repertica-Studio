@@ -3,7 +3,8 @@ import type { AppLanguage } from './i18n';
 import { siteText, type SiteLabel } from './site-publisher-text';
 
 export const optionKeys = ['includeDescription', 'includePrice', 'includeStatus', 'includeGallery', 'includeTranslations'] as const;
-export type PublicationOptions = Record<typeof optionKeys[number], boolean>;
+type FieldOptions = Record<typeof optionKeys[number], boolean>;
+export type PublicationOptions = FieldOptions & { collections?: string[] };
 const defaults: PublicationOptions = {
   includeDescription: false, includePrice: false, includeGallery: false, includeStatus: false, includeTranslations: false
 };
@@ -21,7 +22,16 @@ type Action = {action: 'status' | 'sync' | 'disconnect'}
   | {action: 'connect'; origin: string; token: string}
   | {action: 'set'; artworkId: string; options: PublicationOptions | null};
 type Bridge = (request: Action & { session?: string }) => Promise<unknown>;
-export type Review = { artwork: Artwork; options: PublicationOptions; conflict: boolean; update: boolean };
+export type Review = {
+  artwork: Artwork; options: FieldOptions; conflict: boolean; update: boolean;
+  collections: string[]; suggestions: string[]
+};
+
+function validCollections(names: unknown): names is string[] {
+  return Array.isArray(names) && names.length <= 8 && new Set(names).size === names.length
+    && names.every(name => typeof name === 'string' && !!name && name.trim() === name
+      && !/[\p{Cc}\p{Cs}\u2028\u2029]/u.test(name) && [...name].length <= 80);
+}
 
 function originOf(address: string): string | null {
   // Also reject normalized traversal, credentials, fragments and trailing query delimiters.
@@ -45,7 +55,8 @@ function parseSnapshot(raw: unknown): Snapshot {
         || typeof row.publicId !== 'string' || !/^[a-f0-9]{32}$/.test(row.publicId)
         || typeof row.state !== 'string' || !Object.hasOwn(labels, row.state) || typeof row.visible !== 'boolean'
         || !Number.isSafeInteger(row.revision) || row.revision < 0
-        || (row.options !== null && (!row.options || optionKeys.some(k => typeof row.options![k] !== 'boolean'))))
+        || (row.options !== null && (!row.options || optionKeys.some(k => typeof row.options![k] !== 'boolean')
+          || (row.options.collections !== undefined && !validCollections(row.options.collections)))))
       throw Error('invalid_snapshot');
     seen.add(row.artworkId);
   }
@@ -101,6 +112,7 @@ export class SitePublisher {
     return state ? this.text(labels[state]) : this.text('private');
   }
   conflict(id: string): boolean { return this.ready && this.rows.get(id)?.state === 'conflict'; }
+  get collectionsValid(): boolean { return !!this.review && validCollections(this.review.collections); }
   get progress(): boolean { return this.syncing; }
 
   invalidate(): void {
@@ -177,8 +189,16 @@ export class SitePublisher {
     if (!this.origin || this.busy) return;
     const row = this.rows.get(artwork.id);
     this.error = null;
-    const options = row?.visible && row.options ? row.options : defaults;
-    this.review = { artwork, options: {...options}, conflict: row?.state === 'conflict', update: !!row?.visible };
+    const {collections = [], ...options} = row?.visible && row.options ? row.options : defaults;
+    // Only suggest names approved for this site's published works. Never import archive metadata.
+    const names = new Set<string>();
+    for (const item of this.rows.values()) {
+      if (item.visible && item.state === 'published') {
+        for (const name of item.options?.collections ?? []) names.add(name);
+      }
+    }
+    this.review = { artwork, options, collections:[...collections], suggestions:[...names].sort(),
+      conflict: row?.state === 'conflict', update: !!row?.visible };
   }
   async toggle(artwork: Artwork): Promise<void> {
     if (!this.origin || this.busy) return;
@@ -197,10 +217,12 @@ export class SitePublisher {
     }
   }
   async save(review: Review): Promise<void> {
-    if (this.review !== review || this.busy || !this.origin || !review.artwork.image_path) return;
+    if (this.review !== review || this.busy || !this.origin || !review.artwork.image_path || !this.collectionsValid) return;
     if (review.conflict && !await this.confirmed(this.origin + '\n' + this.text('replaceConflict'))) return;
-    if (!this.origin || this.review !== review) return;
-    if (await this.run({action:'set', artworkId:review.artwork.id, options:{...review.options}})) {
+    if (!this.origin || this.review !== review || !this.collectionsValid) return;
+    const options: PublicationOptions = {...review.options};
+    if (review.collections.length) options.collections = [...review.collections];
+    if (await this.run({action:'set', artworkId:review.artwork.id, options})) {
       this.review = null;
       await this.tick(true);
     }

@@ -41,6 +41,24 @@ import type { Review, SitePublisher } from './site-publisher';
         <p *ngIf="loading" role="status">…</p>
         <p *ngIf="invalid" role="alert">{{ publisher.text('invalidWork') }}</p>
       </div>
+      <fieldset class="collections" [disabled]="publisher.busy">
+        <legend>{{ publisher.text('collectionTitle') }}</legend>
+        <p id="collection-hint">{{ publisher.text('collectionHint') }}</p>
+        <div class="membership" *ngFor="let name of review.collections; let i = index; trackBy: rowIndex">
+          <input type="text" [(ngModel)]="review.collections[i]" autocomplete="off"
+            list="public-collections" aria-describedby="collection-hint"
+            [attr.aria-label]="publisher.text('collectionName') + ' ' + (i + 1)"
+            [placeholder]="publisher.text('collectionName')" (focus)="suggest(name)" (ngModelChange)="suggest($event)">
+          <button type="button" (click)="review.collections.splice(i, 1)"
+            [attr.aria-label]="publisher.text('removeCollection') + ' ' + (i + 1)">{{ publisher.text('removeCollection') }}</button>
+        </div>
+        <datalist id="public-collections">
+          <option *ngFor="let name of suggestions" [value]="name"></option>
+        </datalist>
+        <p role="alert" *ngIf="!publisher.collectionsValid">{{ publisher.text('invalidCollections') }}</p>
+        <button type="button" (click)="review.collections.push('')" *ngIf="review.collections.length < 8"
+          [disabled]="!publisher.collectionsValid">+ {{ publisher.text('addCollection') }}</button>
+      </fieldset>
       <p>{{ publisher.text('privacy') }}</p>
       <p *ngIf="!review.artwork.image_path" role="alert">{{ publisher.text('missing') }}</p>
       <p *ngIf="publisher.error as problem" role="alert">{{ publisher.text(problem) }}</p>
@@ -48,7 +66,7 @@ import type { Review, SitePublisher } from './site-publisher';
         <button type="button" (click)="close()" [disabled]="publisher.busy">{{ publisher.text('cancel') }}</button>
         <button type="button" *ngIf="review.conflict" (click)="publisher.remove(review.artwork.id)" [disabled]="publisher.busy">{{ publisher.text('remove') }}</button>
         <button type="button" class="publish" (click)="publisher.save(review)"
-          [disabled]="publisher.busy || !review.artwork.image_path || (review.options.includeGallery && (loading || invalid))">
+          [disabled]="publisher.busy || !publisher.collectionsValid || !review.artwork.image_path || (review.options.includeGallery && (loading || invalid))">
           {{ publisher.text(review.update ? 'save' : 'publish') }}
         </button>
       </footer>
@@ -64,7 +82,13 @@ import type { Review, SitePublisher } from './site-publisher';
     figure { margin:0; width:90px; font-size:11px }
     .gallery { display:flex; flex-wrap:wrap; gap:8px }
     label { cursor:pointer; padding:6px 0 }
-    input { accent-color:#28533d; width:16px; height:16px }
+    input[type=checkbox] { accent-color:#28533d; width:16px; height:16px }
+    .collections { min-width:0; margin:16px 0; padding:10px 14px 14px; border:1px solid #ccd8ce; border-radius:9px }
+    .collections legend { padding:0 6px; font-weight:600 }
+    .collections p { margin:0 0 10px }
+    .collections button { font-size:12px; padding:8px 10px }
+    .membership { display:flex; align-items:center; gap:8px; margin-bottom:10px }
+    .membership input { min-width:0; flex:1; padding:8px; border:1px solid #bccbc0; border-radius:7px; font:inherit }
     footer { position:sticky; bottom:-24px; background:white; flex-wrap:wrap; justify-content:flex-end; padding:13px 0 }
     button { border:1px solid #ccd8ce; border-radius:9px; padding:10px 16px; font-weight:600; background:white; color:inherit }
     .publish { color:white; background:#28533d }
@@ -80,6 +104,16 @@ export class SitePublisherReviewComponent implements AfterViewInit, OnDestroy {
   @Input() thumbnail?: string;
   @ViewChild('dialog', {static:true}) dialog!: ElementRef<HTMLDialogElement>;
   photos: {url:string; caption:string | null}[] = [];
+  suggestions: string[] = [];
+  rowIndex(index: number): number { return index; }
+  suggest(value: string): void {
+    const needle = value.toLowerCase();
+    this.suggestions = [];
+    for (const name of this.review.suggestions) {
+      if (!this.review.collections.includes(name) && name.toLowerCase().includes(needle)) this.suggestions.push(name);
+      if (this.suggestions.length === 64) break;
+    }
+  }
   invalid = false;
   loading = true;
   get translations() {

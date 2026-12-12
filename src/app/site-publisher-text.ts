@@ -83,6 +83,24 @@ const labels = {
   includeDescription: ['Descrizione', 'Description', 'Descripción', 'Description', 'Beschreibung'],
   includePrice: ['Prezzo fisso', 'Fixed price', 'Precio fijo', 'Prix fixe', 'Festpreis'],
   includeStatus: ['Disponibilità', 'Availability', 'Disponibilidad', 'Disponibilité', 'Verfügbarkeit'],
+  collectionTitle: ['Collezioni sul sito', 'Website collections', 'Colecciones del sitio', 'Collections du site', 'Sammlungen auf der Website'],
+  collectionName: ['Nome della collezione', 'Collection name', 'Nombre de la colección', 'Nom de la collection', 'Name der Sammlung'],
+  addCollection: ['Aggiungi collezione', 'Add collection', 'Añadir colección', 'Ajouter une collection', 'Sammlung hinzufügen'],
+  removeCollection: ['Rimuovi', 'Remove', 'Quitar', 'Retirer', 'Entfernen'],
+  collectionHint: [
+    'Puoi scegliere o creare fino a 8 collezioni pubbliche per questa opera. Se le rimuovi tutte, l’opera resta nel catalogo.',
+    'Choose or create up to 8 public collections for this work. Removing all collections keeps the work in the catalog.',
+    'Elige o crea hasta 8 colecciones públicas para esta obra. Si las quitas todas, la obra sigue en el catálogo.',
+    'Choisissez ou créez jusqu’à 8 collections publiques pour cette œuvre. Elle reste au catalogue si vous les retirez toutes.',
+    'Wähle oder erstelle bis zu 8 öffentliche Sammlungen für dieses Werk. Es bleibt auch ohne Sammlung im Katalog.'
+  ],
+  invalidCollections: [
+    'Usa nomi diversi da 1 a 80 caratteri, su una sola riga e senza spazi all’inizio o alla fine.',
+    'Use distinct names of 1 to 80 characters on a single line, without leading or trailing spaces.',
+    'Usa nombres distintos de 1 a 80 caracteres en una línea, sin espacios al principio ni al final.',
+    'Utilisez des noms distincts de 1 à 80 caractères sur une ligne, sans espaces au début ni à la fin.',
+    'Verwende unterschiedliche Namen mit 1 bis 80 Zeichen in einer Zeile, ohne Leerzeichen am Anfang oder Ende.'
+  ],
   notForSale: ['Non in vendita', 'Not for sale', 'No está a la venta', 'Hors vente', 'Unverkäuflich'],
   includeGallery: [
     'Prime 5 foto della galleria e didascalie', 'First 5 gallery photos and captions',

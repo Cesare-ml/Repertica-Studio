@@ -26,6 +26,12 @@ Il pilota riusa il permesso di collaudo delle aste. Il server verifica l’ident
 7. Verificare il comportamento con una chiave revocata, una seconda sessione, un account ordinario, una conferma tardiva, una revisione più recente sul sito e un ripristino da backup. Una risposta incerta lascia la richiesta in attesa. Un conflitto richiede una scelta esplicita.
 8. Per concludere, ritirare le opere e attendere la conferma prima di scollegare il sito. Scollegare interrompe gli aggiornamenti e rimuove la chiave locale. Le opere online restano visibili. Per invalidare la chiave presso il sito occorre sostituire o rimuovere il segreto del servizio.
 
+### Collezioni pubbliche
+
+Nella conferma di pubblicazione, scegliere **Collezioni sul sito → Aggiungi collezione**. Si possono assegnare fino a otto nomi distinti da 1 a 80 caratteri, su una sola riga. Maiuscole e minuscole contano. I suggerimenti derivano dalle opere già pubblicate sul sito collegato. La selezione è facoltativa e il nome diventa pubblico. L’archivio privato non viene importato. Rimuovere tutte le collezioni mantiene l’opera nel catalogo. Ritirando l’opera si cancellano anche le associazioni locali.
+
+Usare la versione del sito che supporta il campo facoltativo `collections` prima di assegnare il primo nome. Una versione meno recente rifiuta i campi sconosciuti. Le opere senza collezioni usano il formato precedente.
+
 ### Ripresa e recupero
 
 La coda locale `site-pilot.sqlite` è separata dall’archivio. La connessione è associata all’account e all’archivio. La coda è distinta anche per origine e identificativo del sito. Dopo un ripristino occorre ricollegare il sito. Ad ogni collegamento manuale Studio controlla gli ID online, 25 per pagina, fino a 10.000 opere. Se trova opere sconosciute interrompe il collegamento. Non cerca corrispondenze per titolo. Per il recupero usare il dispositivo originale oppure lo strumento di inventario e ritiro condizionato del servizio. Questo strumento non ricostruisce i collegamenti persi.
@@ -39,6 +45,12 @@ Run `npm run tauri:dev` in an isolated OS profile with the usual Studio dependen
 Confirm the exact origin before sharing the site key. In the archive, review one work and select any optional fields intentionally. The default includes the cover, title and available year, technique, support and dimensions. Description, fixed EUR price, availability, five extra photos with captions and translations remain off until selected. Review free text for personal data. The app automatically syncs future changes to selected fields. Test an edit, interruption, restart, late reply and withdrawal with sample data. Check for 404 responses on the page, API and old media links after confirmation.
 
 Disconnecting stops sync and removes the local key. It leaves existing publications online. Withdraw works first. Revoking tester permission does not revoke the separate website key. Rotate the site secret if necessary. Keep the media bucket private. Anyone with access to the origin can browse the sample portfolio. Restrict the origin separately for private testing.
+
+### Public collections
+
+In the publication review, open **Website collections → Add collection**. Choose up to eight distinct, case-sensitive, single-line names of 1–80 characters. Suggestions come from works already published on the connected site. Membership is optional and names become public. No private archive categories are imported. Clearing the list leaves the work published. Withdrawing clears its local assignments.
+
+Use a site version that supports the optional `collections` array before adding the first name. Older sites reject unknown fields. Works without collections retain the previous payload format.
 
 ### Protocol and failure handling
 
