@@ -625,7 +625,11 @@ pub fn create_backup_core(db: &Database, destination: &Path) -> Result<BackupSum
         return Err("Non puoi salvare il backup all'interno della cartella dati attiva".into());
     }
 
-    let name = unique_name("ReperticaStudio-backup");
+    // The prefix stays the same: retention recognises its own backups by it.
+    let name = unique_name(&match &db.backup_tag {
+        Some(tag) => format!("ReperticaStudio-backup-{tag}"),
+        None => "ReperticaStudio-backup".into(),
+    });
     let partial = root.join(format!(".{name}.partial"));
     let target = root.join(&name);
     fs::create_dir(&partial).map_err(error)?;
@@ -786,7 +790,13 @@ pub async fn inspect_backup(folder: String) -> Result<BackupSummary, String> {
 pub async fn restore_backup(app: tauri::AppHandle, folder: String) -> Result<RestoreSummary, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let db = app.state::<Database>();
-        restore_backup_core(&db, Path::new(&folder))
+        let summary = restore_backup_core(&db, Path::new(&folder))?;
+        // With several accounts a restored log may list another artist's backups: forget it,
+        // so that automatic retention never deletes copies this account did not make.
+        if app.state::<crate::accounts::Accounts>().several() {
+            db.conn.lock().map_err(error)?.execute("DELETE FROM auto_backup_log", []).map_err(error)?;
+        }
+        Ok(summary)
     }).await.map_err(error)?
 }
 

@@ -1,3 +1,4 @@
+mod accounts;
 mod ai_studio;
 mod allocations;
 mod archive_code;
@@ -46,30 +47,29 @@ mod auction_device_session;
 mod site_certificates;
 mod site_catalog;
 
+/// Background work that reads or changes the archive on its own starts only once the account is open.
+pub(crate) fn start_services(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    app.state::<accounts::Accounts>().services.call_once(|| {
+        mail_watch::start(app.clone());
+        mcp_bridge::start(app.clone());
+        ai_studio::start_automatic_analysis(app.clone());
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_os::init())
-        .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_updater::Builder::new().pubkey(updater::PUBLIC_KEY).build())
-        .manage(updater::UpdateState::default())
-        .manage(mail_watch::MailWatch::default())
-        .manage(auction_online::AuctionSession::default())
-        .manage(studio_download::automatic::ArchiveSync::default())
-        .setup(|app| {
-            use tauri::Manager;
-            let directory = app.path().app_local_data_dir()?;
-            backup::recover_interrupted_restore(&directory).map_err(std::io::Error::other)?;
-            let database = db::open(directory)?;
-            app.manage(database);
-            auto_backup::start(app.handle().clone());
-            mail_watch::start(app.handle().clone());
-            mcp_bridge::start(app.handle().clone());
-            ai_studio::start_automatic_analysis(app.handle().clone());
-            Ok(())
-        })
-        .invoke_handler(tauri::generate_handler![
+    let commands: Box<dyn Fn(tauri::ipc::Invoke) -> bool + Send + Sync> = Box::new(tauri::generate_handler![
+            accounts::account_overview,
+            accounts::account_unlock,
+            accounts::account_recover,
+            accounts::account_switch,
+            accounts::account_lock,
+            accounts::account_add,
+            accounts::account_rename,
+            accounts::account_set_pin,
+            accounts::account_remove_pin,
+            accounts::account_remove,
             studio_download::automatic::archive_receive_preference,
             studio_download::automatic::archive_set_receive,
             studio_download::automatic::archive_receive_online,
@@ -256,7 +256,48 @@ pub fn run() {
             ai_studio::ai_discard,
             ai_studio::ai_save_text,
             ai_studio::ai_export_analysis
-        ])
+    ]);
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_os::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().pubkey(updater::PUBLIC_KEY).build())
+        .manage(updater::UpdateState::default())
+        .manage(mail_watch::MailWatch::default())
+        .manage(auction_online::AuctionSession::default())
+        .manage(studio_download::automatic::ArchiveSync::default())
+        .setup(|app| {
+            use tauri::Manager;
+            // The archive of the first account is the data folder itself; others are chosen by `accounts`.
+            let (accounts, database) = accounts::boot(app.path().app_local_data_dir()?)?;
+            if !accounts.is_primary() {
+                auction_device_session::bind_account(accounts.current());
+            }
+            if let (Some(name), Some(window)) = (accounts.title_name(), app.get_webview_window("main")) {
+                window.set_title(&format!("Repertica Studio — {name}"))?;
+            }
+            let locked = accounts.is_locked();
+            app.manage(database);
+            app.manage(accounts);
+            // Scheduled backups run even while the account is locked: they show nothing.
+            auto_backup::start(app.handle().clone());
+            if !locked {
+                start_services(app.handle());
+            }
+            Ok(())
+        })
+        .invoke_handler(move |invoke| {
+            use tauri::Manager;
+            // While an account is locked the window can only ask to open it or to switch.
+            let allowed = invoke.message.webview_ref().try_state::<accounts::Accounts>()
+                .is_none_or(|accounts| accounts.permits(invoke.message.command()));
+            if !allowed {
+                invoke.resolver.reject("account_locked");
+                return true;
+            }
+            commands(invoke)
+        })
         .run(tauri::generate_context!())
         .expect("unable to start Repertica Studio");
 }
