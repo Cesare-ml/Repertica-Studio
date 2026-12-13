@@ -1,20 +1,28 @@
 <div class="mail">
   <header class="mail-bar" *ngIf="accounts.length && view!=='settings'">
-    <label class="mail-search">
-      <rp-mi name="search"></rp-mi>
-      <input type="search" [(ngModel)]="query" [placeholder]="t('Search in the loaded messages')" [attr.aria-label]="t('Search in the loaded messages')"
-        maxlength="160" autocomplete="off" [disabled]="!listing || view!=='mail'">
-      <button type="button" class="icon-button" *ngIf="query" (click)="query=''" [attr.aria-label]="t('Clear search')"><rp-mi name="close"></rp-mi></button>
-    </label>
+    <form class="mail-search" role="search" (ngSubmit)="searchFolder()">
+      <button type="submit" class="icon-button" [disabled]="!selectedId || !query.trim() || searching || view!=='mail'"
+        [attr.aria-label]="t('Search folder')" [title]="t('Search folder')"><rp-mi name="search"></rp-mi></button>
+      <input type="search" name="query" [ngModel]="query" (ngModelChange)="setSearchQuery($event)"
+        [placeholder]="t('Sender or subject')" [attr.aria-label]="t('Sender or subject')"
+        maxlength="160" autocomplete="off" [disabled]="!selectedId || view!=='mail'">
+      <button type="button" class="icon-button" *ngIf="query" (click)="setSearchQuery('')"
+        [attr.aria-label]="t('Clear search')"><rp-mi name="close"></rp-mi></button>
+    </form>
     <span class="account-chip" *ngIf="selected" [title]="selected.email"><rp-mi name="mail"></rp-mi>{{selected.email}}</span>
     <button type="button" class="icon-button settings-toggle" (click)="toggleSettings()"
       [attr.aria-label]="t('Mail settings')" [title]="t('Mail settings')"><rp-mi name="settings"></rp-mi></button>
   </header>
 
-  <div *ngIf="error" class="notice error" role="alert">{{error}}</div>
+  <div *ngIf="error && !composeOpen" class="notice error" role="alert">{{error}}</div>
   <div *ngIf="notice" class="notice success" role="status">{{notice}}</div>
+  <div *ngIf="deliveryNotice as status" class="notice success mail-feedback">
+    <span role="status">{{status}}</span>
+    <button type="button" class="icon-button" (click)="delivery=null" [attr.aria-label]="t('Dismiss notice')"><rp-mi name="close"></rp-mi></button>
+  </div>
 
-  <div *ngIf="!accounts.length && !accountForm" class="mail-welcome">
+  <p *ngIf="accountsLoading" class="empty" role="status">{{t('Loading…')}}</p>
+  <div *ngIf="!accountsLoading && !accounts.length && !accountForm" class="mail-welcome">
     <span class="welcome-icon" aria-hidden="true"><rp-mi name="mail"></rp-mi></span>
     <h2>{{t('Connect your professional mailbox')}}</h2>
     <p>{{t('Use your IMAP and SMTP settings. Passwords are stored in the system keychain, not in the archive or backup.')}}</p>
@@ -31,7 +39,7 @@
         <button type="button" class="folder" [attr.aria-current]="view==='mail' && selectedFolder===folder.name ? 'true' : null"
           (click)="openFolder(folder.name)" [title]="folder.name">
           <rp-mi [name]="icon(folder)"></rp-mi><span>{{label(folder)}}</span>
-          <span class="count" *ngIf="folder.unread" [attr.aria-label]="folder.unread+' '+t('unread')">{{folder.unread}}</span>
+          <span class="count" *ngIf="folderUnread(folder) as count" [attr.aria-label]="count+' '+t('unread')">{{count}}</span>
         </button>
       </ng-template>
       <ng-container *ngFor="let folder of folderGroups.main">
@@ -67,7 +75,10 @@
         <ul class="message-list">
           <li *ngFor="let draft of drafts" class="draft-row">
             <button type="button" class="draft-open" (click)="openDraft(draft)">
-              <strong>{{draft.subject || t('(No subject)')}}</strong>
+              <span class="draft-summary">
+                <strong>{{draft.subject || t('(No subject)')}}</strong>
+                <small *ngIf="draft.delivery_uncertain">{{t('Verify delivery')}}</small>
+              </span>
               <span>{{draft.to || t('No recipient')}}</span>
               <time>{{draft.updated_at | date:'d MMM, HH:mm'}}</time>
             </button>
@@ -82,9 +93,9 @@
         <article class="reader" *ngIf="message as msg; else listView">
           <div class="reader-actions">
             <button type="button" class="text-button" (click)="closeMessage()"><rp-mi name="back"></rp-mi> {{t('Back to the list')}}</button>
-            <button type="button" class="text-button" (click)="reply()" [disabled]="busy"><rp-mi name="reply"></rp-mi> {{t('Reply')}}</button>
-            <button type="button" class="text-button" (click)="reply(true)" [disabled]="busy"><rp-mi name="forward"></rp-mi> {{t('Forward')}}</button>
-            <button type="button" class="text-button" (click)="toggleSeen()"><rp-mi name="mail"></rp-mi> {{msg.header.seen ? t('Mark as unread') : t('Mark as read')}}</button>
+            <button type="button" class="text-button" (click)="reply()" [disabled]="busy || messageLoading || !!messageError"><rp-mi name="reply"></rp-mi> {{t('Reply')}}</button>
+            <button type="button" class="text-button" (click)="reply(true)" [disabled]="busy || messageLoading || !!messageError"><rp-mi name="forward"></rp-mi> {{t('Forward')}}</button>
+            <button type="button" class="text-button" (click)="toggleSeen()" [disabled]="messageLoading || changingSeen"><rp-mi name="mail"></rp-mi> {{msg.header.seen ? t('Mark as unread') : t('Mark as read')}}</button>
           </div>
           <h2>{{msg.header.subject || t('(No subject)')}}</h2>
           <div class="opened-message">
@@ -95,14 +106,38 @@
               <ng-template #rawDate><time>{{msg.header.date}}</time></ng-template>
             </div>
             <div class="message-content">
-              <div class="reader-body loading-body" *ngIf="messageLoading">{{t('Loading…')}}</div>
-              <div class="reader-body" *ngIf="msg.body">{{msg.body}}</div>
-              <div class="reader-body html-warning" *ngIf="msg.html_only">
-                {{t('This message contained HTML. It has been converted to safe plain text; remote images are not loaded.')}}
+              <div class="reader-body loading-body" *ngIf="messageLoading" role="status">{{t('Loading…')}}</div>
+              <div class="notice error mail-feedback" *ngIf="messageError">
+                <span role="alert">{{messageError}}</span>
+                <button type="button" class="text-button" (click)="read(msg.header)">{{t('Try again')}}</button>
               </div>
-              <p class="hint" *ngIf="msg.attachment_count">
-                {{msg.attachment_count}} {{t('attachments detected. Download support is planned for a later release.')}}
-              </p>
+              <ng-container *ngIf="!messageLoading && !messageError">
+                <div class="reader-format" *ngIf="msg.html">
+                  <button type="button" class="text-button" (click)="messageMode='html'" [attr.aria-pressed]="messageMode==='html'">HTML</button>
+                  <button type="button" class="text-button" (click)="messageMode='text'" [attr.aria-pressed]="messageMode==='text'">{{t('Plain text')}}</button>
+                  <span>{{t('Remote images are blocked.')}}</span>
+                </div>
+                <rp-mail-html *ngIf="(messageMode==='html' ? msg.html : null) as html; else plainMessage"
+                  [html]="html" [inlineImages]="msg.inline_images" [title]="t('HTML message')"
+                  (link)="openMessageLink($event)"></rp-mail-html>
+                <ng-template #plainMessage>
+                  <div class="reader-body">{{msg.body || t('No readable text in this message.')}}</div>
+                </ng-template>
+                <p class="hint" *ngIf="msg.preview_limited">{{t('Some parts of this message could not be previewed.')}}</p>
+              </ng-container>
+              <section *ngIf="msg.attachments.length" class="reader-attachments" aria-labelledby="reader-attachments-title">
+                <h3 id="reader-attachments-title">{{t('Attachments')}} · {{msg.attachment_count}}</h3>
+                <ul>
+                  <li *ngFor="let attachment of msg.attachments">
+                    <rp-mi name="attach" aria-hidden="true"></rp-mi>
+                    <span [title]="attachment.name">{{attachment.name}}</span>
+                    <button class="text-button" type="button" (click)="saveAttachment(attachment)" [disabled]="!!savingAttachment"
+                      [attr.aria-label]="t('Save attachment') + ' ' + attachment.name">
+                      {{savingAttachment===attachment ? t('Saving attachment…') : t('Save attachment')}}
+                    </button>
+                  </li>
+                </ul>
+              </section>
             </div>
           </div>
         </article>
@@ -112,15 +147,27 @@
           <div class="toolbar">
             <div>
               <h2>{{folderTitle}}</h2>
-              <p *ngIf="listing">{{visibleItems.length}} / {{listing.exists}} {{t('messages')}}</p>
+              <p *ngIf="displayedListing as displayed">
+                {{visibleItems.length}} / {{displayed.exists}} {{searchResults ? t('search results') : t('messages')}}
+              </p>
             </div>
           </div>
+          <div class="notice error mail-feedback" *ngIf="listError">
+            <span role="status">{{listError}} <ng-container *ngIf="listing">{{t('Showing the last loaded messages.')}}</ng-container></span>
+            <button type="button" class="text-button" (click)="retryList()" [disabled]="syncing">{{t('Try again')}}</button>
+          </div>
+          <div class="notice error mail-feedback" *ngIf="searchError">
+            <span role="alert">{{searchErrorMessage}}</span>
+            <button type="button" class="text-button" (click)="searchFolder(!!searchResults && searchError!=='mail_history_changed')"
+              [disabled]="searching">{{t('Try again')}}</button>
+          </div>
+          <p *ngIf="searching" class="empty" role="status">{{t('Searching the folder…')}}</p>
           <div class="empty" *ngIf="!listing && loading">{{t('Loading…')}}</div>
-          <div class="empty" *ngIf="!listing && !loading">{{t('Connect to an IMAP server to see your messages.')}}</div>
+          <div class="empty" *ngIf="!displayedListing && !loading && !searching && !listError && !searchError">{{t('Connect to an IMAP server to see your messages.')}}</div>
 
-          <ng-container *ngIf="listing">
+          <ng-container *ngIf="displayedListing as displayed">
             <!-- Inbox: still to read / everything else -->
-            <ng-container *ngIf="isInbox; else flatList">
+            <ng-container *ngIf="isInbox && !searchResults; else flatList">
               <ng-container *ngFor="let kind of ['unread','rest']">
                 <section class="inbox-section" *ngIf="$any(sections)[kind] as rows">
                   <header class="inbox-section-heading">
@@ -130,7 +177,7 @@
                     <span class="section-count">{{rows.length}}</span>
                   </header>
                   <ul class="message-list" *ngIf="!$any(collapsed)[kind]">
-                    <li *ngFor="let row of rows" class="inbox-row" [class.unread]="!row.seen" [class.selected]="message?.header?.uid===row.uid">
+                    <li *ngFor="let row of rows; trackBy: trackMessage" class="inbox-row" [class.unread]="!row.seen">
                       <span class="star" [class.starred]="row.flagged" aria-hidden="true"><rp-mi [name]="row.flagged ? 'star' : 'star_outline'"></rp-mi></span>
                       <button type="button" class="message" (click)="read(row)">
                         <span class="sender">{{sender(row)}}</span>
@@ -146,7 +193,7 @@
             </ng-container>
             <ng-template #flatList>
               <ul class="message-list">
-                <li *ngFor="let row of visibleItems" class="inbox-row" [class.unread]="!row.seen">
+                <li *ngFor="let row of visibleItems; trackBy: trackMessage" class="inbox-row" [class.unread]="!row.seen">
                   <span class="star" [class.starred]="row.flagged" aria-hidden="true"><rp-mi [name]="row.flagged ? 'star' : 'star_outline'"></rp-mi></span>
                   <button type="button" class="message" (click)="read(row)">
                     <span class="sender">{{sender(row)}}</span>
@@ -155,10 +202,22 @@
                     <ng-template #rawFlatDate><time>{{row.date}}</time></ng-template>
                   </button>
                 </li>
-                <li class="empty" *ngIf="!visibleItems.length">{{t('This folder has no messages.')}}</li>
+                <li class="empty" *ngIf="!visibleItems.length && !query">{{t('This folder has no messages.')}}</li>
               </ul>
             </ng-template>
-            <p class="empty" *ngIf="query && !visibleItems.length">{{t('No matches among the loaded messages.')}}</p>
+            <p class="empty" *ngIf="query && !visibleItems.length && !searching && !searchError">
+              {{searchResults ? t('No matches in this folder.') : t('No matches among the loaded messages.')}}
+            </p>
+            <div class="history-actions" *ngIf="displayed.has_older || (!searchResults && historyError)">
+              <p class="notice error" *ngIf="historyError && !searchResults" role="status">{{historyErrorMessage}}</p>
+              <button *ngIf="!searchResults && historyError==='mail_history_changed'; else olderButton" type="button" class="text-button"
+                (click)="reloadRecent()" [disabled]="syncing">{{t('Reload recent messages')}}</button>
+              <ng-template #olderButton>
+                <button type="button" class="text-button" (click)="loadOlder()" [disabled]="syncing || loadingOlder || searching">
+                  {{loadingOlder ? t('Loading older messages…') : (searchResults ? t('Load older results') : t('Load older messages'))}}
+                </button>
+              </ng-template>
+            </div>
           </ng-container>
         </ng-template>
       </ng-container>
@@ -190,7 +249,7 @@
           <div><strong>{{account.email}}</strong><p>{{account.imap_host}}:{{account.imap_port}} · {{account.smtp_host}}:{{account.smtp_port}}</p></div>
           <div class="inline-actions">
             <button type="button" (click)="editAccount(account)" [disabled]="busy">{{t('Edit settings')}}</button>
-            <button type="button" (click)="testAccount(account)" [disabled]="busy">{{t('Test IMAP')}}</button>
+            <button type="button" (click)="testAccount(account)" [disabled]="busy">{{t('Test IMAP and SMTP')}}</button>
             <button type="button" class="danger" (click)="removeAccount(account)" [disabled]="busy">{{t('Remove')}}</button>
           </div>
         </article>
@@ -221,7 +280,8 @@
           <label>{{t('Username')}}<input [(ngModel)]="form.smtp_username" name="smtp_username" required maxlength="254" [disabled]="busy"></label>
         </div>
         <label>{{t('SMTP password (optional if same as IMAP)')}}<input [(ngModel)]="form.smtp_password" name="smtp_password"
-          type="password" autocomplete="new-password" maxlength="2048" [disabled]="busy"></label>
+          type="password" autocomplete="new-password" maxlength="2048" [disabled]="busy"
+          [placeholder]="form.id ? t('Leave blank to keep saved password') : ''"></label>
         <label>{{t('Sent folder (optional)')}}<input [(ngModel)]="form.sent_folder" name="sent_folder" maxlength="240"
           placeholder="Sent" [disabled]="busy"></label>
         <label>{{t('Plain-text signature')}}<textarea [(ngModel)]="form.signature" name="signature" rows="4" maxlength="3000" [disabled]="busy"></textarea></label>
@@ -245,7 +305,10 @@
       <button type="button" class="compose-icon" (click)="closeCompose()" [attr.aria-label]="t('Close editor')"><rp-mi name="close"></rp-mi></button>
     </header>
     <form class="compose-form" [hidden]="composeMode==='minimized'" (ngSubmit)="saveDraft()">
-      <p class="compose-hint" role="alert" *ngIf="error">{{error}}</p><p class="compose-from"><span>{{t('From')}}</span> {{selected?.email}}</p>
+      <p class="notice error compose-alert" role="alert" *ngIf="sendError || error">{{sendError || error}}</p>
+      <p class="hint" *ngIf="composer.deliveryUncertain && !sendError" role="status">{{t('Verify the previous delivery in Sent before sending again.')}}</p>
+      <p class="hint" *ngIf="composer.sourcePreviewLimited" role="status">{{t('The original message could not be fully displayed. Review the quoted text and attachments.')}}</p>
+      <p class="compose-from"><span>{{t('From')}}</span> {{selected?.email}}</p>
       <datalist id="mail-known-contacts"><option *ngFor="let collector of fromCollectors" [value]="collector.email">{{collector.name}}</option></datalist>
       <div class="compose-field">
         <label for="compose-to">{{t('To')}}</label>
@@ -257,14 +320,16 @@
       <div class="compose-field" *ngIf="showCc"><label for="compose-cc">{{t('Cc')}}</label><input id="compose-cc" name="cc" [(ngModel)]="composer.cc" [disabled]="busy" maxlength="1024" autocomplete="off"></div>
       <div class="compose-field" *ngIf="showBcc"><label for="compose-bcc">{{t('Bcc')}}</label><input id="compose-bcc" name="bcc" [(ngModel)]="composer.bcc" [disabled]="busy" maxlength="1024" autocomplete="off"></div>
       <div class="compose-field compose-subject"><input name="subject" [(ngModel)]="composer.subject" [attr.aria-label]="t('Subject')" [placeholder]="t('Subject')" maxlength="255" [disabled]="busy" autocomplete="off"></div>
-      <textarea class="compose-body" name="body" [(ngModel)]="composer.body" [attr.aria-label]="t('Message')" maxlength="100000" [disabled]="busy"></textarea>
-      <ul class="compose-files" *ngIf="composer.attachments.length">
+      <textarea class="compose-body" name="body" [(ngModel)]="composer.body" [attr.aria-label]="t('Message')" maxlength="320000" [disabled]="busy"></textarea>
+      <ul class="compose-files" *ngIf="composer.attachments.length || composer.forwardedAttachments?.length">
         <li *ngFor="let path of composer.attachments"><rp-mi name="attach"></rp-mi><span>{{attachmentName(path)}}</span>
           <button type="button" class="compose-icon" [attr.aria-label]="t('Remove attachment')" (click)="removeAttachment(path)" [disabled]="busy"><rp-mi name="close"></rp-mi></button></li>
+        <li *ngFor="let attachment of composer.forwardedAttachments; let index=index"><rp-mi name="attach"></rp-mi><span>{{attachment.name}}</span>
+          <button type="button" class="compose-icon" [attr.aria-label]="t('Remove attachment')" (click)="removeForwardedAttachment(index)" [disabled]="busy"><rp-mi name="close"></rp-mi></button></li>
       </ul>
-      <p class="compose-hint">{{t('Sending requires confirmation. If SMTP returns an uncertain result, check Sent before retrying.')}} {{t('Max 5 files, 5 MiB each, 15 MiB total. Files stay on your computer until sent.')}}</p>
+      <p class="compose-hint">{{t('A local draft is saved before sending.')}} {{t('Max 5 files, 5 MiB each, 15 MiB total. Files stay on your computer until sent.')}}</p>
       <footer class="compose-actions" rpImageDrop [dropMultiple]="true" [dropDisabled]="busy" [dropExtensions]="null" (imageDrop)="addAttachments($event)">
-        <button type="button" class="compose-send" (click)="send()" [disabled]="busy">{{t('Send with SMTP')}}</button>
+        <button type="button" class="compose-send" (click)="send()" [disabled]="busy" [attr.aria-busy]="sending">{{sending ? t('Sending…') : t('Send with SMTP')}}</button>
         <button type="button" class="compose-icon" (click)="addAttachments()" [disabled]="busy" [attr.aria-label]="t('Attach files')" [title]="t('Attach files')"><rp-mi name="attach"></rp-mi></button>
         <button type="submit" class="compose-icon" [disabled]="busy" [attr.aria-label]="t('Save local draft')" [title]="t('Save local draft')"><rp-mi name="save"></rp-mi></button>
         <button type="button" class="compose-icon compose-trash" (click)="discardCompose()" [disabled]="busy" [attr.aria-label]="t('Discard message')" [title]="t('Discard message')"><rp-mi name="trash"></rp-mi></button>

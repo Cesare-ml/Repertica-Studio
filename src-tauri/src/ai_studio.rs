@@ -2,8 +2,8 @@
 //!
 //! The OpenAI key lives only on the Repertica service (`/ai` on the Studio origin). This computer sends the
 //! artwork's facts and re-encoded pictures (no metadata) with the Repertica sign-in already used by Auctions;
-//! the service accepts only explicitly enabled accounts. Nothing is written into the artwork until the person
-//! reviews a result and saves it.
+//! the service accepts only explicitly enabled accounts. New analyses may be saved automatically after local
+//! validation; poems and translations still require a person to review and save them.
 //!
 //! The two tables are created on every open when missing and `PRAGMA user_version` is left alone, like the
 //! working-time columns: older builds simply ignore them.
@@ -17,6 +17,9 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use uuid::Uuid;
+
+#[path = "ai_analysis_validation.rs"]
+mod analysis_validation;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
@@ -137,7 +140,7 @@ pub struct ArtworkText { language: String, subtitle: Option<String>, poetic_text
 
 /// Subtitle and poetic text per language. For artworks imported from Gestionale Opere, Italian and English stay in
 /// the imported record (where they already are and can be edited); everything else lives in `artwork_texts`.
-fn texts(conn: &Connection, id: &str) -> Result<Vec<ArtworkText>, String> {
+pub(crate) fn texts(conn: &Connection, id: &str) -> Result<Vec<ArtworkText>, String> {
     let mut statement = conn.prepare("SELECT language,subtitle,poetic_text FROM artwork_texts WHERE artwork_id=?1 ORDER BY language").map_err(err)?;
     let mut rows: Vec<ArtworkText> = statement
         .query_map([id], |r| Ok(ArtworkText { language: r.get(0)?, subtitle: r.get(1)?, poetic_text: r.get(2)? }))
@@ -163,7 +166,7 @@ fn text_of(rows: &[ArtworkText], language: &str) -> (Option<String>, Option<Stri
 }
 
 /// `None` leaves a value as it is; `Some(None)` clears it.
-fn write_text(conn: &Connection, id: &str, language: &str, subtitle: Option<Option<&str>>, poem: Option<Option<&str>>) -> Result<(), String> {
+pub(crate) fn write_text(conn: &Connection, id: &str, language: &str, subtitle: Option<Option<&str>>, poem: Option<Option<&str>>) -> Result<(), String> {
     if subtitle.is_none() && poem.is_none() { return Ok(()); }
     let keys = match language { "it" => Some(("sottotitolo", "testo_poetico")), "en" => Some(("sottotitolo_en", "testo_poetico_en")), _ => None };
     if let Some((subtitle_key, poem_key)) = keys {
@@ -248,6 +251,7 @@ fn picture(db: &Database, relative: &str) -> Result<String, String> {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartInput {
     artwork_id: String, operation: String, model: String, effort: String,
+    #[serde(default)] auto_apply: bool,
     #[serde(default)] include_details: bool,
     #[serde(default)] include_interpretation: bool,
     #[serde(default)] asset_types: Option<Vec<String>>,
@@ -271,6 +275,7 @@ fn trimmed(value: &Option<String>) -> Option<String> {
 
 fn build_request(db: &Database, input: &StartInput, request_id: &str) -> Result<Value, String> {
     if !OPERATIONS.contains(&input.operation.as_str()) { return Err("invalid_request".into()); }
+    if input.auto_apply && input.operation != "analysis" { return Err("invalid_request".into()); }
     if trimmed(&input.sources).is_some_and(|s| s.chars().count() > MAX_SOURCES) { return Err("sources_too_long".into()); }
     let (artwork, pictures, options) = {
         let conn = db.conn.lock().map_err(err)?;
@@ -361,8 +366,9 @@ fn runs_of(conn: &Connection, artwork_id: &str) -> Result<Vec<Run>, String> {
 fn create_run(conn: &Connection, id: &str, input: &StartInput) -> Result<(), String> {
     let now = Utc::now().to_rfc3339();
     let language = (input.operation == "translation").then(|| input.target_language.clone()).flatten();
-    conn.execute("INSERT INTO artwork_ai_runs(id,artwork_id,operation,model,effort,language,status,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,'sending',?7,?7)",
-        params![id, input.artwork_id, input.operation, input.model, input.effort, language, now]).map_err(err)?;
+    let auto=(input.operation=="analysis" && input.auto_apply).then(||json!({"autoApplyRequested":true,"assetTypes":input.asset_types}).to_string());
+    conn.execute("INSERT INTO artwork_ai_runs(id,artwork_id,operation,model,effort,language,status,previous_json,created_at,updated_at) VALUES(?1,?2,?3,?4,?5,?6,'sending',?7,?8,?8)",
+        params![id, input.artwork_id, input.operation, input.model, input.effort, language, auto, now]).map_err(err)?;
     Ok(())
 }
 
@@ -381,12 +387,29 @@ fn record_job(conn: &Connection, run_id: &str, job: &Value) -> Result<(), String
         _ => return Err("invalid_response".into()),
     };
     let result = job.get("result").filter(|v| v.is_object()).map(Value::to_string);
-    // The list of recent jobs has no result: keep a completed run "running" until its result has been read.
-    let status = if status == "completed" && result.is_none() && job.get("result").is_none() { "running" } else { status };
-    let error = job.get("errorCode").and_then(Value::as_str).or_else(|| (status == "completed" && result.is_none()).then_some("result_expired"));
+    // The list of recent jobs has no result; an explicitly absent result has expired and cannot be saved.
+    let completed_without_result=status=="completed" && result.is_none();
+    let mut status=if completed_without_result {if job.get("result").is_none(){"running"}else{"failed"}} else {status};
+    let mut error=job.get("errorCode").and_then(Value::as_str).or_else(||(completed_without_result&&job.get("result").is_some()).then_some("result_expired"));
+    let mut automatic=None;
+    if status=="completed" && result.is_some() {
+        let (operation,review,artwork,previous):(String,String,String,Option<String>)=conn.query_row(
+            "SELECT operation,review,artwork_id,previous_json FROM artwork_ai_runs WHERE id=?1",[run_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(err)?;
+        let marker=previous.and_then(|v|serde_json::from_str::<Value>(&v).ok());
+        if operation=="analysis" && review=="pending" && marker.as_ref().and_then(|v|v.get("autoApplyRequested")).and_then(Value::as_bool)==Some(true) {
+            let wanted=marker.as_ref().and_then(|v|v.get("assetTypes")).and_then(Value::as_array);
+            let valid=numeric_id(conn,&artwork).ok().and_then(|artwork_id|
+                analysis_validation::asset_types(&job["result"],id,artwork_id,wanted));
+            match valid {
+                Some(types)=>automatic=Some(json!({"assetTypes":types,"automatic":true,"origin":"studio","approvedAt":Utc::now().to_rfc3339()}).to_string()),
+                None=>{status="failed";error=Some("invalid_model_output");}
+            }
+        }
+    }
     let usage = job.get("usage").filter(|v| v.is_object()).map(Value::to_string);
-    conn.execute("UPDATE artwork_ai_runs SET job_id=?2,status=?3,error_code=?4,result_json=COALESCE(?5,result_json),cost_microusd=?6,usage_json=?7,updated_at=?8 WHERE id=?1",
-        params![run_id, id, status, error, result, job.get("costMicroUsd").and_then(Value::as_i64), usage, Utc::now().to_rfc3339()]).map_err(err)?;
+    conn.execute("UPDATE artwork_ai_runs SET job_id=?2,status=?3,error_code=?4,result_json=COALESCE(?5,result_json),cost_microusd=?6,usage_json=?7,updated_at=?8,
+        review=CASE WHEN ?9 IS NULL THEN review ELSE 'applied' END,applied_json=COALESCE(?9,applied_json),previous_json=CASE WHEN ?9 IS NULL THEN previous_json ELSE NULL END WHERE id=?1",
+        params![run_id, id, status, error, result, job.get("costMicroUsd").and_then(Value::as_i64), usage, Utc::now().to_rfc3339(),automatic]).map_err(err)?;
     Ok(())
 }
 
@@ -578,14 +601,18 @@ pub async fn ai_start(session: tauri::State<'_, AuctionSession>, db: tauri::Stat
 #[tauri::command]
 pub async fn ai_refresh(session: tauri::State<'_, AuctionSession>, db: tauri::State<'_, Database>, run_id: String) -> Result<Run, String> {
     require_ai_access(&session).await?;
+    refresh_run(&session,&db,&run_id).await
+}
+
+async fn refresh_run(session:&AuctionSession,db:&Database,run_id:&str)->Result<Run,String>{
     let run = run_by_id(&*db.conn.lock().map_err(err)?, &run_id)?;
     if !["sending", "uncertain", "queued", "running"].contains(&run.status.as_str()) { return Ok(run); }
     let job_id = match run.job_id.clone() {
         Some(id) => id,
         None => {
-            let (status, body) = send(&session, "GET", "/v1/usage", None).await?;
+            let (status, body) = send(session, "GET", "/v1/usage", None).await?;
             if status != 200 { return Err(service_error(status, &body)); }
-            let found = body["recent"].as_array().and_then(|jobs| jobs.iter().find(|j| j["requestId"].as_str() == Some(run_id.as_str())));
+            let found = body["recent"].as_array().and_then(|jobs| jobs.iter().find(|j| j["requestId"].as_str() == Some(run_id)));
             match found.and_then(|j| j["id"].as_str()) {
                 Some(id) => id.to_string(),
                 // A request still on its way has not been lost yet.
@@ -599,7 +626,7 @@ pub async fn ai_refresh(session: tauri::State<'_, AuctionSession>, db: tauri::St
         }
     };
     if Uuid::parse_str(&job_id).is_err() { return Err("invalid_response".into()); }
-    let (status, body) = send(&session, "GET", &format!("/v1/jobs/{job_id}"), None).await?;
+    let (status, body) = send(session, "GET", &format!("/v1/jobs/{job_id}"), None).await?;
     let conn = db.conn.lock().map_err(err)?;
     match status {
         200 => record_job(&conn, &run_id, &body["job"])?,
@@ -607,6 +634,34 @@ pub async fn ai_refresh(session: tauri::State<'_, AuctionSession>, db: tauri::St
         _ => return Err(service_error(status, &body)),
     }
     run_by_id(&conn, &run_id)
+}
+
+fn automatic_analysis_pending(conn:&Connection)->Result<Vec<String>,String>{
+    let mut statement=conn.prepare("SELECT id FROM artwork_ai_runs WHERE operation='analysis' AND status IN ('sending','uncertain','queued','running') AND review='pending' AND json_valid(previous_json) AND json_type(previous_json,'$.autoApplyRequested')='true' ORDER BY created_at LIMIT 5").map_err(err)?;
+    let rows=statement.query_map([],|row|row.get(0)).map_err(err)?;
+    rows.collect::<Result<Vec<_>,_>>().map_err(err)
+}
+
+/// Continue explicitly requested automatic analyses while Studio is open, even if the dialog is closed.
+pub(crate) fn start_automatic_analysis(app:tauri::AppHandle) {
+    use tauri::Manager;
+    std::thread::spawn(move||loop {
+        let db=app.state::<Database>();
+        let pending=(||->Result<Vec<String>,String>{
+            let conn=db.conn.lock().map_err(err)?;
+            automatic_analysis_pending(&conn)
+        })().unwrap_or_default();
+        if !pending.is_empty() {
+            let session=app.state::<AuctionSession>();
+            if tauri::async_runtime::block_on(require_ai_access(&session)).is_ok() {
+                let mut failed=false;
+                for id in pending {if tauri::async_runtime::block_on(refresh_run(&session,&db,&id)).is_err(){failed=true;}}
+                std::thread::sleep(Duration::from_secs(if failed {30}else{3}));
+                continue;
+            }
+            std::thread::sleep(Duration::from_secs(30));
+        } else {std::thread::sleep(Duration::from_secs(3));}
+    });
 }
 
 #[tauri::command]

@@ -130,11 +130,12 @@ export function createArtistV1Transport(port: HttpPort, tenantId: () => string |
       return get(`/api/artist/profile?tenantId=${encodeURIComponent(tenant)}`);
     },
 
-    async postProfile(fields, idempotencyKey) {
+    async postProfile(fields, idempotencyKey, context) {
       const tenant = ensureId(tenantId() ?? '', 'tenant_not_selected');
       if (!KEY.test(idempotencyKey)) throw new Error('invalid_idempotency_key');
       const response = answered(await port({ method: 'POST', path: '/api/artist/profile', headers: { ...json, 'Idempotency-Key': idempotencyKey },
-        body: JSON.stringify({ tenantId: tenant, ...fields }) }));
+        body: JSON.stringify({ tenantId: tenant, ...fields }),
+        ...(context ? {expectedSessionRevision:context.nativeRevision,expectedAccountBinding:context.accountBinding} : {}) }));
       return { status: response.status, error: errorCode(response), body: response.status === 200 ? response.body : undefined };
     },
 

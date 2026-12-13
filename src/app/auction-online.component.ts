@@ -11,10 +11,12 @@ import { CANCEL_REASONS, leadingConsistency, type AuctionBid, type AuctionPartic
   type AuctionTermsView, type CancelReason, type EmailPolicy, type PaymentView, type ArtistProfile } from './auction-contract';
 import { winnerMailDraft, type WinnerMailDraft } from './auction-winner-mail';
 import { AuctionOnlineService } from './auction-online.service';
-import { auctionPublicLinks, PUBLIC_AUCTIONS_ORIGIN } from './auction-public-links';
+import type { ProfileFields } from './auction-manager';
+import { auctionPublicLinks, automaticAuctionLink, PUBLIC_AUCTIONS_ORIGIN } from './auction-public-links';
 import type { BidSnapshot } from './auction-bid-snapshot';
 import { confirmed } from './confirm-dialog';
 import type { Operation } from './auction-operations';
+import { isAccountBoundChange } from './auction-change-journal';
 import { newIdempotencyKey } from './auction-publications';
 import { centsToEuro, euroToCents, localInputToUtc, utcToLocalInput } from './auction-drafts';
 import type { AppLanguage } from './i18n';
@@ -24,6 +26,11 @@ import { auctionGalleryFingerprint, auctionGallerySelection, auctionImageDigest 
 import { artworkReferenceRequest, referenceReviewIsCurrent } from './auction-artwork-reference';
 import { canDeclareFictionalTest, fictionalTestRequest } from './auction-fictional-test';
 import type { Artwork } from './models';
+import { formatAuctionAmount, type AuctionCurrency } from './auction-currency';
+import { deliveryEditBody, deliveryTerms, newDeliveryDraft, parseDeliverySnapshot, PAYMENT_METHODS, SHIPPING_REGIONS, type DeliveryDraft, type PaymentMethod } from './auction-public-details';
+import { newAuctionTranslations, PUBLIC_AUCTION_LANGUAGES, translationEditBody, type PublicAuctionLanguage, type PublicTextDraft } from './auction-translations';
+import type { AnalyticsDays, AuctionAnalytics } from './auction-analytics';
+import type { TelegramLink, TelegramStatus } from './auction-telegram';
 
 const STATE_LABELS: Record<AuctionState, string> = {
   upcoming: 'In arrivo', live: 'In corso', ended: 'Terminata, in chiusura', awarded: 'Aggiudicata',
@@ -92,6 +99,16 @@ const ERROR_LABELS: Record<string, string> = {
   not_a_test_auction: 'Si possono eliminare solo le aste di prova.',
   invalid_profile: 'Controlla i campi della pagina: lunghezze, biografie da 10 caratteri e link https.',
   invalid_payment: 'Richiesta non valida.',
+  invalid_video: 'Inserisci un link valido a un video YouTube.',
+  video_change_uncertain: 'Non è stato possibile confermare il video. Aggiorna l’asta e controlla il risultato prima di riprovare.',
+  invalid_delivery: 'Controlla Paesi, stima di spedizione, recapito pubblico e metodi di pagamento.',
+  stale_delivery: 'La spedizione è stata modificata online. Copia le tue modifiche, aggiorna e riprova.',
+  stale_artwork_text: 'Le traduzioni sono state modificate online. Copia le tue modifiche, aggiorna e riprova.',
+  auction_not_closed: 'La visibilità si può modificare dopo la chiusura dell’asta.',
+  invalid_translations: 'Controlla i testi tradotti: titolo e descrizione non devono contenere caratteri non validi.',
+  telegram_link_unavailable: 'Il collegamento Telegram è scaduto o è cambiato. Aggiorna lo stato e riprova.',
+  invalid_telegram_link: 'Il collegamento Telegram ricevuto non è valido.',
+  profile_change_unconfirmed: 'Il salvataggio della pagina non è confermato. Copia eventuali modifiche e ricarica i dati prima di riprovare.',
   award_changed: 'Il vincitore è cambiato: aggiorna i dati dell’asta e riprova.',
 };
 /** Public address of the auction pages (the service the Desktop is connected to). */
@@ -106,6 +123,11 @@ interface StudioAuction {
   source_status:string;observed_status:string|null;observed_at:string|null;remote_id:string|null;observed_current_cents:number|null;
   starts_at:string|null;ends_at:string|null;starting_cents:number;increment_cents:number;reserve_cents:number|null;
   shipping_cents:number;internal_notes:string|null;bid_count:number;participant_count:number;
+}
+interface ArtistPageForm {
+  tagline:string; city:string; bioIt:string; bioEn:string; bioEs:string; bioFr:string; bioOriginal:string;
+  bioLanguage:string; taglineLanguage:string; taglineIt:string; taglineEn:string; taglineEs:string; taglineFr:string;
+  emailLanguage:string; videoUrl:string; links:{label:string;url:string}[];
 }
 
 /** Signed-in management of the artist's auctions (MVP 2). Shown only when the native connection is available. */
@@ -163,7 +185,7 @@ interface StudioAuction {
       <p *ngIf="!saved.bids.length">{{ tr('Nessuna offerta salvata per questa asta.') }}</p>
       <div class="table-scroll" *ngIf="saved.bids.length"><table class="online-table"><thead><tr><th>{{ tr('Partecipante') }}</th><th>{{ tr('Importo') }}</th><th>{{ tr('Data') }}</th><th>{{ tr('Stato') }}</th></tr></thead>
         <tbody><tr *ngFor="let bid of saved.bids"><td>{{ bid.bidderLabel }}<span *ngIf="bid.bidderName"> · {{ bid.bidderName }}</span><span *ngIf="bid.bidderEmail"> · {{ bid.bidderEmail }}</span></td>
-          <td>{{ euro(bid.amount) }}</td><td>{{ when(bid.placedAt,'short') }}</td><td>{{ tr(bid.state === 'cancelled' ? 'Annullata' : (bid.isLeading ? 'Guida' : 'Valida')) }}
+          <td>{{ euro(bid.amount, savedBidsCurrency) }}</td><td>{{ when(bid.placedAt,'short') }}</td><td>{{ tr(bid.state === 'cancelled' ? 'Annullata' : (bid.isLeading ? 'Guida' : 'Valida')) }}
             <small *ngIf="bid.state === 'cancelled'">{{ when(bid.cancelledAt,'short') }} · {{ tr(reasonLabel(bid.cancelReason)) }}<span *ngIf="bid.cancelNote"> · {{ bid.cancelNote }}</span></small></td></tr></tbody></table></div>
     </div><p *ngIf="savedBidsError">{{ savedBidsError }}</p>
   </div>
@@ -188,7 +210,7 @@ interface StudioAuction {
       <tr *ngFor="let a of matchingAuctions">
         <th scope="row"><strong>{{ a.title }}</strong> <span class="od-test" *ngIf="a.test">{{ tr('Asta di prova') }}</span></th>
         <td><span class="od-status" [attr.data-state]="a.state">{{ tr(stateLabel(a.state)) }}</span></td>
-        <td [class.amount]="a.currentAmount !== null">{{ a.currentAmount === null ? '—' : euro(a.currentAmount) }}</td><td>{{ a.bidCount }}</td><td>{{ when(a.endsAt,'short') }}</td>
+        <td [class.amount]="a.currentAmount !== null">{{ a.currentAmount === null ? '—' : euro(a.currentAmount, a.currency) }}</td><td>{{ a.bidCount }}</td><td>{{ when(a.endsAt,'short') }}</td>
         <td><div class="online-actions table-actions">
           <button *ngIf="online.status.signedIn" type="button" class="manage" (click)="open(a)" [attr.aria-label]="tr('Gestisci') + ': ' + a.title">{{ tr('Gestisci') }} <span aria-hidden="true">→</span></button>
           <button *ngIf="!online.status.signedIn" type="button" (click)="openSavedBids(a)">{{ tr('Offerte salvate') }}</button>
@@ -223,6 +245,31 @@ interface StudioAuction {
 
     <p class="online-empty" *ngIf="online.status.signedIn && online.tenants.length === 0">{{ tr('Il tuo account non gestisce ancora profili artista abilitati alle aste.') }}</p>
     <p class="online-empty" *ngIf="online.status.signedIn && loaded && !auctions.length && !localAuctions.length && online.tenants.length">{{ tr('Nessuna asta pubblicata per questo profilo.') }}</p>
+    <details class="od-page" *ngIf="online.canPublish" (toggle)="onTelegramToggle($event)">
+      <summary>Telegram</summary>
+      <p class="online-muted">{{ tr('Ricevi le nuove offerte nella tua chat privata e gestiscile da Telegram.') }}</p>
+      <p *ngIf="telegramBusy">{{ tr('Caricamento…') }}</p><p class="online-alert" *ngIf="telegramError" role="alert">{{ telegramError }}</p>
+      <ng-container *ngIf="telegramStatus as status">
+        <p *ngIf="!status.available && !status.linked">{{ tr('Il collegamento Telegram non è ancora disponibile.') }}</p>
+        <p *ngIf="status.linked">{{ tr(status.available ? 'Chat Telegram collegata.' : 'Chat Telegram collegata; gli invii sono temporaneamente sospesi.') }}</p>
+        <ng-container *ngIf="status.pending as pending">
+          <p>{{ tr('Chat da collegare') }}: {{ pending.chatLabel }}</p>
+          <p>{{ tr('Codice di verifica') }}: <strong>{{ pending.verificationCode }}</strong></p>
+          <p class="online-note">{{ tr('Conferma solo se vedi lo stesso codice nella tua chat privata con il bot.') }}</p>
+          <button type="button" class="primary" (click)="confirmTelegram(pending.confirmationId)" [disabled]="telegramBusy">{{ tr('Conferma collegamento') }}</button>
+        </ng-container>
+        <ng-container *ngIf="!status.linked && !status.pending && telegramLink">
+          <p class="online-note">{{ tr('Apri il bot, premi Avvia, poi torna qui e verifica il collegamento.') }}</p>
+          <button type="button" class="primary" (click)="openTelegram()" [disabled]="telegramBusy">{{ tr('Apri Telegram') }}</button>
+        </ng-container>
+        <div class="online-actions">
+          <button type="button" *ngIf="status.available && !status.linked && !status.pending && !telegramLink" (click)="startTelegram()" [disabled]="telegramBusy">{{ tr('Collega Telegram') }}</button>
+          <button type="button" (click)="refreshTelegram()" [disabled]="telegramBusy">{{ tr('Verifica collegamento') }}</button>
+          <button type="button" *ngIf="status.linked || status.pending || telegramLink" (click)="disconnectTelegram()" [disabled]="telegramBusy">{{ tr(status.linked ? 'Scollega Telegram' : 'Annulla collegamento') }}</button>
+        </div>
+      </ng-container>
+      <button type="button" *ngIf="!telegramStatus && !telegramBusy" (click)="refreshTelegram()">{{ tr('Riprova') }}</button>
+    </details>
     <details class="od-page" *ngIf="online.status.signedIn && online.tenants.length" (toggle)="onPageToggle($event)">
       <summary>{{ tr('La mia pagina artista') }}</summary>
       <p class="online-muted" *ngIf="pageLoading">{{ tr('Caricamento dal server…') }}</p>
@@ -232,18 +279,41 @@ interface StudioAuction {
         <p class="online-note" *ngIf="!pagePublished">{{ tr('La pagina non è ancora pubblica: puoi prepararla, la abilita il gestore.') }}</p>
         <label>{{ tr('Una riga su di te (3–120 caratteri)') }}<input type="text" name="pageTagline" maxlength="120" [(ngModel)]="pageForm.tagline"></label>
         <label>{{ tr('Città') }}<input type="text" name="pageCity" maxlength="80" [(ngModel)]="pageForm.city"></label>
+        <ng-container *ngIf="pageLocalized">
+          <label>{{ tr('Lingua originale della presentazione') }}<select name="pageTaglineLanguage" [(ngModel)]="pageForm.taglineLanguage">
+            <option value="">{{ tr('Non specificata') }}</option><option *ngIf="pageForm.taglineLanguage && !isPublicLanguage(pageForm.taglineLanguage)" [value]="pageForm.taglineLanguage" disabled>{{ pageForm.taglineLanguage }}</option>
+            <option *ngFor="let language of publicLanguages" [value]="language">{{ languageName(language) }}</option></select></label>
+          <label>{{ tr('Biografia originale (10–2000 caratteri)') }}<textarea name="pageBioOriginal" rows="6" maxlength="2000" [(ngModel)]="pageForm.bioOriginal"></textarea></label>
+          <label>{{ tr('Lingua originale della biografia') }}<select name="pageBioLanguage" [(ngModel)]="pageForm.bioLanguage">
+            <option value="">{{ tr('Non specificata') }}</option><option *ngIf="pageForm.bioLanguage && !isPublicLanguage(pageForm.bioLanguage)" [value]="pageForm.bioLanguage" disabled>{{ pageForm.bioLanguage }}</option>
+            <option *ngFor="let language of publicLanguages" [value]="language">{{ languageName(language) }}</option></select></label>
+        </ng-container>
         <label>{{ tr('Biografia in italiano (10–2000 caratteri)') }}<textarea name="pageBioIt" rows="6" maxlength="2000" [(ngModel)]="pageForm.bioIt"></textarea></label>
         <label>{{ tr('Biografia in inglese (10–2000 caratteri)') }}<textarea name="pageBioEn" rows="6" maxlength="2000" [(ngModel)]="pageForm.bioEn"></textarea></label>
-        <fieldset class="od-links"><legend>{{ tr('Link (solo https, fino a 6)') }}</legend>
+        <ng-container *ngIf="pageLocalized">
+          <label>{{ tr('Biografia in spagnolo (10–2000 caratteri)') }}<textarea name="pageBioEs" rows="6" maxlength="2000" [(ngModel)]="pageForm.bioEs"></textarea></label>
+          <label>{{ tr('Biografia in francese (10–2000 caratteri)') }}<textarea name="pageBioFr" rows="6" maxlength="2000" [(ngModel)]="pageForm.bioFr"></textarea></label>
+          <label>{{ tr('Presentazione in italiano') }}<input name="pageTaglineIt" maxlength="120" [(ngModel)]="pageForm.taglineIt"></label>
+          <label>{{ tr('Presentazione in inglese') }}<input name="pageTaglineEn" maxlength="120" [(ngModel)]="pageForm.taglineEn"></label>
+          <label>{{ tr('Presentazione in spagnolo') }}<input name="pageTaglineEs" maxlength="120" [(ngModel)]="pageForm.taglineEs"></label>
+          <label>{{ tr('Presentazione in francese') }}<input name="pageTaglineFr" maxlength="120" [(ngModel)]="pageForm.taglineFr"></label>
+          <label>{{ tr('Lingua delle email per te') }}<select name="pageEmailLanguage" [(ngModel)]="pageForm.emailLanguage"><option value="">{{ tr('Usa la preferenza predefinita') }}</option>
+            <option *ngFor="let language of publicLanguages" [value]="language">{{ languageName(language) }}</option></select></label>
+          <label>{{ tr('Video di presentazione (YouTube, facoltativo)') }}<input name="pageVideoUrl" type="text" maxlength="300" [(ngModel)]="pageForm.videoUrl" placeholder="https://www.youtube.com/watch?v=…"></label>
+          <p *ngIf="pagePendingReview.length" class="online-note">{{ tr('Alcune traduzioni attendono una verifica dopo la modifica del testo originale:') }} {{ pagePendingReview.join(', ') }}</p>
+          <label class="online-check" *ngFor="let field of pagePendingReview"><input type="checkbox" [name]="'review-'+field" [ngModel]="pageReviewed.includes(field)" (ngModelChange)="toggleReviewed(field,$event)"> {{ tr('Ho verificato la traduzione') }}: {{ field }}</label>
+        </ng-container>
+        <fieldset class="od-links"><legend>{{ tr('Link (solo https, fino a 10)') }}</legend>
           <div class="od-link-row" *ngFor="let link of pageForm.links; let i = index">
             <input type="text" [name]="'pageLinkLabel' + i" maxlength="40" [placeholder]="tr('Nome (es. Sito)')" [(ngModel)]="link.label">
             <input type="url" [name]="'pageLinkUrl' + i" maxlength="300" placeholder="https://…" [(ngModel)]="link.url">
             <button type="button" class="link" (click)="removePageLink(i)">{{ tr('Togli') }}</button>
           </div>
-          <button type="button" (click)="addPageLink()" [disabled]="pageForm.links.length >= 6">{{ tr('Aggiungi un link') }}</button>
+          <button type="button" (click)="addPageLink()" [disabled]="pageForm.links.length >= 10">{{ tr('Aggiungi un link') }}</button>
         </fieldset>
         <p class="online-muted">{{ tr('Foto profilo e copertina si impostano dal sito, nell’area artista.') }}</p>
-        <div class="online-actions"><button type="submit" class="primary" [disabled]="busy">{{ tr('Salva la pagina') }}</button></div>
+        <div class="online-actions"><button type="submit" class="primary" [disabled]="busy || pageRefreshRequired">{{ tr('Salva la pagina') }}</button>
+          <button type="button" (click)="reloadPage()" [disabled]="busy || pageLoading">{{ tr('Ricarica pagina dal server') }}</button></div>
       </form>
     </details>
   </div>
@@ -266,7 +336,7 @@ interface StudioAuction {
         </div>
       </div>
       <dl class="od-metrics">
-        <div><dt>{{ tr('Offerta guida') }}</dt><dd>{{ a.currentAmount === null ? '—' : euro(a.currentAmount) }}</dd></div>
+        <div><dt>{{ tr('Offerta guida') }}</dt><dd>{{ a.currentAmount === null ? '—' : euro(a.currentAmount, a.currency) }}</dd></div>
         <div><dt>{{ tr('Offerte valide') }}</dt><dd>{{ a.bidCount }}<small *ngIf="a.cancelledBidCount">{{ a.cancelledBidCount }} {{ tr('annullate') }}</small></dd></div>
         <div><dt>{{ tr('Chiusura') }}</dt><dd><time [attr.datetime]="a.endsAt">{{ when(a.endsAt, 'short') }}</time><small>{{ timeZone }}</small></dd></div>
       </dl>
@@ -284,9 +354,9 @@ interface StudioAuction {
         <label>{{ tr('Descrizione pubblica') }}<textarea name="description" maxlength="1500" rows="4" [(ngModel)]="e.description"></textarea></label>
         <label>{{ tr('Apertura') }}<input name="starts" type="datetime-local" [(ngModel)]="e.startsLocal" [readonly]="e.hasBids || e.hasStarted || e.isClosed"></label>
         <label>{{ tr('Chiusura') }}<input name="ends" type="datetime-local" [(ngModel)]="e.endsLocal" [readonly]="e.isClosed"></label>
-        <label>{{ tr('Prezzo di partenza (€)') }}<input name="starting" inputmode="decimal" [(ngModel)]="e.starting" [readonly]="e.hasBids || e.isClosed"></label>
-        <label>{{ tr('Rilancio minimo (€)') }}<input name="increment" inputmode="decimal" [(ngModel)]="e.increment" [readonly]="e.hasBids || e.isClosed"></label>
-        <label>{{ tr('Prezzo di riserva (€, facoltativo)') }}<input name="reserve" inputmode="decimal" [(ngModel)]="e.reserve" [readonly]="e.hasBids || e.isClosed"></label>
+        <label>{{ tr('Prezzo di partenza') }} ({{ a.currency }})<input name="starting" inputmode="decimal" [(ngModel)]="e.starting" [readonly]="e.hasBids || e.isClosed"></label>
+        <label>{{ tr('Rilancio minimo') }} ({{ a.currency }})<input name="increment" inputmode="decimal" [(ngModel)]="e.increment" [readonly]="e.hasBids || e.isClosed"></label>
+        <label>{{ tr('Prezzo di riserva') }} ({{ a.currency }}, {{ tr('facoltativo') }})<input name="reserve" inputmode="decimal" [(ngModel)]="e.reserve" [readonly]="e.hasBids || e.isClosed"></label>
         <div class="online-actions"><button type="button" (click)="editing = null" [disabled]="busy">{{ tr('Annulla') }}</button>
           <button type="submit" class="primary" [disabled]="busy || !!online.pendingChange">{{ tr('Salva modifiche') }}</button></div>
       </form>
@@ -297,6 +367,8 @@ interface StudioAuction {
           <div class="online-actions">
             <a *ngIf="address.startsWith('https://')" [href]="address" target="_blank" rel="noopener noreferrer">{{ tr('Italiano') }} <span aria-hidden="true">↗</span></a>
             <a *ngIf="publicAddress(a, 'en').startsWith('https://')" [href]="publicAddress(a, 'en')" target="_blank" rel="noopener noreferrer">{{ tr('Inglese') }} <span aria-hidden="true">↗</span></a>
+            <a *ngIf="!a.personalSite && publicAddress(a, 'fr').startsWith('https://')" [href]="publicAddress(a, 'fr')" target="_blank" rel="noopener noreferrer">{{ tr('Francese') }} <span aria-hidden="true">↗</span></a>
+            <a *ngIf="!a.personalSite && publicAddress(a, 'es').startsWith('https://')" [href]="publicAddress(a, 'es')" target="_blank" rel="noopener noreferrer">{{ tr('Spagnolo') }} <span aria-hidden="true">↗</span></a>
             <button type="button" class="link" (click)="copyText(address)">{{ tr('Copia indirizzo') }}</button>
           </div>
         </div>
@@ -305,10 +377,16 @@ interface StudioAuction {
           <div class="online-actions">
             <a *ngIf="reperticaLink(a, 'it').startsWith('https://')" [href]="reperticaLink(a, 'it')" target="_blank" rel="noopener noreferrer">{{ tr('Italiano') }} <span aria-hidden="true">↗</span></a>
             <a *ngIf="reperticaLink(a, 'en').startsWith('https://')" [href]="reperticaLink(a, 'en')" target="_blank" rel="noopener noreferrer">{{ tr('Inglese') }} <span aria-hidden="true">↗</span></a>
+            <a *ngIf="reperticaLink(a, 'fr').startsWith('https://')" [href]="reperticaLink(a, 'fr')" target="_blank" rel="noopener noreferrer">{{ tr('Francese') }} <span aria-hidden="true">↗</span></a>
+            <a *ngIf="reperticaLink(a, 'es').startsWith('https://')" [href]="reperticaLink(a, 'es')" target="_blank" rel="noopener noreferrer">{{ tr('Spagnolo') }} <span aria-hidden="true">↗</span></a>
             <button type="button" class="link" (click)="copyText(reperticaLink(a, 'it'))">{{ tr('Copia indirizzo') }}</button>
           </div>
         </div>
         <p class="online-muted" role="status" *ngIf="copyMessage">{{ copyMessage }}</p>
+        <div class="online-actions">
+          <button type="button" *ngIf="automaticLink(a) as link" (click)="copyText(link)">{{ tr('Copia link nella lingua del visitatore') }}</button>
+          <button type="button" (click)="openSharing(a)">{{ tr('Crea grafica per i social nel browser') }}</button>
+        </div>
       </section>
       <details class="online-edit" *ngIf="canReferenceArtwork(a)">
         <summary>{{ tr('Collega questa asta a un’opera') }}</summary>
@@ -373,19 +451,67 @@ interface StudioAuction {
           <button type="button" class="primary" (click)="savePublishedGallery(a)" [disabled]="busy || !!online.pendingChange || !publishedDirty">{{ tr('Salva fotografie online') }}</button>
         </div>
       </details>
+      <details class="online-edit" *ngIf="online.canPublish && a.state !== 'cancelled'">
+        <summary>{{ tr('Video dell’opera') }}</summary>
+        <p class="online-muted">{{ tr('Il video sarà visibile nella galleria pubblica dell’asta.') }}</p>
+        <label>{{ tr('Link YouTube (facoltativo)') }}<input type="text" inputmode="url" maxlength="300" [(ngModel)]="videoValue" placeholder="https://www.youtube.com/watch?v=…" [disabled]="busy"></label>
+        <div class="online-actions"><button type="button" class="primary" (click)="saveVideo(a)" [disabled]="busy || videoRefreshRequired">{{ tr('Salva video online') }}</button></div>
+        <p class="online-muted">{{ tr('Per rimuovere il video, lascia vuoto il campo e salva.') }}</p>
+      </details>
+      <details class="online-edit" *ngIf="online.canPublish && a.state !== 'cancelled'" (toggle)="onPublicInfoToggle($event, a)">
+        <summary>{{ tr('Spedizione e contatti pubblici') }}</summary>
+        <p class="online-muted">{{ tr('Questi dati saranno visibili sulla pagina dell’asta. Il pagamento viene concordato direttamente con l’acquirente.') }}</p>
+        <p *ngIf="publicInfoLoading">{{ tr('Caricamento…') }}</p>
+        <p class="online-alert" *ngIf="publicInfoError" role="alert">{{ publicInfoError }}</p>
+        <button type="button" (click)="loadPublicInfo(a)" [disabled]="busy || publicInfoLoading || !!online.pendingChange">{{ tr('Carica dati aggiornati') }}</button>
+        <ng-container *ngIf="publicInfo && deliveryDraft as delivery">
+          <label>{{ tr('Spedizione dell’opera') }}<select [(ngModel)]="delivery.mode">
+            <option value="">{{ tr('Da concordare') }}</option><option value="worldwide">{{ tr('Estero su preventivo') }}</option>
+            <option value="countries">{{ tr('Solo Paesi o territori selezionati') }}</option><option value="none">{{ tr('Nessuna spedizione') }}</option>
+          </select></label>
+          <label *ngIf="delivery.mode === 'countries'">{{ tr('Destinazioni ammesse') }}<select multiple size="6" [(ngModel)]="delivery.countries">
+            <option *ngFor="let region of shippingRegions" [value]="region.code">{{ region.name }} ({{ region.code }})</option></select></label>
+          <label class="online-check" *ngIf="delivery.mode"><input type="checkbox" [(ngModel)]="delivery.pickup"> {{ tr('Accetto il ritiro di persona su accordo') }}</label>
+          <label>{{ tr('Paese in cui si trova l’opera') }}<select [(ngModel)]="delivery.originCountry"><option value="">{{ tr('Scegli un Paese') }}</option>
+            <option *ngFor="let region of shippingRegions" [value]="region.code">{{ region.name }} ({{ region.code }})</option></select></label>
+          <label>{{ tr('Città di partenza') }}<input type="text" maxlength="80" [(ngModel)]="delivery.originCity"></label>
+          <label *ngIf="delivery.mode !== 'none'">{{ tr('Stima minima spedizione nazionale') }} ({{ a.currency }})<input type="text" inputmode="decimal" maxlength="28" [(ngModel)]="delivery.estimateMin"></label>
+          <label *ngIf="delivery.mode !== 'none'">{{ tr('Stima massima spedizione nazionale') }} ({{ a.currency }})<input type="text" inputmode="decimal" maxlength="28" [(ngModel)]="delivery.estimateMax"></label>
+          <label>{{ tr('Recapito pubblico: email o link HTTPS') }}<input type="text" maxlength="512" [(ngModel)]="delivery.contact"></label>
+          <span>{{ tr('Metodi di pagamento accettati') }}</span>
+          <label class="online-check" *ngFor="let method of paymentMethods"><input type="checkbox" [ngModel]="delivery.paymentMethods.includes(method)" (ngModelChange)="togglePaymentMethod(method, $event)"> {{ tr(paymentMethodLabel(method)) }}</label>
+          <label>{{ tr('Altri metodi di pagamento (facoltativi)') }}<input type="text" maxlength="160" [(ngModel)]="delivery.otherPaymentMethods"></label>
+          <div class="online-actions"><button type="button" class="primary" (click)="saveDelivery(a)" [disabled]="busy || !!online.pendingChange">{{ tr('Salva spedizione e contatti') }}</button></div>
+        </ng-container>
+      </details>
+      <details class="online-edit" *ngIf="online.canPublish && a.state !== 'cancelled'" (toggle)="onPublicInfoToggle($event, a)">
+        <summary>{{ tr('Traduzioni pubbliche dell’opera') }}</summary>
+        <p class="online-muted">{{ tr('Puoi aggiornare una lingua alla volta senza cambiare le altre traduzioni.') }}</p>
+        <p *ngIf="publicInfoLoading">{{ tr('Caricamento…') }}</p>
+        <p class="online-alert" *ngIf="publicInfoError" role="alert">{{ publicInfoError }}</p>
+        <button type="button" (click)="loadPublicInfo(a)" [disabled]="busy || publicInfoLoading || !!online.pendingChange">{{ tr('Carica dati aggiornati') }}</button>
+        <ng-container *ngIf="publicInfo as info">
+          <p *ngIf="info.translations.sourceLanguage">{{ tr('Lingua originale dell’opera') }}: {{ info.translations.sourceLanguage }}</p>
+          <label>{{ tr('Lingua della traduzione') }}<select [(ngModel)]="translationLanguage">
+            <option *ngFor="let language of publicLanguages" [value]="language" [disabled]="info.translations.sourceLanguage?.split('-')?.[0] === language">{{ languageName(language) }}</option></select></label>
+          <label>{{ tr('Titolo tradotto') }}<input type="text" maxlength="160" [(ngModel)]="translationDrafts[translationLanguage].title"></label>
+          <label>{{ tr('Descrizione tradotta') }}<textarea rows="4" maxlength="1500" [(ngModel)]="translationDrafts[translationLanguage].description"></textarea></label>
+          <div class="online-actions"><button type="button" class="primary" (click)="saveTranslation(a)" [disabled]="busy || !!online.pendingChange || info.translations.sourceLanguage?.split('-')?.[0] === translationLanguage">{{ tr('Salva traduzione') }}</button></div>
+        </ng-container>
+      </details>
 
       </div>
       <div id="auction-detail-overview" class="od-pane" [hidden]="detailSection !== 'overview'">
       <p class="online-note" *ngIf="a.closedWithoutAward">{{ tr('Asta chiusa anticipatamente senza aggiudicazione.') }} <span *ngIf="a.closedAt">{{ when(a.closedAt, 'medium') }}</span></p>
       <dl class="od-grid od-facts">
-        <div *ngIf="a.state === 'upcoming' || a.state === 'live'"><dt>{{ tr('Prossima offerta minima') }}</dt><dd>{{ euro(a.minimumNextBidAmount) }}</dd></div>
-        <div><dt>{{ tr('Prezzo di riserva') }}</dt><dd>{{ a.reserveAmount === null ? tr('Nessuno') : euro(a.reserveAmount) + ' · ' + tr(a.reserveMet ? 'raggiunto' : 'non raggiunto') }}</dd></div>
+        <div *ngIf="a.state === 'upcoming' || a.state === 'live'"><dt>{{ tr('Prossima offerta minima') }}</dt><dd>{{ euro(a.minimumNextBidAmount, a.currency) }}</dd></div>
+        <div><dt>{{ tr('Prezzo di riserva') }}</dt><dd>{{ a.reserveAmount === null ? tr('Nessuno') : euro(a.reserveAmount, a.currency) + ' · ' + tr(a.reserveMet ? 'raggiunto' : 'non raggiunto') }}</dd></div>
         <div><dt>{{ tr('Inizio') }}</dt><dd>{{ when(a.startsAt, 'medium') }} <small>{{ timeZone }} · UTC {{ a.startsAt.slice(0, 16).replace('T', ' ') }}</small></dd></div>
         <div><dt>{{ tr('Chiusura') }}</dt><dd>{{ when(a.endsAt, 'medium') }} <small>{{ timeZone }} · UTC {{ a.endsAt.slice(0, 16).replace('T', ' ') }}</small></dd></div>
         <div *ngIf="a.maxEndsAt !== a.endsAt"><dt>{{ tr('Chiusura massima con proroghe') }}</dt><dd>{{ when(a.maxEndsAt, 'medium') }}</dd></div>
-        <div *ngIf="a.winningAmount !== null"><dt>{{ tr('Offerta vincente') }}</dt><dd>{{ euro(a.winningAmount) }}</dd></div>
+        <div *ngIf="a.winningAmount !== null"><dt>{{ tr('Offerta vincente') }}</dt><dd>{{ euro(a.winningAmount, a.currency) }}</dd></div>
         <div><dt>{{ tr('Partecipanti') }}</dt><dd>{{ contactsAvailable ? participants.length : '—' }}</dd></div>
-        <div><dt>{{ tr('Ultima offerta') }}</dt><dd>{{ latestBid ? euro(latestBid.amount) : tr('Nessuna offerta') }}</dd></div>
+        <div><dt>{{ tr('Ultima offerta') }}</dt><dd>{{ latestBid ? euro(latestBid.amount, a.currency) : tr('Nessuna offerta') }}</dd></div>
         <div><dt>{{ tr('Ultimo aggiornamento') }}</dt><dd>{{ loadedAt ? when(loadedAt, 'short') : tr('Mai') }}</dd></div>
       </dl>
       <div class="online-note" *ngIf="a.test">
@@ -411,6 +537,24 @@ interface StudioAuction {
           <button type="button" class="danger" *ngIf="a.payment.status === 'overdue'" (click)="recordPayment('unpaid')" [disabled]="busy || paymentRefreshRequired">{{ tr(a.payment.ifUnpaid === 'cancel_sale' ? 'Non ha pagato: annulla la vendita' : 'Non ha pagato: passa al secondo miglior offerente') }}</button>
         </div>
       </section>
+      <details class="od-section" *ngIf="!a.test && online.canPublish && a.personalSite?.alsoRepertica !== false" (toggle)="onAnalyticsToggle($event,a)">
+        <summary>{{ tr('Statistiche dell’asta') }}</summary>
+        <p class="online-muted">{{ tr('Le visite comprendono solo chi ha acconsentito alle statistiche. Le offerte provengono dal registro dell’asta.') }}</p>
+        <label>{{ tr('Periodo') }}<select [ngModel]="analyticsDays" (ngModelChange)="changeAnalyticsDays(a,$event)">
+          <option [ngValue]="7">7 {{ tr('giorni') }}</option><option [ngValue]="30">30 {{ tr('giorni') }}</option><option [ngValue]="90">90 {{ tr('giorni') }}</option></select></label>
+        <button type="button" (click)="loadAnalytics(a)" [disabled]="analyticsLoading">{{ tr('Aggiorna statistiche') }}</button>
+        <p *ngIf="analyticsLoading">{{ tr('Caricamento…') }}</p><p class="online-alert" *ngIf="analyticsError" role="alert">{{ analyticsError }}</p>
+        <ng-container *ngIf="analytics as s">
+          <dl class="od-grid"><div><dt>{{ tr('Visite') }}</dt><dd>{{ s.views }}</dd></div><div><dt>{{ tr('Sessioni con consenso') }}</dt><dd>{{ s.sessions }}</dd></div>
+            <div><dt>{{ tr('Offerte valide') }}</dt><dd>{{ s.bids }}</dd></div><div><dt>{{ tr('Sessioni attive negli ultimi 5 minuti') }}</dt><dd>{{ s.activeVisitors }}</dd></div></dl>
+          <p class="online-muted">{{ tr('Dati di traffico dal') }} {{ s.recordedSince }} · {{ tr('giorni in UTC') }} · {{ tr('Ultimo aggiornamento') }}: {{ when(s.generatedAt,'short') }}</p>
+          <details><summary>{{ tr('Andamento giornaliero') }}</summary><div class="table-scroll"><table class="online-table">
+            <thead><tr><th>{{ tr('Data') }}</th><th>{{ tr('Visite') }}</th><th>{{ tr('Sessioni') }}</th><th>{{ tr('Offerte') }}</th></tr></thead>
+            <tbody><tr *ngFor="let day of s.series"><td>{{ day.date }}</td><td>{{ day.date < s.recordedSince ? '—' : day.views }}</td><td>{{ day.date < s.recordedSince ? '—' : day.sessions }}</td><td>{{ day.bids }}</td></tr></tbody>
+          </table></div></details>
+          <details *ngIf="s.sources.length"><summary>{{ tr('Provenienza delle visite') }}</summary><ul class="od-list"><li *ngFor="let source of s.sources">{{ tr(analyticsSource(source.name)) }} · {{ source.views }}</li></ul></details>
+        </ng-container>
+      </details>
       </div>
 
       <div id="auction-detail-bids" class="od-pane" [hidden]="detailSection !== 'bids'">
@@ -432,26 +576,26 @@ interface StudioAuction {
 
       <section class="od-section" aria-labelledby="od-bid-history">
       <h4 id="od-bid-history">{{ tr('Cronologia delle offerte') }}</h4>
-      <p class="online-muted">{{ tr('Le email degli offerenti sono riservate: visibili solo a te, non vengono salvate su questo computer.') }}</p>
+      <p class="online-muted">{{ tr('Le email degli offerenti sono riservate. Una copia delle offerte può essere conservata su questo computer per la consultazione offline.') }}</p>
       <p class="online-muted" *ngIf="!bids.length">{{ tr('Nessuna offerta ricevuta.') }}</p>
       <div class="table-scroll" *ngIf="bids.length"><table class="online-table">
         <caption class="sr-only">{{ tr('Offerte ricevute, dalla prima all’ultima') }}</caption>
         <thead><tr><th>{{ tr('Ora') }}</th><th>{{ tr('Importo') }}</th><th>{{ tr('Offerente') }}</th><th>{{ tr('Email') }}</th><th>{{ tr('Stato') }}</th><th><span class="sr-only">{{ tr('Azione') }}</span></th></tr></thead>
         <tbody><tr *ngFor="let b of bids" [class.cancelled]="b.state === 'cancelled'">
-          <td>{{ when(b.placedAt, 'medium') }}</td><td class="amount">{{ euro(b.amount) }}</td><td>{{ b.bidderLabel }}<small *ngIf="b.bidderName">{{ b.bidderName }}</small></td>
+          <td>{{ when(b.placedAt, 'medium') }}</td><td class="amount">{{ euro(b.amount, a.currency) }}</td><td>{{ b.bidderLabel }}<small *ngIf="b.bidderName">{{ b.bidderName }}</small></td>
           <td>{{ b.bidderEmail ?? tr('non disponibile') }}</td>
           <td>{{ b.state === 'cancelled' ? tr('Annullata') : (b.isLeading ? tr('Guida') : tr('Valida')) }}
             <small *ngIf="b.state === 'cancelled'">{{ when(b.cancelledAt, 'short') }} · {{ tr(reasonLabel(b.cancelReason)) }}<span *ngIf="b.cancelNote"> · {{ b.cancelNote }}</span></small></td>
           <td><button type="button" *ngIf="canCancel(b)" (click)="askCancel(b)"
-            [attr.aria-label]="tr('Annulla offerta') + ': ' + euro(b.amount) + ' ' + b.bidderLabel">{{ tr('Annulla offerta') }}</button>
+            [attr.aria-label]="tr('Annulla offerta') + ': ' + euro(b.amount, a.currency) + ' ' + b.bidderLabel">{{ tr('Annulla offerta') }}</button>
             <button type="button" class="danger" *ngIf="canCancel(b) && b.bidderEmail" (click)="askCancel(b, true)"
-              [attr.aria-label]="tr('Annulla e blocca') + ': ' + euro(b.amount) + ' ' + b.bidderLabel">{{ tr('Annulla e blocca') }}</button></td>
+              [attr.aria-label]="tr('Annulla e blocca') + ': ' + euro(b.amount, a.currency) + ' ' + b.bidderLabel">{{ tr('Annulla e blocca') }}</button></td>
         </tr></tbody>
       </table></div>
 
       <form class="online-cancel" *ngIf="cancelling as c" (ngSubmit)="confirmCancel()" role="group" [attr.aria-label]="tr('Annullamento')">
         <strong>{{ tr('Annullare questa offerta?') }}</strong>
-        <p>{{ euro(c.bid.amount) }} · {{ c.bid.bidderLabel }}<span *ngIf="c.bid.bidderName"> · {{ c.bid.bidderName }}</span> · {{ c.bid.bidderEmail ?? tr('non disponibile') }}</p>
+        <p>{{ euro(c.bid.amount, a.currency) }} · {{ c.bid.bidderLabel }}<span *ngIf="c.bid.bidderName"> · {{ c.bid.bidderName }}</span> · {{ c.bid.bidderEmail ?? tr('non disponibile') }}</p>
         <p class="online-muted">{{ tr('L’offerta resta nella cronologia come annullata. Il server ricalcola l’offerta guida; la chiusura non cambia. Anche dopo la chiusura: in quel caso viene ricalcolato il vincitore.') }}</p>
         <label>{{ tr('Motivo') }}
           <select name="reason" [(ngModel)]="c.reason" [disabled]="!!c.operation">
@@ -490,19 +634,37 @@ interface StudioAuction {
       <section class="od-section" aria-labelledby="od-tech">
         <h4 id="od-tech">{{ tr('Dettagli e impostazioni') }}</h4>
         <div class="online-actions">
-          <button type="button" class="danger" *ngIf="canClose(a)" (click)="closeEarly(a)" [disabled]="busy || !!online.pendingChange">{{ tr('Chiudi anticipatamente') }}</button>
+          <button type="button" class="danger" *ngIf="canClose(a)" (click)="beginClose(a)" [disabled]="busy || !!online.pendingChange">{{ tr('Chiudi anticipatamente') }}</button>
           <button type="button" class="danger" *ngIf="a.test" (click)="removeTest()" [disabled]="busy">{{ tr('Elimina l’asta di prova') }}</button>
         </div>
+        <div class="online-edit" *ngIf="closing as c">
+          <strong>{{ tr('Chiusura anticipata senza vincitore') }}</strong>
+          <p class="online-muted">{{ tr('Gli avvisi agli offerenti vengono messi in coda. Offerte e cronologia restano disponibili.') }}</p>
+          <label>{{ tr('Messaggio agli offerenti (facoltativo)') }}<textarea rows="4" maxlength="1000" [(ngModel)]="c.message"></textarea></label>
+          <label class="online-check"><input type="checkbox" [(ngModel)]="c.removeFromSite"> {{ tr('Rimuovi l’asta dalle pagine pubbliche') }}</label>
+          <p class="online-muted" *ngIf="c.removeFromSite">{{ tr('La rimozione dalle pagine pubbliche è definitiva.') }}</p>
+          <div class="online-actions"><button type="button" (click)="closing=null" [disabled]="busy">{{ tr('Annulla') }}</button>
+            <button type="button" class="danger" (click)="closeEarly(a)" [disabled]="busy || !!online.pendingChange">{{ tr('Conferma chiusura') }}</button></div>
+        </div>
+        <details *ngIf="a.publicVisibility && (a.state === 'awarded' || a.state === 'not_awarded')">
+          <summary>{{ tr('Visibilità pubblica') }}</summary>
+          <p *ngIf="a.publicVisibility.removed">{{ tr('Questa asta è stata rimossa e non è visibile al pubblico.') }}</p>
+          <ng-container *ngIf="!a.publicVisibility.removed">
+            <p class="online-muted">{{ tr('Puoi nascondere o mostrare l’asta conclusa; offerte e cronologia restano conservate.') }}</p>
+            <p>{{ tr(a.publicVisibility.public ? 'Visibile al pubblico' : 'Non visibile al pubblico') }}</p>
+            <button type="button" (click)="setVisibility(a, !a.publicVisibility.public)" [disabled]="busy || !!online.pendingChange">{{ tr(a.publicVisibility.public ? 'Nascondi asta conclusa' : 'Mostra asta conclusa') }}</button>
+          </ng-container>
+        </details>
 
         <details>
           <summary>{{ tr('Configurazione dell’asta') }}</summary>
           <dl class="od-grid">
-            <div><dt>{{ tr('Prezzo di partenza') }}</dt><dd>{{ euro(a.startingAmount) }}</dd></div>
-            <div><dt>{{ tr('Rilancio minimo') }}</dt><dd>{{ euro(a.minimumIncrementAmount) }}</dd></div>
-            <div><dt>{{ tr('Prezzo di riserva') }}</dt><dd>{{ a.reserveAmount === null ? tr('Nessuno') : euro(a.reserveAmount) }}</dd></div>
+            <div><dt>{{ tr('Prezzo di partenza') }}</dt><dd>{{ euro(a.startingAmount, a.currency) }}</dd></div>
+            <div><dt>{{ tr('Rilancio minimo') }}</dt><dd>{{ euro(a.minimumIncrementAmount, a.currency) }}</dd></div>
+            <div><dt>{{ tr('Prezzo di riserva') }}</dt><dd>{{ a.reserveAmount === null ? tr('Nessuno') : euro(a.reserveAmount, a.currency) }}</dd></div>
             <div><dt>{{ tr('Proroga finale') }}</dt><dd>{{ tr('Un’offerta negli ultimi 2 minuti prolunga la chiusura di 2 minuti.') }}</dd></div>
             <div *ngIf="terms as t"><dt>{{ tr('Versione del regolamento') }}</dt><dd>{{ t.rulesVersion }}</dd></div>
-            <div *ngIf="terms as t"><dt>{{ tr('Asta conclusa visibile al pubblico') }}</dt><dd>{{ tr(t.showClosedPublicly ? 'Sì' : 'No') }}</dd></div>
+            <div *ngIf="terms as t"><dt>{{ tr('Asta conclusa visibile al pubblico') }}</dt><dd>{{ tr((a.publicVisibility?.public ?? t.showClosedPublicly) ? 'Sì' : 'No') }}</dd></div>
             <div><dt>{{ tr('Identificativo asta') }}</dt><dd>{{ a.auctionId }}</dd></div>
             <div><dt>{{ tr('Versione dei dati') }}</dt><dd>{{ a.version }}</dd></div>
           </dl>
@@ -516,7 +678,7 @@ interface StudioAuction {
               <div><dt>{{ tr('La tua email') }}</dt><dd>{{ t.artistEmail }}</dd></div>
               <div *ngIf="t.payment"><dt>{{ tr('Termine di pagamento') }}</dt><dd>{{ paymentWindow(t.payment.windowHours) }}</dd></div>
               <div *ngIf="t.payment"><dt>{{ tr('Se non paga') }}</dt><dd>{{ tr(t.payment.ifUnpaid === 'cancel_sale' ? 'La vendita viene annullata' : 'Passa al secondo miglior offerente') }}</dd></div>
-              <div><dt>{{ tr('Contatto con il vincitore') }}</dt><dd>{{ tr(t.winner.mode === 'custom_email' ? 'Il vincitore riceve una mia email di vittoria' : 'Ricevo i dati del vincitore e lo contatto io') }}</dd></div>
+              <div><dt>{{ tr('Contatto con il vincitore') }}</dt><dd>{{ tr(t.winner.mode === 'custom_email' ? (t.winner.automatic ? 'Il vincitore riceve un’email automatica nella sua lingua' : 'Il vincitore riceve una mia email di vittoria') : 'Ricevo i dati del vincitore e lo contatto io') }}</dd></div>
             </dl>
             <ng-container *ngIf="customWinner(t) as w">
               <p class="od-label">{{ tr('Oggetto') }}</p><p class="od-text">{{ w.subject }}</p>
@@ -600,6 +762,42 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   historicDetail:HistoricAuction|null=null;
   historicEditing:{id:string;title:string;notes:string;status:string;startsLocal:string;endsLocal:string;originalStartsLocal:string;originalEndsLocal:string;originalStarts:string|null;originalEnds:string|null;starting:string;increment:string;reserve:string;shipping:string;payment:string;contact:string}|null=null;
   savedBids:BidSnapshot|null=null;
+  savedBidsCurrency: AuctionCurrency = 'EUR';
+  private savedBidsRequest = 0;
+  videoValue = '';
+  videoRefreshRequired=false;
+  telegramStatus:TelegramStatus|null=null;
+  telegramLink:TelegramLink|null=null;
+  telegramBusy=false;
+  telegramError='';
+  private telegramRequest=0;
+  analytics:AuctionAnalytics|null=null;
+  analyticsDays:AnalyticsDays=7;
+  analyticsLoading=false;
+  analyticsError='';
+  private analyticsRequest=0;
+  analyticsSource(name:string):string {return ({direct:'Diretto o sconosciuto',repertica:'Repertica',search:'Motori di ricerca',social:'Social',other:'Altri siti'} as Record<string,string>)[name] ?? name;}
+  publicInfo:Awaited<ReturnType<AuctionOnlineService['publicAuctionDetails']>> | null = null;
+  publicInfoLoading=false;
+  publicInfoError='';
+  deliveryDraft:DeliveryDraft|null=null;
+  readonly paymentMethods=PAYMENT_METHODS;
+  readonly publicLanguages=PUBLIC_AUCTION_LANGUAGES;
+  translationLanguage:PublicAuctionLanguage='en';
+  translationDrafts:Record<PublicAuctionLanguage,PublicTextDraft>=newAuctionTranslations().translations;
+  private regionLanguage='';
+  private regionChoices:{code:string;name:string}[]=[];
+  get shippingRegions():{code:string;name:string}[] {
+    if (this.regionLanguage!==this.language) { this.regionLanguage=this.language; const names=new Intl.DisplayNames([this.language],{type:'region'});
+      this.regionChoices=SHIPPING_REGIONS.map(code=>({code,name:names.of(code) ?? code})).sort((a,b)=>a.name.localeCompare(b.name,this.language)); }
+    return this.regionChoices;
+  }
+  languageName(language:PublicAuctionLanguage):string {return new Intl.DisplayNames([this.language],{type:'language'}).of(language) ?? language;}
+  isPublicLanguage(value:string):boolean {return (PUBLIC_AUCTION_LANGUAGES as readonly string[]).includes(value);}
+  paymentMethodLabel(method:PaymentMethod):string {return {bank_transfer:'Bonifico bancario',card:'Carta',paypal:'PayPal',cash_on_collection:'Contanti al ritiro'}[method];}
+  togglePaymentMethod(method:PaymentMethod,checked:boolean):void {
+    if (this.deliveryDraft) this.deliveryDraft.paymentMethods=PAYMENT_METHODS.filter(item=>item===method ? checked : this.deliveryDraft!.paymentMethods.includes(item));
+  }
   savedBidsError='';
   get auctions(): AuctionSummary[] {
     return this.online.status.signedIn && this.online.cache?.tenantId === this.online.tenantId
@@ -820,14 +1018,15 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   loadedAt = '';
   cancelling: { bid: AuctionBid; reason: CancelReason; note: string; blockEmail: boolean; key: string; operation: Operation | null } | null = null;
   editing: EditingAuction | null = null;
+  closing: {auctionId:string; version:number; message:string; removeFromSite:boolean} | null = null;
   readonly reasons = CANCEL_REASONS;
 
   constructor(readonly online: AuctionOnlineService) {}
 
   tr(label: string): string { return translate(label, this.language); }
   stateLabel(state: AuctionState): string { return STATE_LABELS[state] ?? STATE_LABELS.unknown; }
-  euro(cents: number): string {
-    return new Intl.NumberFormat(this.language === 'it' ? 'it-IT' : 'en-GB', { style: 'currency', currency: 'EUR' }).format(cents / 100);
+  euro(cents: number, currency: AuctionCurrency = 'EUR'): string {
+    return formatAuctionAmount(cents, currency, this.language);
   }
 
   async ngOnInit(): Promise<void> {
@@ -836,6 +1035,10 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
       if (this.observedSessionRevision===this.online.sessionRevision) return;
       this.observedSessionRevision=this.online.sessionRevision;
       this.publishedPanelOpen=false; this.clearPublishedGallery();
+      this.savedBidsRequest++; this.savedBids=null; this.savedBidsError='';
+      this.analyticsRequest++; this.analytics=null; this.analyticsLoading=false; this.analyticsError='';
+      this.telegramRequest++; this.telegramStatus=null; this.telegramLink=null; this.telegramBusy=false; this.telegramError='';
+      this.resetPage(); this.videoRefreshRequired=false;
       this.auctions=[]; this.selected=null; this.bids=[]; this.participants=[]; this.terms=null; this.policy=null; this.loaded=false;
     });
     try {this.studioAuctions=await invoke<StudioAuction[]>('list_studio_auctions');}
@@ -891,15 +1094,19 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   }
 
   async openSavedBids(a:AuctionSummary):Promise<void> {
+    const request=++this.savedBidsRequest;
     this.savedBids=null; this.savedBidsError='';
     try {
-      this.savedBids=await this.online.savedBids(a.tenantId,a.auctionId);
+      const bids=await this.online.savedBids(a.tenantId,a.auctionId);
+      if (request!==this.savedBidsRequest) return;
+      this.savedBids=bids; this.savedBidsCurrency=a.currency;
       if (!this.savedBids) this.savedBidsError=this.tr('Non esiste ancora una copia locale delle offerte per questa asta.');
-    } catch { this.savedBidsError=this.tr('Impossibile leggere le offerte salvate.'); }
+    } catch { if (request===this.savedBidsRequest) this.savedBidsError=this.tr('Impossibile leggere le offerte salvate.'); }
   }
 
   async pickTenant(id: string): Promise<void> {
     this.resetPage();
+    this.telegramRequest++; this.telegramStatus=null; this.telegramLink=null; this.telegramBusy=false; this.telegramError='';
     this.publishedPanelOpen=false; this.clearPublishedGallery();
     void this.selectGalleryArtwork(''); this.referenceArtworkId='';
     this.online.tenantId = id; this.selected = null; this.bids = []; this.cancelling = null; this.editing = null;
@@ -926,7 +1133,8 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
     const session={revision:this.online.sessionRevision,tenantId:this.online.tenantId};
     if (session.tenantId!==auction.tenantId || !this.online.status.signedIn) throw new Error('tenant_changed');
     const changed=this.selected?.auctionId!==auction.auctionId;
-    if (changed) { this.clearPublishedGallery(); void this.selectGalleryArtwork(''); this.referenceArtworkId=''; }
+    if (changed) { this.clearPublishedGallery(); void this.selectGalleryArtwork(''); this.referenceArtworkId=''; this.closing=null; this.videoValue=auction.video?.url ?? ''; this.videoRefreshRequired=false;
+      this.publicInfo=null; this.deliveryDraft=null; this.publicInfoError=''; this.analyticsRequest++; this.analytics=null; this.analyticsLoading=false; this.analyticsError=''; }
     this.selected = auction;
     if (changed && this.publishedPanelOpen) void this.loadPublishedGallery(auction);
     const bids=await this.online.manager.loadBids(auction.auctionId);
@@ -959,7 +1167,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   closeDetail(): void {
     this.publishedPanelOpen=false; this.clearPublishedGallery();
     this.selected = null; this.bids = []; this.cancelling = null; this.participants = []; this.terms = null; this.policy = null;
-    this.editing = null;
+    this.editing = null; this.closing=null; this.publicInfo=null; this.deliveryDraft=null;
     void this.selectGalleryArtwork('');
     this.referenceArtworkId = '';
     this.copyMessage = ''; this.policyError = '';
@@ -970,10 +1178,152 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
     requestAnimationFrame(() => this.registerHeading?.nativeElement.focus());
   }
 
-  async refreshDetail(): Promise<void> { await this.run(() => this.loadAuctions()); }
+  async refreshDetail(): Promise<void> { await this.run(async()=>{ await this.loadAuctions();
+    if (this.videoRefreshRequired && this.selected) {this.videoValue=this.selected.video?.url ?? ''; this.videoRefreshRequired=false;} }); }
+
+  onTelegramToggle(event:Event):void {if ((event.target as HTMLDetailsElement).open && !this.telegramStatus && !this.telegramBusy) void this.refreshTelegram();}
+  async refreshTelegram():Promise<void> {
+    const request=++this.telegramRequest;
+    this.telegramBusy=true; this.telegramError='';
+    try {const status=await this.online.telegramStatus();
+      if (request!==this.telegramRequest) return;
+      this.telegramStatus=status;
+      if (status.linked || status.pending || (this.telegramLink && this.telegramLink.expiresAt<=Date.now())) this.telegramLink=null;
+    } catch(error) {if (request===this.telegramRequest) this.telegramError=this.message(error);}
+    finally {if (request===this.telegramRequest) this.telegramBusy=false;}
+  }
+  async startTelegram():Promise<void> {
+    if (this.telegramBusy || !this.telegramStatus?.available || this.telegramStatus.linked || this.telegramStatus.pending) return;
+    const request=++this.telegramRequest;
+    this.telegramBusy=true; this.telegramError='';
+    try {const link=await this.online.startTelegramLink(); if (request===this.telegramRequest) this.telegramLink=link;}
+    catch(error) {if (request===this.telegramRequest) this.telegramError=this.message(error);}
+    finally {if (request===this.telegramRequest) this.telegramBusy=false;}
+  }
+  async openTelegram():Promise<void> {
+    const link=this.telegramLink; if (!link || this.telegramBusy) return;
+    try {await this.online.openTelegram(link);} catch(error) {this.telegramError=this.message(error);}
+  }
+  async confirmTelegram(id:string):Promise<void> {
+    if (this.telegramBusy || this.telegramStatus?.pending?.confirmationId!==id) return;
+    const request=++this.telegramRequest;
+    this.telegramBusy=true; this.telegramError='';
+    try {const status=await this.online.confirmTelegramLink(id);
+      if (request===this.telegramRequest) {this.telegramStatus=status; this.telegramLink=null; this.notice=this.tr('Chat Telegram collegata.');}
+    } catch(error) {if (request===this.telegramRequest) this.telegramError=this.message(error);}
+    finally {if (request===this.telegramRequest) this.telegramBusy=false;}
+  }
+  async disconnectTelegram():Promise<void> {
+    const status=this.telegramStatus;
+    if (!status || this.telegramBusy) return;
+    if (status.linked && !(await confirmed(this.tr('Scollegare Telegram dal tuo account Repertica?')))) return;
+    if (this.telegramStatus!==status) return;
+    const request=++this.telegramRequest;
+    this.telegramBusy=true; this.telegramError='';
+    try {const updated=await this.online.disconnectTelegram();
+      if (request===this.telegramRequest) {this.telegramStatus=updated; this.telegramLink=null;}
+    } catch(error) {if (request===this.telegramRequest) this.telegramError=this.message(error);}
+    finally {if (request===this.telegramRequest) this.telegramBusy=false;}
+  }
+
+  onAnalyticsToggle(event:Event,auction:AuctionSummary):void {
+    if ((event.target as HTMLDetailsElement).open && !this.analytics && !this.analyticsLoading) void this.loadAnalytics(auction);
+  }
+  changeAnalyticsDays(auction:AuctionSummary,days:AnalyticsDays):void {
+    if (![7,30,90].includes(days)) return;
+    this.analyticsDays=days; void this.loadAnalytics(auction);
+  }
+  async loadAnalytics(auction:AuctionSummary):Promise<void> {
+    const request=++this.analyticsRequest, days=this.analyticsDays;
+    this.analyticsLoading=true; this.analyticsError='';
+    try { const data=await this.online.auctionAnalytics(auction,days);
+      if (request===this.analyticsRequest && this.selected?.auctionId===auction.auctionId) this.analytics=data;
+    } catch(error) { if (request===this.analyticsRequest) this.analyticsError=this.message(error); }
+    finally { if (request===this.analyticsRequest) this.analyticsLoading=false; }
+  }
+
+  onPublicInfoToggle(event:Event, auction:AuctionSummary):void {
+    if ((event.target as HTMLDetailsElement).open && !this.publicInfo && !this.publicInfoLoading) void this.loadPublicInfo(auction);
+  }
+
+  async loadPublicInfo(auction:AuctionSummary):Promise<void> {
+    if (this.publicInfoLoading || this.online.pendingChange) return;
+    if (this.publicInfo && (JSON.stringify(this.deliveryDraft)!==JSON.stringify(this.publicInfo.delivery.draft)
+        || JSON.stringify(this.translationDrafts)!==JSON.stringify(this.publicInfo.translations.translations))) {
+      if (!(await confirmed(this.tr('Ricaricare i dati? Le modifiche non ancora salvate in queste sezioni andranno perse.')))) return;
+    }
+    const session={revision:this.online.sessionRevision,tenantId:this.online.tenantId};
+    this.publicInfoLoading=true; this.publicInfoError='';
+    try {
+      const info=await this.online.publicAuctionDetails(auction.auctionId);
+      requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.canPublish);
+      if (this.selected?.auctionId!==auction.auctionId) return;
+      this.publicInfo=info;
+      this.deliveryDraft={...info.delivery.draft,countries:[...info.delivery.draft.countries],paymentMethods:[...info.delivery.draft.paymentMethods]};
+      this.translationDrafts={it:{...info.translations.translations.it},en:{...info.translations.translations.en},
+        es:{...info.translations.translations.es},fr:{...info.translations.translations.fr}};
+      const source=info.translations.sourceLanguage?.split('-')[0];
+      if (this.translationLanguage===source) this.translationLanguage=PUBLIC_AUCTION_LANGUAGES.find(language=>language!==source) ?? 'en';
+    } catch (error) { if (this.selected?.auctionId===auction.auctionId) this.publicInfoError=this.message(error); }
+    finally { this.publicInfoLoading=false; }
+  }
+
+  async saveDelivery(auction:AuctionSummary):Promise<void> {
+    const info=this.publicInfo, draft=this.deliveryDraft;
+    if (!info || !draft || this.online.pendingChange || this.selected?.auctionId!==auction.auctionId) return;
+    const snapshot=JSON.stringify(draft);
+    let body:ReturnType<typeof deliveryEditBody>;
+    try { body=deliveryEditBody(info.delivery.revision,draft); }
+    catch(error) { this.error=this.message(error); return; }
+    if (!(await confirmed(this.tr('Salvare spedizione e contatti sulla pagina pubblica dell’asta?')))) return;
+    const session={revision:this.online.sessionRevision,tenantId:this.online.tenantId};
+    await this.run(async()=>{
+      if (this.publicInfo!==info || this.selected?.auctionId!==auction.auctionId || JSON.stringify(this.deliveryDraft)!==snapshot) throw new Error('review_changed');
+      const result=await this.online.changeAuction(auction.auctionId,'delivery',body,info.nativeRevision,info.accountBinding);
+      await this.finishChange(result,auction.auctionId,'delivery',session);
+    });
+  }
+
+  async saveTranslation(auction:AuctionSummary):Promise<void> {
+    const info=this.publicInfo, language=this.translationLanguage, value=this.translationDrafts[language];
+    if (!info || this.online.pendingChange || this.selected?.auctionId!==auction.auctionId || info.translations.sourceLanguage?.split('-')[0]===language) return;
+    const snapshot=JSON.stringify(value);
+    let body:object;
+    try { body=translationEditBody(info.translations.revision,language,value); }
+    catch(error) { this.error=this.message(error); return; }
+    if (!(await confirmed(this.tr('Salvare questa traduzione sulla pagina pubblica dell’asta?')))) return;
+    const session={revision:this.online.sessionRevision,tenantId:this.online.tenantId};
+    await this.run(async()=>{
+      if (this.publicInfo!==info || this.selected?.auctionId!==auction.auctionId || this.translationLanguage!==language || JSON.stringify(this.translationDrafts[language])!==snapshot) throw new Error('review_changed');
+      const result=await this.online.changeAuction(auction.auctionId,'translation',body,info.nativeRevision,info.accountBinding);
+      await this.finishChange(result,auction.auctionId,'translation',session);
+    });
+  }
+
+  async saveVideo(auction:AuctionSummary):Promise<void> {
+    if (!this.online.canPublish || this.videoRefreshRequired || this.selected?.auctionId!==auction.auctionId) return;
+    const input=this.videoValue, session={revision:this.online.sessionRevision,tenantId:this.online.tenantId};
+    if (!(await confirmed(this.tr('Salvare il video sulla pagina pubblica dell’asta?')))) return;
+    await this.run(async()=>{
+      requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.canPublish);
+      if (this.selected?.auctionId!==auction.auctionId || this.videoValue!==input) throw new Error('review_changed');
+      let expected:string|null;
+      try { expected=await this.online.setAuctionVideo(auction,input); }
+      catch(error) {
+        const code=typeof error==='string' ? error : error instanceof Error ? error.message : '';
+        if (['network_unavailable','invalid_response','change_unconfirmed'].includes(code)) { this.videoRefreshRequired=true; throw new Error('video_change_uncertain'); }
+        throw error;
+      }
+      try { await this.loadAuctions(); } catch { this.videoRefreshRequired=true; throw new Error('video_change_uncertain'); }
+      requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.canPublish);
+      if (this.selected?.auctionId!==auction.auctionId || (this.selected.video?.url ?? null)!==expected) {this.videoRefreshRequired=true; throw new Error('video_change_uncertain');}
+      this.videoValue=expected ?? '';
+      this.notice=this.tr('Video aggiornato sulla pagina dell’asta.');
+    });
+  }
 
   canClose(a: AuctionSummary): boolean {
-    return !!this.online.selectedTenant?.personalSite && (a.state === 'upcoming' || a.state === 'live');
+    return this.online.canPublish && !a.test && (a.state === 'upcoming' || a.state === 'live');
   }
 
   canEdit(a: AuctionSummary): boolean {
@@ -998,7 +1348,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
       isClosed:a.state === 'awarded' || a.state === 'not_awarded' };
   }
 
-  private async finishChange(result: { status:number; error:string|null; version:number|null }, auctionId:string, kind?:string, expectedSession?:GallerySession): Promise<void> {
+  private async finishChange(result: { status:number; error:string|null; version:number|null; revision:number|null }, auctionId:string, kind?:string, expectedSession?:GallerySession): Promise<void> {
     const session=expectedSession ?? {revision:this.online.sessionRevision,tenantId:this.online.tenantId};
     requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.canPublish);
     if (result.status !== 200 && result.status !== 201) {
@@ -1018,6 +1368,17 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
       throw new Error('change_unconfirmed');
     if (this.online.pendingChange?.kind === 'fictional-test' && current.fictionalTestDeclared !== true)
       throw new Error('change_unconfirmed');
+    if (pending.kind === 'visibility') {
+      const expected=JSON.parse(pending.body) as {public:boolean};
+      if (!current.publicVisibility || current.publicVisibility.removed || current.publicVisibility.public!==expected.public) {
+        if (result.version!==null && current.version>result.version) { this.online.confirmChange(); throw new Error('stale_auction'); }
+        throw new Error('change_unconfirmed');
+      }
+    }
+    if (pending.kind === 'close-without-award') {
+      const expected=JSON.parse(pending.body) as {removeFromSite?:boolean};
+      if (!current.closedWithoutAward || (expected.removeFromSite && current.publicVisibility?.removed!==true)) throw new Error('change_unconfirmed');
+    }
     if (this.online.pendingChange?.kind === 'gallery/edit') {
       const expected = JSON.parse(this.online.pendingChange.body) as ReturnType<typeof archiveGalleryEditBody>;
       const gallery = await this.online.publishedGallery(auctionId);
@@ -1031,6 +1392,36 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
           throw new Error('stale_auction');
         }
         throw new Error('change_unconfirmed');
+      }
+    }
+    if (pending.kind==='delivery' || pending.kind==='translation') {
+      const detail=await this.online.publicAuctionDetails(auctionId);
+      requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.canPublish);
+      if (this.online.pendingChange!==pending || result.revision===null) throw new Error('change_unconfirmed');
+      let matches=false, actualRevision=0;
+      if (pending.kind==='delivery') {
+        const request=JSON.parse(pending.body) as {delivery:Record<string,unknown>};
+        const expected=parseDeliverySnapshot({...request.delivery,revision:0});
+        actualRevision=detail.delivery.revision;
+        matches=JSON.stringify(deliveryTerms(expected.draft))===JSON.stringify(deliveryTerms(detail.delivery.draft));
+      } else {
+        const request=JSON.parse(pending.body) as {translation:{language:PublicAuctionLanguage;title:string;description:string}};
+        const expected=request.translation, actual=detail.translations.translations[expected.language];
+        actualRevision=detail.translations.revision;
+        matches=!!actual && actual.title===expected.title && actual.description===expected.description;
+      }
+      if (actualRevision<result.revision || !matches) {
+        if (actualRevision>result.revision) { this.online.confirmChange(); throw new Error(pending.kind==='delivery' ? 'stale_delivery' : 'stale_artwork_text'); }
+        throw new Error('change_unconfirmed');
+      }
+      if (this.selected?.auctionId===auctionId) {
+        this.publicInfo=detail;
+        if (pending.kind==='delivery') this.deliveryDraft={...detail.delivery.draft,countries:[...detail.delivery.draft.countries],paymentMethods:[...detail.delivery.draft.paymentMethods]};
+        else {
+          const request=JSON.parse(pending.body) as {translation:{language:PublicAuctionLanguage}};
+          const language=request.translation.language;
+          this.translationDrafts[language]={...detail.translations.translations[language]};
+        }
       }
     }
     this.online.confirmChange();
@@ -1057,12 +1448,40 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
       await this.finishChange(result,e.original.auctionId); });
   }
 
+  beginClose(a:AuctionSummary):void {
+    if (this.canClose(a)) this.closing={auctionId:a.auctionId,version:a.version,message:'',removeFromSite:false};
+  }
+
   async closeEarly(a: AuctionSummary): Promise<void> {
-    if (!this.canClose(a) || this.online.pendingChange) return;
-    if (!(await confirmed(this.tr('Chiudere subito l’asta senza aggiudicazione? Le offerte resteranno nello storico e non verrà scelto alcun vincitore.')))) return;
-    if (this.online.tenantId !== a.tenantId || this.selected?.auctionId !== a.auctionId || this.selected.version !== a.version) { this.error=this.tr(ERROR_LABELS['stale_auction']); return; }
-    await this.run(async () => { const result=await this.online.changeAuction(a.auctionId,'close-without-award',{ expectedVersion:a.version });
-      await this.finishChange(result,a.auctionId); });
+    const closing=this.closing;
+    if (!closing || closing.auctionId!==a.auctionId || !this.canClose(a) || this.online.pendingChange) return;
+    const session={revision:this.online.sessionRevision,tenantId:this.online.tenantId};
+    const message=closing.message.trim(), removed=closing.removeFromSite;
+    if (message.length>1000 || /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f\ud800-\udfff]/u.test(message)) { this.error=this.tr('Controlla il messaggio agli offerenti.'); return; }
+    if (!(await confirmed(this.tr(removed ? 'Chiudere senza vincitore e rimuovere definitivamente l’asta dalle pagine pubbliche?' : 'Chiudere subito l’asta senza aggiudicazione? Le offerte resteranno nello storico e non verrà scelto alcun vincitore.')))) return;
+    if (this.online.tenantId !== a.tenantId || this.selected?.auctionId !== a.auctionId || this.selected.version !== closing.version
+        || this.closing!==closing || closing.message.trim()!==message || closing.removeFromSite!==removed) { this.error=this.tr(ERROR_LABELS['stale_auction']); return; }
+    await this.run(async () => {
+      requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.canPublish);
+      const context=await this.online.gallerySessionContext(a.tenantId,session.revision);
+      const result=await this.online.changeAuction(a.auctionId,'close-without-award',
+        { expectedVersion:closing.version, removeFromSite:removed, ...(message ? {message} : {}) },context.nativeRevision,context.accountBinding);
+      await this.finishChange(result,a.auctionId,'close-without-award',session); this.closing=null;
+    });
+  }
+
+  async setVisibility(a:AuctionSummary, makePublic:boolean):Promise<void> {
+    if (!this.online.canPublish || this.online.pendingChange || !a.publicVisibility || a.publicVisibility.removed
+        || !['awarded','not_awarded'].includes(a.state) || a.publicVisibility.public===makePublic) return;
+    const session={revision:this.online.sessionRevision,tenantId:this.online.tenantId};
+    if (!(await confirmed(this.tr(makePublic ? 'Rendere visibile l’asta conclusa sulle pagine pubbliche?' : 'Nascondere l’asta conclusa? Offerte e cronologia resteranno disponibili.')))) return;
+    await this.run(async()=>{
+      requireGallerySession(session,{revision:this.online.sessionRevision,tenantId:this.online.tenantId},this.online.canPublish);
+      if (this.selected?.auctionId!==a.auctionId || this.selected.version!==a.version) throw new Error('stale_auction');
+      const context=await this.online.gallerySessionContext(a.tenantId,session.revision);
+      const result=await this.online.changeAuction(a.auctionId,'visibility',{expectedVersion:a.version,public:makePublic},context.nativeRevision,context.accountBinding);
+      await this.finishChange(result,a.auctionId,'visibility',session);
+    });
   }
 
   async retryPendingChange(): Promise<void> {
@@ -1073,7 +1492,7 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
 
   isUnboundGalleryChange():boolean {
     const entry=this.online.pendingChange;
-    return !!entry && (entry.kind==='gallery' || entry.kind==='gallery/edit') && !entry.accountBinding;
+    return !!entry && isAccountBoundChange(entry.kind) && !entry.accountBinding;
   }
 
   async discardUnboundGalleryChange():Promise<void> {
@@ -1181,48 +1600,93 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   get winnerMail(): WinnerMailDraft | null {
     const bid = this.winnerBid, auction = this.selected;
     if (!bid?.bidderEmail || !auction || auction.state !== 'awarded' || auction.winningAmount === null) return null;
-    try { return winnerMailDraft({ email: bid.bidderEmail, name: bid.bidderName, title: auction.title, amountCents: auction.winningAmount }); }
+    try { return winnerMailDraft({ email: bid.bidderEmail, name: bid.bidderName, title: auction.title, amountCents: auction.winningAmount, currency: auction.currency }); }
     catch { return null; }
   }
 
-  // The artist's public page: loaded when the section is opened, saved as a whole.
-  pageForm: { tagline: string; city: string; bioIt: string; bioEn: string; links: { label: string; url: string }[] } | null = null;
+  // Only changed fields are sent; translations managed on the site are not replaced inadvertently.
+  pageForm:ArtistPageForm | null = null;
+  private pageOriginal:ArtistPageForm | null = null;
+  pageLocalized=false;
+  pagePendingReview:readonly string[]=[];
+  pageReviewed:string[]=[];
+  pageRefreshRequired=false;
   pageName = ''; pagePublished = false; pageSlug = ''; pageLoading = false; pageError = '';
   private pageVersion = 0;
-  private resetPage(): void { this.pageVersion++; this.pageForm = null; this.pageName = ''; this.pageSlug = ''; this.pagePublished = false; this.pageError = ''; this.pageLoading = false; }
-  get publicPageAddress(): string { const path = `/${this.language === 'en' ? 'en/artists' : 'it/artisti'}/${this.pageSlug}`; return this.online.status.development ? path : PUBLIC_AUCTIONS_ORIGIN + path; }
+  private resetPage(): void { this.pageVersion++; this.pageForm = null; this.pageOriginal=null; this.pageLocalized=false; this.pagePendingReview=[]; this.pageReviewed=[]; this.pageRefreshRequired=false; this.pageName = ''; this.pageSlug = ''; this.pagePublished = false; this.pageError = ''; this.pageLoading = false; }
+  get publicPageAddress(): string { const paths:Record<string,string>={it:'it/artisti',en:'en/artists',es:'es/artistas',fr:'fr/artistes'}; const path = `/${paths[this.language] ?? paths['en']}/${this.pageSlug}`; return this.online.status.development ? path : PUBLIC_AUCTIONS_ORIGIN + path; }
   onPageToggle(event: Event): void {
     if ((event.target as HTMLDetailsElement).open && !this.pageForm && !this.pageLoading) void this.loadPage();
   }
   private applyProfile(profile: ArtistProfile): void {
     this.pageName = profile.name; this.pagePublished = profile.published; this.pageSlug = profile.slug;
-    this.pageForm = { tagline: profile.tagline ?? '', city: profile.city ?? '', bioIt: profile.bioIt ?? '', bioEn: profile.bioEn ?? '',
-      links: profile.links.map(l => ({ label: l.label, url: l.url })) };
+    this.pageLocalized=profile.localizedProfile; this.pagePendingReview=profile.pendingReview; this.pageReviewed=[];
+    const form:ArtistPageForm = { tagline:profile.tagline ?? '', city:profile.city ?? '', bioIt:profile.bioIt ?? '', bioEn:profile.bioEn ?? '',
+      bioEs:profile.bioEs ?? '', bioFr:profile.bioFr ?? '', bioOriginal:profile.bioOriginal ?? '', bioLanguage:profile.bioLanguage ?? '',
+      taglineLanguage:profile.taglineLanguage ?? '', taglineIt:profile.taglineIt ?? '', taglineEn:profile.taglineEn ?? '',
+      taglineEs:profile.taglineEs ?? '', taglineFr:profile.taglineFr ?? '', emailLanguage:profile.emailLanguageOverride ?? '',
+      videoUrl:profile.videoUrl ?? '', links:profile.links.map(l => ({label:l.label,url:l.url})) };
+    this.pageOriginal={...form,links:form.links.map(link=>({...link}))}; this.pageForm=form;
   }
   async loadPage(): Promise<void> {
     const tenant = this.online.tenantId, version = ++this.pageVersion;
     if (!tenant) return;
     this.pageLoading = true; this.pageError = '';
-    try { const profile = await this.online.manager.loadProfile(); if (version === this.pageVersion && tenant === this.online.tenantId) this.applyProfile(profile); }
+    try { const profile = await this.online.manager.loadProfile(); if (version === this.pageVersion && tenant === this.online.tenantId) {this.applyProfile(profile); this.pageRefreshRequired=false;} }
     catch (error) { if (version === this.pageVersion && tenant === this.online.tenantId) this.pageError = this.message(error); }
     finally { if (version === this.pageVersion) this.pageLoading = false; }
   }
-  addPageLink(): void { if (this.pageForm && this.pageForm.links.length < 6) this.pageForm.links.push({ label: '', url: '' }); }
+  async reloadPage():Promise<void> {
+    if (this.pageForm && (JSON.stringify(this.pageForm)!==JSON.stringify(this.pageOriginal) || this.pageReviewed.length)) {
+      if (!(await confirmed(this.tr('Ricaricare la pagina artista? Le modifiche non salvate andranno perse.')))) return;
+    }
+    await this.loadPage();
+  }
+  addPageLink(): void { if (this.pageForm && this.pageForm.links.length < 10) this.pageForm.links.push({ label: '', url: '' }); }
   removePageLink(index: number): void { this.pageForm?.links.splice(index, 1); }
+  toggleReviewed(field:string, checked:boolean):void {
+    if (!this.pagePendingReview.includes(field)) return;
+    this.pageReviewed=checked ? [...new Set([...this.pageReviewed,field])] : this.pageReviewed.filter(value=>value!==field);
+  }
   async savePage(): Promise<void> {
-    const form = this.pageForm, tenant = this.online.tenantId, version = this.pageVersion;
-    if (!form || !tenant) return;
+    const form = this.pageForm, original=this.pageOriginal, tenant = this.online.tenantId, version = this.pageVersion;
+    if (!form || !original || !tenant || this.pageRefreshRequired) return;
+    const changed:Record<string,unknown>={};
+    const keys: (keyof Omit<ArtistPageForm,'links'>)[] = ['tagline','city','bioIt','bioEn',
+      ...(this.pageLocalized ? ['bioEs','bioFr','bioOriginal','bioLanguage','taglineLanguage','taglineIt','taglineEn','taglineEs','taglineFr','emailLanguage','videoUrl'] as const : [])];
+    for (const key of keys) if (form[key]!==original[key]) changed[key]=form[key] || null;
+    if (JSON.stringify(form.links)!==JSON.stringify(original.links)) changed['links']=form.links.map(link=>({...link}));
+    if (this.pageReviewed.length) changed['reviewedTranslations']=[...this.pageReviewed];
+    if (!Object.keys(changed).length) { this.notice=this.tr('Nessuna modifica da salvare.'); return; }
+    const snapshot=JSON.stringify(form), reviewedSnapshot=JSON.stringify(this.pageReviewed), sessionRevision=this.online.sessionRevision;
     await this.run(async () => {
-      if (tenant !== this.online.tenantId || version !== this.pageVersion) return;
+      if (tenant !== this.online.tenantId || version !== this.pageVersion || JSON.stringify(this.pageForm)!==snapshot) return;
       let outcome;
-      try { outcome = await this.online.manager.saveProfile({ tagline: form.tagline, city: form.city, bioIt: form.bioIt, bioEn: form.bioEn, links: form.links }); }
-      catch (error) { if (tenant === this.online.tenantId && version === this.pageVersion) this.pageError = this.message(error); return; }
+      try {
+        const context=await this.online.accountSessionContext(tenant,sessionRevision);
+        if (tenant!==this.online.tenantId || version!==this.pageVersion || JSON.stringify(this.pageForm)!==snapshot) return;
+        outcome = await this.online.manager.saveProfile(changed as ProfileFields,context);
+      }
+      catch (error) {
+        if (tenant === this.online.tenantId && version === this.pageVersion) {
+          const code=typeof error==='string' ? error : error instanceof Error ? error.message : '';
+          if (['network_unavailable','invalid_response','profile_change_unconfirmed'].includes(code)) {
+            this.pageRefreshRequired=true; this.pageError=this.tr(ERROR_LABELS['profile_change_unconfirmed']);
+          } else this.pageError=this.message(error);
+        }
+        return;
+      }
       if (tenant !== this.online.tenantId || version !== this.pageVersion) return;
       if (outcome.needsSignIn) { await this.online.refreshStatus(); throw new Error('sign_in_required'); }
       if (!outcome.ok || !outcome.profile) { this.pageError = this.message(new Error(outcome.code ?? 'unknown')); return; }
+      const laterForm=this.pageForm, laterReviewed=[...this.pageReviewed];
+      const editedDuringSave=JSON.stringify(laterForm)!==snapshot || JSON.stringify(laterReviewed)!==reviewedSnapshot;
       this.pageError = '';
       this.applyProfile(outcome.profile);
-      this.notice = this.tr('Pagina salvata.');
+      if (editedDuringSave && laterForm) {
+        this.pageForm=laterForm; this.pageReviewed=laterReviewed.filter(field=>this.pagePendingReview.includes(field));
+        this.notice=this.tr('Pagina salvata. Le modifiche successive non sono ancora state salvate.');
+      } else this.notice = this.tr('Pagina salvata.');
     });
   }
 
@@ -1298,15 +1762,19 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   }
 
   customWinner(terms: AuctionTermsView): { subject: string; body: string } | null {
-    return terms.winner.mode === 'custom_email' ? { subject: terms.winner.subject, body: terms.winner.body } : null;
+    return terms.winner.mode === 'custom_email' && !terms.winner.automatic ? { subject: terms.winner.subject, body: terms.winner.body } : null;
   }
 
-  publicAddress(auction: AuctionSummary, lang: 'it' | 'en'): string {
+  publicAddress(auction: AuctionSummary, lang: 'it' | 'en' | 'es' | 'fr'): string {
     return auctionPublicLinks(auction, lang, this.online.status.development)[0]?.url ?? '';
   }
 
-  reperticaLink(auction: AuctionSummary, lang: 'it' | 'en'): string {
+  reperticaLink(auction: AuctionSummary, lang: 'it' | 'en' | 'es' | 'fr'): string {
     return auctionPublicLinks(auction, lang, this.online.status.development).find(link => link.channel === 'repertica')?.url ?? '';
+  }
+  automaticLink(auction:AuctionSummary):string|null {return automaticAuctionLink(auction,this.online.status.development);}
+  async openSharing(auction:AuctionSummary):Promise<void> {
+    try {await this.online.openSharing(auction);} catch(error) {this.error=this.message(error);}
   }
 
   blockReason(reason: string): string {

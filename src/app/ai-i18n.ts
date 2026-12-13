@@ -6,6 +6,8 @@ type Variants = [en: string, es: string, fr: string, de: string];
 export const AI_DICTIONARY: Record<string, Variants> = {
   'Assistente IA': ['AI assistant', 'Asistente IA', 'Assistant IA', 'KI-Assistent'],
   'Analisi': ['Analysis', 'Análisis', 'Analyse', 'Analyse'],
+  'Le analisi con JSON valido vengono salvate automaticamente e puoi rileggerle qui.': ['Analyses with valid JSON are saved automatically and can be read here.', 'Los análisis con JSON válido se guardan automáticamente y puedes consultarlos aquí.', 'Les analyses dont le JSON est valide sont enregistrées automatiquement et consultables ici.', 'Analysen mit gültigem JSON werden automatisch gespeichert und können hier nachgelesen werden.'],
+  'Per rifare l’analisi scegli un modello e premi Avvia l’analisi. I risultati precedenti restano disponibili.': ['To run the analysis again, choose a model and select Start analysis. Previous results remain available.', 'Para repetir el análisis, elige un modelo y pulsa Iniciar análisis. Los resultados anteriores siguen disponibles.', 'Pour refaire l’analyse, choisissez un modèle et cliquez sur Lancer l’analyse. Les résultats précédents restent disponibles.', 'Um die Analyse zu wiederholen, wähle ein Modell und klicke auf Analyse starten. Frühere Ergebnisse bleiben verfügbar.'],
   'Poesia': ['Poem', 'Poema', 'Poème', 'Gedicht'],
   'Traduzione': ['Translation', 'Traducción', 'Traduction', 'Übersetzung'],
   'Costi': ['Costs', 'Costes', 'Coûts', 'Kosten'],
@@ -64,6 +66,7 @@ export const AI_DICTIONARY: Record<string, Variants> = {
   'Scarta': ['Discard', 'Descartar', 'Écarter', 'Verwerfen'],
   'Esporta il file JSON': ['Export the JSON file', 'Exportar el archivo JSON', 'Exporter le fichier JSON', 'JSON-Datei exportieren'],
   'Approvata': ['Approved', 'Aprobado', 'Approuvée', 'Freigegeben'],
+  'Approvata automaticamente': ['Automatically approved', 'Aprobada automáticamente', 'Approuvée automatiquement', 'Automatisch freigegeben'],
   'Salvato nell’opera': ['Saved to the artwork', 'Guardado en la obra', 'Enregistré dans l’œuvre', 'Im Werk gespeichert'],
   'Scartato': ['Discarded', 'Descartado', 'Écarté', 'Verworfen'],
   'Salvato': ['Saved', 'Guardado', 'Enregistré', 'Gespeichert'],

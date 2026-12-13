@@ -139,10 +139,10 @@ fn render_csv(conn: &Connection, kind: &str) -> Result<String, String> {
     // carries its date; no historic record is silently omitted.
     let (header, query) = match kind {
         "artworks" => (
-            "artwork_id;code;title;year;technique;support;width_cm;height_cm;depth_cm;description;location;status;image_path;created_at;updated_at;signed;final_varnish;framed;artist_coefficient_override;fixed_price_cents;title_en;description_en;translations_json;work_hours;hourly_rate_override_cents;price_method;is_sculpture",
+            "artwork_id;code;title;year;technique;support;width_cm;height_cm;depth_cm;description;location;status;image_path;created_at;updated_at;signed;final_varnish;framed;artist_coefficient_override;fixed_price_cents;title_en;description_en;translations_json;work_hours;hourly_rate_override_cents;price_method;is_sculpture;original_language;technique_en;support_en;texts_json",
             "SELECT id,code,title,year,technique,support,width_cm,height_cm,depth_cm,
                     description,location,status,image_path,created_at,updated_at,signed,final_varnish,framed,artist_coefficient_override,fixed_price_cents,title_en,description_en,
-                    COALESCE((SELECT json_group_array(json_object('language',t.language,'title',t.title,'description',t.description)) FROM artwork_translations t WHERE t.artwork_id=artworks.id),'[]'),work_hours,hourly_rate_override_cents,price_method,is_sculpture
+                    COALESCE((SELECT json_group_array(json_object('language',t.language,'title',t.title,'description',t.description)) FROM artwork_translations t WHERE t.artwork_id=artworks.id),'[]'),work_hours,hourly_rate_override_cents,price_method,is_sculpture,original_language,technique_en,support_en
              FROM artworks ORDER BY code COLLATE NOCASE,id"
         ),
         "gallery" => (
@@ -276,6 +276,12 @@ fn render_csv(conn: &Connection, kind: &str) -> Result<String, String> {
                     return Err("Il registro contiene un tipo SQLite non previsto".into());
                 }
             }
+        }
+        if kind == "artworks" {
+            let id: String = row.get(0).map_err(error)?;
+            let texts = serde_json::to_string(&crate::ai_studio::texts(conn, &id)?).map_err(error)?;
+            out.push(';');
+            append_text_cell(&mut out, &texts);
         }
         out.push_str("\r\n");
     }
@@ -780,8 +786,9 @@ seconda riga','t','t')", []).unwrap();
         let conn = db.conn.lock().unwrap();
         conn.execute("INSERT INTO artworks(id,code,title,width_cm,height_cm,status,image_path,created_at,updated_at)
             VALUES('art','=OP-1','Titolo attuale',12.5,9.25,'available','media/art.jpg','t','t')", []).unwrap();
-        conn.execute("UPDATE artworks SET title_en='Landscape',description_en='English description' WHERE id='art'", []).unwrap();
+        conn.execute("UPDATE artworks SET title_en='Landscape',description_en='English description',original_language='it',technique_en='Oil' WHERE id='art'", []).unwrap();
         conn.execute("INSERT INTO artwork_translations(artwork_id,language,title,description) VALUES('art','fr','Paysage','Texte')", []).unwrap();
+        conn.execute("INSERT INTO artwork_texts(artwork_id,language,subtitle,updated_at) VALUES('art','en','An English subtitle','t')", []).unwrap();
         conn.execute("INSERT INTO collectors(id,name,email,created_at,updated_at)
             VALUES('person','  @formula','person@example.test','t','t')", []).unwrap();
         conn.execute(r#"INSERT INTO certificates(id,artwork_id,serial,issued_at,artist_name,snapshot_json,created_at)
@@ -803,8 +810,9 @@ seconda riga','t','t')", []).unwrap();
         assert!(certificates.contains("\"'+ARTIST\""));
         assert!(certificates.lines().next().unwrap().ends_with(";language;issued_place;declarant_name"));
         let artworks = render_csv(&conn, "artworks").unwrap();
-        assert!(artworks.lines().next().unwrap().ends_with(";artist_coefficient_override;fixed_price_cents;title_en;description_en;translations_json;work_hours;hourly_rate_override_cents;price_method;is_sculpture"), "{artworks}");
+        assert!(artworks.lines().next().unwrap().ends_with(";is_sculpture;original_language;technique_en;support_en;texts_json"), "{artworks}");
         assert!(artworks.contains("Landscape") && artworks.contains("English description") && artworks.contains("Paysage"));
+        assert!(artworks.contains("Oil") && artworks.contains("An English subtitle"));
         assert!(certificates.contains("\"{\"\"title\"\":\"\"Titolo originario\"\"}\""));
     }
 

@@ -1,5 +1,8 @@
 import { WINNER_BODY_MAX, WINNER_BODY_MIN, WINNER_MODES, WINNER_SUBJECT_MAX, type WinnerMode } from './auction-winner-email';
 import { validateAuctionArtworkIdentity } from './auction-artwork-identity';
+import { isAuctionCurrency, type AuctionCurrency } from './auction-currency';
+import { auctionVideoUrl, deliveryTerms, type DeliveryDraft } from './auction-public-details';
+import { publicAuctionTranslations, type AuctionTranslationsDraft } from './auction-translations';
 
 /** Payment policy used by published auctions. */
 export type IfUnpaid = 'second_bidder' | 'cancel_sale';
@@ -23,12 +26,19 @@ export interface AuctionDraft {
   endsAt: string;
   startingAmount: number | null;
   minimumIncrementAmount: number | null;
+  /** Older drafts do not have a currency and remain denominated in euros. */
+  currency?: AuctionCurrency;
+  videoUrl?: string;
+  delivery?: DeliveryDraft;
+  localized?: AuctionTranslationsDraft;
   /** Optional reserve price in cents (Gestionale Opere). */
   reserveAmount?: number | null;
   /** The artist's e-mail: it receives the winner's details, and the replies to the custom winner e-mail. */
   artistEmail?: string;
+  artistLocale?: 'it' | 'en' | 'es' | 'fr';
   /** How the winner is reached after closing (owner decision, 27 November 2026). */
   winnerMode?: WinnerMode;
+  winnerAutomatic?: boolean;
   winnerSubject?: string;
   winnerBody?: string;
   paymentDays?: number | null;
@@ -129,7 +139,7 @@ export interface PreparedPreview {
 export function newAuctionDraft(artwork: { id: string; title: string; status: string }): AuctionDraft {
   if (!artwork.id || artwork.status !== 'available') throw new Error('artwork_not_available');
   return { artworkId: artwork.id, title: artwork.title, description: '',
-    startsAt: '', endsAt: '', startingAmount: null, minimumIncrementAmount: null, reserveAmount: null,
+    startsAt: '', endsAt: '', startingAmount: null, minimumIncrementAmount: null, reserveAmount: null, currency: 'EUR',
     artistEmail: '', winnerMode: 'contact_privately', winnerSubject: '', winnerBody: '',
     paymentDays: PAYMENT_DAYS_DEFAULT, ifUnpaid: 'second_bidder' };
 }
@@ -156,16 +166,20 @@ const ADDRESS = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9
 export function winnerTerms(draft: AuctionDraft) {
   const email = (draft.artistEmail ?? '').trim();
   if (email.length > 254 || !ADDRESS.test(email)) throw new Error('invalid_artist_email');
+  const locale = draft.artistLocale;
+  if (locale !== undefined && !['it','en','es','fr'].includes(locale)) throw new Error('invalid_terms');
+  const common = {artistEmail:email.toLowerCase(), ...(locale ? {artistLocale:locale} : {})};
   const mode = draft.winnerMode ?? 'contact_privately';
   if (!WINNER_MODES.includes(mode)) throw new Error('invalid_terms');
-  if (mode === 'contact_privately') return { artistEmail: email.toLowerCase(), winner: { mode } };
+  if (mode === 'contact_privately') return { ...common, winner: { mode } };
+  if (draft.winnerAutomatic === true) return { ...common, winner: {mode, automatic:true} };
   const subject = (draft.winnerSubject ?? '').trim();
   if (subject.length < 3 || subject.length > WINNER_SUBJECT_MAX || /[\u0000-\u001f\u007f]/.test(subject)) throw new Error('invalid_winner_subject');
   const body = (draft.winnerBody ?? '').replace(/\r\n?/g, '\n').trim();
   if (body.length < WINNER_BODY_MIN || body.length > WINNER_BODY_MAX || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(body)) {
     throw new Error('invalid_winner_body');
   }
-  return { artistEmail: email.toLowerCase(), winner: { mode, subject, body } };
+  return { ...common, winner: { mode, subject, body } };
 }
 
 /** Whole payment days and the outcome when the winner does not pay. */
@@ -198,24 +212,30 @@ export function preparePreview(draft: AuctionDraft, tenantId: string, idempotenc
     throw new Error('invalid_schedule');
   }
   const startingAmount = cents(draft.startingAmount);
+  const currency = draft.currency ?? 'EUR';
+  if (!isAuctionCurrency(currency)) throw new Error('invalid_auction_currency');
   const reserve = draft.reserveAmount === null || draft.reserveAmount === undefined ? null : cents(draft.reserveAmount);
-  const terms = { ...winnerTerms(draft), payment: paymentTerms(draft), ...(draft.test === true ? { test: true } : {}) };
+  const terms = { ...winnerTerms(draft), payment: paymentTerms(draft), ...deliveryTerms(draft.delivery), ...(draft.test === true ? { test: true } : {}) };
+  const videoUrl = auctionVideoUrl(draft.videoUrl);
   if (media && !/^[a-f0-9]{64}$/.test(media.mainImageId)) throw new Error('image_required');
   if (media?.galleryImageIds && (media.galleryImageIds.length > MAX_AUCTION_GALLERY
       || media.galleryImageIds.some(id => !/^[a-f0-9]{64}$/.test(id))
       || new Set([media.mainImageId, ...media.galleryImageIds]).size !== media.galleryImageIds.length + 1)) throw new Error('image_required');
   const artwork = media?.artwork ? Object.fromEntries(Object.entries(media.artwork).filter(([, v]) => v !== null)) : null;
-  const titleEn = publicAuctionTitleEn(media?.titleEn);
+  const localizedContent = publicAuctionTranslations(draft.localized);
+  const titleEn = draft.localized?.sourceLanguage === 'en' ? null : publicAuctionTitleEn(localizedContent?.translations.en?.title ?? media?.titleEn);
   const auctionId = `auc-${idempotencyKey}`;
   // Explicit allowlist: never spread the draft or the artwork into a network payload.
-  // In this endpoint the server expects epoch milliseconds (UTC) and cents; currency is always EUR.
+  // The server expects epoch milliseconds (UTC) and amounts in hundredths of the selected currency.
   // Anti-sniping (2 + 2 minutes) is applied by the server.
   const body = JSON.stringify({
     auction: { id: auctionId, tenantId, startsAt: start, endsAt: end,
       startingAmount, incrementAmount: cents(draft.minimumIncrementAmount), ...(reserve === null ? {} : { reserveAmount: reserve }) },
-    details: { title: draft.title.trim(), description: draft.description.trim(), ...(titleEn ? { titleEn } : {}) },
+    details: { title: draft.title.trim(), description: draft.description.trim(), ...(currency !== 'EUR' ? { currency } : {}),
+      ...(titleEn ? { titleEn } : {}), ...(localizedContent ? {localizedContent} : {}) },
     ...(identity ? {localArtworkId:identity.localId,...(identity.onlineId ? {studioArtworkId:identity.onlineId} : {})} : {}),
     terms,
+    ...(videoUrl ? { videoUrl } : {}),
     ...(personalSite ? { personalSite: { site: personalSite.slug, alsoRepertica: personalSite.alsoRepertica } } : {}),
     ...(media ? { images: { main: media.mainImageId, ...(media.galleryImageIds?.length ? { gallery: media.galleryImageIds } : {}) },
       ...(artwork && Object.keys(artwork).length ? { artwork } : {}) } : {}),
@@ -234,23 +254,41 @@ export interface ReviewRow { readonly field: string; readonly value: string }
 export function reviewRows(draft: AuctionDraft, now: number = Date.now(), artwork: PublicArtwork | null = null,
   archiveTitleEn?: string | null): ReviewRow[] {
   const prepared = preparePreview(draft, 'review-offline', 'review-offline-0123456789', now);
-  const titleEn = publicAuctionTitleEn(archiveTitleEn);
+  const localized = publicAuctionTranslations(draft.localized);
+  const titleEn = draft.localized?.sourceLanguage === 'en' ? null : publicAuctionTitleEn(localized?.translations.en?.title ?? archiveTitleEn);
+  const video = auctionVideoUrl(draft.videoUrl);
+  const delivery = draft.delivery;
   const body = JSON.parse(prepared.body) as { auction: Record<string, number | string>; details: Record<string, string>;
-    terms: { artistEmail: string; winner: { mode: WinnerMode; subject?: string; body?: string }; payment: { windowHours: number; ifUnpaid: IfUnpaid }; test?: boolean } };
+    terms: { artistEmail: string; artistLocale?: string; winner: { mode: WinnerMode; automatic?: boolean; subject?: string; body?: string }; payment: { windowHours: number; ifUnpaid: IfUnpaid }; test?: boolean } };
   // Exactly the fields of the request; tenant and generated id are assigned at sign-in / send time.
   return [
     { field: 'title', value: body.details['title'] },
     ...(titleEn ? [{ field: 'titleEn', value: titleEn }] : []),
     { field: 'description', value: body.details['description'] },
+    ...(localized?.sourceLanguage ? [{field:'sourceLanguage', value:localized.sourceLanguage}] : []),
+    ...Object.entries(localized?.translations ?? {}).flatMap(([lang, entry]) => [
+      ...(entry?.title && lang !== 'en' ? [{field:`title_${lang}`,value:entry.title}] : []),
+      ...(entry?.description ? [{field:`description_${lang}`,value:entry.description}] : []),
+    ]),
     { field: 'startsAt', value: new Date(body.auction['startsAt'] as number).toISOString() },
     { field: 'endsAt', value: new Date(body.auction['endsAt'] as number).toISOString() },
     { field: 'startingAmount', value: String(body.auction['startingAmount']) },
     { field: 'minimumIncrementAmount', value: String(body.auction['incrementAmount']) },
     ...(body.auction['reserveAmount'] === undefined ? [] : [{ field: 'reserveAmount', value: String(body.auction['reserveAmount']) }]),
-    { field: 'currency', value: 'EUR' },
+    { field: 'currency', value: draft.currency ?? 'EUR' },
+    ...(video ? [{ field: 'videoUrl', value: video }] : []),
+    ...(delivery?.mode ? [{ field: 'shippingMode', value: delivery.mode }] : []),
+    ...(delivery?.mode === 'countries' ? [{ field: 'shippingCountries', value: delivery.countries.join(', ') }] : []),
+    ...(delivery?.mode && delivery.pickup ? [{ field: 'pickup', value: 'true' }] : []),
+    ...(delivery?.originCountry ? [{ field: 'origin', value: [delivery.originCity.trim(), delivery.originCountry].filter(Boolean).join(', ') }] : []),
+    ...(delivery?.estimateMin.trim() ? [{ field: 'shippingEstimate', value: delivery.estimateMin.trim() + (delivery.estimateMax.trim() ? ' – ' + delivery.estimateMax.trim() : '') + ' ' + (draft.currency ?? 'EUR') }] : []),
+    ...(delivery?.contact.trim() ? [{ field: 'publicContact', value: delivery.contact.trim() }] : []),
+    ...(delivery?.paymentMethods.length || delivery?.otherPaymentMethods.trim() ? [{ field: 'paymentMethods', value: [...delivery.paymentMethods, delivery.otherPaymentMethods.trim()].filter(Boolean).join(', ') }] : []),
     { field: 'artistEmail', value: body.terms.artistEmail },
+    ...(body.terms.artistLocale ? [{field:'artistLocale', value:body.terms.artistLocale}] : []),
     { field: 'winnerMode', value: body.terms.winner.mode },
-    ...(body.terms.winner.mode === 'custom_email' ? [{ field: 'winnerSubject', value: body.terms.winner.subject ?? '' },
+    ...(body.terms.winner.automatic ? [{field:'winnerAutomatic', value:'true'}] : []),
+    ...(body.terms.winner.mode === 'custom_email' && !body.terms.winner.automatic ? [{ field: 'winnerSubject', value: body.terms.winner.subject ?? '' },
       { field: 'winnerBody', value: body.terms.winner.body ?? '' }] : []),
     { field: 'paymentDays', value: String(body.terms.payment.windowHours / 24) },
     { field: 'ifUnpaid', value: body.terms.payment.ifUnpaid },

@@ -42,7 +42,7 @@ test('publication binds a local archive UUID and an optional verified-online ref
 
 test('offline draft selects exactly one available work and excludes private defaults', () => {
   assert.deepEqual(newAuctionDraft(artwork), { artworkId: artwork.id, title: artwork.title,
-    description: '', startsAt: '', endsAt: '', startingAmount: null, minimumIncrementAmount: null, reserveAmount: null,
+    description: '', startsAt: '', endsAt: '', startingAmount: null, minimumIncrementAmount: null, reserveAmount: null, currency: 'EUR',
     artistEmail: '', winnerMode: 'contact_privately', winnerSubject: '', winnerBody: '', paymentDays: 7, ifUnpaid: 'second_bidder' });
   for (const status of ['sold', 'reserved', 'archived']) {
     assert.throws(() => newAuctionDraft({ ...artwork, status }), /artwork_not_available/);

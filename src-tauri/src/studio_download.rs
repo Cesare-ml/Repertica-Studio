@@ -1,18 +1,15 @@
 //! One-way import from the artist's authenticated Studio Online archive.
-use crate::{archive_code, commands, db::Database, imaging, media};
+use crate::{archive_code, commands, db::Database, imaging};
 use chrono::Utc;
-use reqwest::{Client, Response, StatusCode};
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use reqwest::{Response, StatusCode};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::time::Duration;
-use tauri::{Emitter, Manager, State};
+use tauri::State;
 use uuid::Uuid;
 
-const STUDIO: &str = "https://studio.repertica.com/api";
 const MAX_COVER_BYTES: usize = 12 * 1024 * 1024;
-const LIST_BYTES: usize = 32 * 1024 * 1024;
 const TABLE: &str = "CREATE TABLE IF NOT EXISTS studio_online_downloads (
     owner_id INTEGER NOT NULL, online_id INTEGER NOT NULL,
     artwork_id TEXT NOT NULL UNIQUE REFERENCES artworks(id) ON DELETE CASCADE,
@@ -67,22 +64,9 @@ pub fn auction_artwork_identity(db:State<'_,Database>,artwork_id:String)->Result
     resolve_auction_artwork_identity(&conn,&artwork_id)
 }
 
-#[derive(Serialize, Default)]
-pub struct DownloadReport {
-    pub added: usize,
-    pub updated: usize,
-    pub unchanged: usize,
-    pub conflicts: usize,
-    pub failed: usize,
-    pub incomplete: bool,
-}
-#[derive(Clone, Serialize)]
-struct Progress {
-    done: usize,
-    total: usize,
-}
+pub(crate) mod automatic;
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Work {
     id: i64,
     code: Option<String>,
@@ -138,9 +122,9 @@ impl Work {
             year: number(&value["anno_realizzazione"])
                 .filter(|v| *v <= 9999)
                 .map(|v| v.to_string()),
-            technique: field(&value["tecnica"], 240),
-            support: field(&value["supporto"], 240),
-            description: field(&value["descrizione"], 20000),
+            technique: field(&value["tecnica"], 300),
+            support: field(&value["supporto"], 300),
+            description: field(&value["descrizione"], 40000),
             width: size(&value["larghezza_cm"]),
             height: size(&value["altezza_cm"]),
             depth: size(&value["profondita_cm"]),
@@ -214,6 +198,7 @@ fn action(conn: &Connection, owner: i64, work: &Work, digest: &str) -> Result<Ac
     Ok(plan)
 }
 
+#[cfg(test)]
 fn apply(
     db: &Database,
     owner: i64,
@@ -221,33 +206,65 @@ fn apply(
     digest: &str,
     cover: Option<&[u8]>,
 ) -> Result<Action, String> {
-    let extension = if let Some(bytes) = cover {
-        if bytes.is_empty() || bytes.len() > MAX_COVER_BYTES {
-            return Err("invalid_cover".into());
-        }
-        let (extension, _) = commands::image_type(bytes).ok_or("invalid_cover")?;
-        imaging::dimensions(bytes).map_err(|_| "invalid_cover")?;
-        Some(extension)
-    } else {
-        None
-    };
+    let cover = Cover::downloaded(cover)?;
     let mut conn = db.conn.lock().map_err(|_| "archive_unavailable")?;
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(|_| "archive_write_failed")?;
     let plan = action(&tx, owner, work, digest)?;
+    let previous = retired_cover(&tx, &plan, &cover)?;
+    let saved = save_linked_work(db, tx, owner, work, digest, plan, cover)?;
+    if let Some(path) = previous {
+        crate::media::remove_file_unless_catalogued(&conn, &db.directory, &path);
+    }
+    Ok(saved)
+}
+
+enum Cover<'a> {
+    Local,
+    Online(Option<(&'a [u8], &'static str)>),
+}
+
+impl<'a> Cover<'a> {
+    fn downloaded(bytes: Option<&'a [u8]>) -> Result<Self, String> {
+        let Some(bytes) = bytes else { return Ok(Self::Online(None)); };
+        if bytes.is_empty() || bytes.len() > MAX_COVER_BYTES {
+            return Err("invalid_cover".into());
+        }
+        let (extension, _) = commands::image_type(bytes).ok_or("invalid_cover")?;
+        imaging::dimensions(bytes).map_err(|_| "invalid_cover")?;
+        Ok(Self::Online(Some((bytes, extension))))
+    }
+}
+
+fn retired_cover(conn: &Connection, plan: &Action, cover: &Cover<'_>) -> Result<Option<String>, String> {
+    if let (Action::Update(id, Some(path)), Cover::Online(_)) = (plan, cover) {
+        if !commands::image_used_by_certificate(conn, id, path)? {
+            return Ok(Some(path.clone()));
+        }
+    }
+    Ok(None)
+}
+
+fn save_linked_work(
+    db: &Database,
+    tx: Transaction<'_>,
+    owner: i64,
+    work: &Work,
+    digest: &str,
+    plan: Action,
+    cover: Cover<'_>,
+) -> Result<Action, String> {
     let (id, old) = match &plan {
         Action::New => (Uuid::new_v4().to_string(), None),
         Action::Update(id, old) => (id.clone(), old.clone()),
         Action::Same | Action::Conflict => return Ok(plan),
     };
-    let preserve = match old.as_deref() {
-        Some(path) => commands::image_used_by_certificate(&tx, &id, path)?,
-        None => false,
-    };
-    let relative = match (cover, extension) {
-        (Some(bytes), Some(ext)) => Some(commands::store_media(&db.directory, bytes, ext)?),
-        _ => None,
+    let keep_cover = matches!(cover, Cover::Local);
+    let relative = match cover {
+        Cover::Local => old.clone(),
+        Cover::Online(Some((bytes, ext))) => Some(commands::store_media(&db.directory, bytes, ext)?),
+        Cover::Online(None) => None,
     };
     let write = (|| -> Result<(), String> {
         let stamp = Utc::now().to_rfc3339();
@@ -260,35 +277,24 @@ fn apply(
                 params![id,code,work.title,stamp]).map_err(|_|"archive_write_failed")?;
         }
         tx.execute("UPDATE artworks SET code=COALESCE(?16,code), status=CASE WHEN EXISTS(SELECT 1 FROM sales WHERE artwork_id=?1) THEN status ELSE ?15 END, title=?2,year=?3,technique=?4,support=?5,description=?6,width_cm=?7,height_cm=?8,
-            depth_cm=?9,image_path=?10,image_media_id=NULL,signed=?11,framed=?12,final_varnish=?13,updated_at=?14,
+            depth_cm=?9,image_path=?10,image_media_id=CASE WHEN ?22 THEN image_media_id ELSE NULL END,signed=?11,framed=?12,final_varnish=?13,updated_at=?14,
             title_en=CASE WHEN ?17 THEN ?18 ELSE title_en END,description_en=CASE WHEN ?19 THEN ?20 ELSE description_en END,is_sculpture=COALESCE(?21,is_sculpture) WHERE id=?1",
-            params![id,work.title,work.year,work.technique,work.support,work.description,work.width,work.height,work.depth,relative,work.signed,work.framed,work.varnish,stamp,work.status,work.code,work.title_en.is_some(),work.title_en.as_ref().and_then(|v| v.as_deref()),work.description_en.is_some(),work.description_en.as_ref().and_then(|v| v.as_deref()),work.is_sculpture]).map_err(|_|"archive_write_failed")?;
+            params![id,work.title,work.year,work.technique,work.support,work.description,work.width,work.height,work.depth,relative,work.signed,work.framed,work.varnish,stamp,work.status,work.code,work.title_en.is_some(),work.title_en.as_ref().and_then(|v| v.as_deref()),work.description_en.is_some(),work.description_en.as_ref().and_then(|v| v.as_deref()),work.is_sculpture,keep_cover]).map_err(|_|"archive_write_failed")?;
         tx.execute("INSERT INTO studio_online_downloads(owner_id,online_id,artwork_id,source_digest,local_stamp,local_image)
             VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(owner_id,online_id) DO UPDATE SET
             source_digest=excluded.source_digest,local_stamp=excluded.local_stamp,local_image=excluded.local_image",
             params![owner,work.id,id,digest,stamp,relative]).map_err(|_|"archive_write_failed")?;
+        crate::imported_details::sync_translations_from_artwork(&tx, &id)?;
         tx.commit().map_err(|_| "archive_write_failed")?;
         Ok(())
     })();
     if let Err(e) = write {
-        if let Some(path) = &relative {
+        if let Some(path) = relative.as_ref().filter(|_| !keep_cover) {
             let _ = std::fs::remove_file(db.directory.join(path));
         }
         return Err(e);
     }
-    if let Some(path) = old.filter(|_| !preserve) {
-        media::remove_file_unless_catalogued(&conn, &db.directory, &path);
-    }
     Ok(plan)
-}
-
-fn prepare_cover(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-    if bytes.len() <= MAX_COVER_BYTES {
-        return Ok(bytes);
-    }
-    imaging::export(&bytes, false, 86, Some(2400), Some(2400))
-        .map(|encoded| encoded.bytes)
-        .map_err(|_| "invalid_cover".into())
 }
 
 async fn body(mut response: Response, limit: usize) -> Result<Vec<u8>, String> {
@@ -313,134 +319,6 @@ async fn body(mut response: Response, limit: usize) -> Result<Vec<u8>, String> {
 async fn read_json(request: reqwest::RequestBuilder, limit: usize) -> Result<Value, String> {
     let response = request.send().await.map_err(|_| "studio_network")?;
     serde_json::from_slice(&body(response, limit).await?).map_err(|_| "studio_response".into())
-}
-
-#[tauri::command]
-pub async fn download_studio_artworks(
-    app: tauri::AppHandle,
-    email: String,
-    password: String,
-) -> Result<DownloadReport, String> {
-    if email.trim().is_empty() || email.len() > 254 || password.is_empty() || password.len() > 512 {
-        return Err("studio_sign_in".into());
-    }
-    crate::auction_online::crypto_provider();
-    let client = Client::builder()
-        .https_only(true)
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(45))
-        .user_agent(concat!("ReperticaStudio/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|_| "studio_network")?;
-    let db = app.state::<Database>();
-    download(&db, &client, STUDIO, email, password, |done, total| {
-        let _ = app.emit("studio-download-progress", Progress { done, total });
-    })
-    .await
-}
-
-async fn download(
-    db: &Database,
-    client: &Client,
-    base: &str,
-    email: String,
-    password: String,
-    progress: impl Fn(usize, usize),
-) -> Result<DownloadReport, String> {
-    let login = client
-        .post(format!("{base}/auth/login"))
-        .header("Content-Type", "application/json")
-        .body(
-            serde_json::to_vec(&json!({"email":email.trim(),"password":password}))
-                .map_err(|_| "studio_sign_in")?,
-        );
-    drop(password);
-    let auth = read_json(login, 65536).await?;
-    let token = auth["accessToken"]
-        .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 16384)
-        .ok_or("studio_sign_in")?;
-    let get = |path: &str| client.get(format!("{base}/{path}")).bearer_auth(token);
-    let account = read_json(get("auth/user"), 65536).await?;
-    let owner = number(&account["id"]).ok_or("studio_sign_in")?;
-    let catalog = read_json(get("opere"), LIST_BYTES).await?;
-    let rows = catalog.as_array().ok_or("studio_response")?;
-    db.conn
-        .lock()
-        .map_err(|_| "archive_unavailable")?
-        .execute_batch(TABLE)
-        .map_err(|_| "archive_write_failed")?;
-    let mut report = DownloadReport::default();
-    for (n, row) in rows.iter().enumerate() {
-        progress(n, rows.len());
-        let Some(work) = Work::read(row, owner) else {
-            if number(&row["id_utente_proprietario"]) == Some(owner) {
-                report.failed += 1;
-            }
-            continue;
-        };
-        let digest = work.digest()?;
-        let planned = action(
-            &*db.conn.lock().map_err(|_| "archive_unavailable")?,
-            owner,
-            &work,
-            &digest,
-        )?;
-        match planned {
-            Action::Same => {
-                report.unchanged += 1;
-                continue;
-            }
-            Action::Conflict => {
-                report.conflicts += 1;
-                continue;
-            }
-            _ => {}
-        }
-        let cover = if let Some(media_id) = work.cover {
-            let request = get(&format!("media/{media_id}/download?version=current"));
-            let response = match request.send().await {
-                Ok(r) => r,
-                Err(_) => {
-                    report.incomplete = true;
-                    break;
-                }
-            };
-            match body(response, 64 * 1024 * 1024)
-                .await
-                .and_then(prepare_cover)
-            {
-                Ok(bytes) => Some(bytes),
-                Err(e)
-                    if matches!(
-                        e.as_str(),
-                        "studio_sign_in" | "studio_rate" | "studio_network"
-                    ) =>
-                {
-                    report.incomplete = true;
-                    break;
-                }
-                Err(_) => {
-                    report.failed += 1;
-                    continue;
-                }
-            }
-        } else {
-            None
-        };
-        match apply(db, owner, &work, &digest, cover.as_deref()) {
-            Ok(Action::New) => report.added += 1,
-            Ok(Action::Update(..)) => report.updated += 1,
-            Ok(Action::Conflict) => report.conflicts += 1,
-            Ok(Action::Same) => report.unchanged += 1,
-            Err(_) => report.failed += 1,
-        }
-    }
-    if !report.incomplete {
-        progress(rows.len(), rows.len());
-    }
-    Ok(report)
 }
 
 #[cfg(test)]

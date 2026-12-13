@@ -15,6 +15,10 @@
 
 Il pilota riusa il permesso di collaudo delle aste. Il server verifica l’identità e restituisce `canTestAuctions` da `GET /api/artist/test-capability`. Serve il valore booleano vero. La configurazione attuale di questo controllo supporta un solo soggetto. Nessun indirizzo email o elenco di account viene inserito nel client. L’accesso standard a Studio non cambia. Prima di ampliare il gruppo, introdurre un permesso indipendente per la pubblicazione.
 
+### Permessi MCP e chiave del sito
+
+Si può usare Codex con il connettore MCP integrato per progettare la grafica del portfolio a partire dai dati espressamente autorizzati. Verificare le categorie e i campi accessibili prima di condividere dati con un assistente. Se si approvano modifiche MCP a campi già pubblicati, la sincronizzazione successiva può riportarle sul sito. Il pilota non espone al connettore i comandi di pubblicazione né le chiavi. Non incollare il segreto in chat o nel codice del sito. Se si usa il pannello privato di prova, copiare la chiave una sola volta in Studio. Alla scadenza o dopo la sostituzione scollegare e ricollegare la stessa origine con la nuova chiave, senza cambiare archivio o account.
+
 ### Percorso di prova
 
 1. Predisporre un ambiente HTTPS separato con il protocollo v1 descritto sotto, una chiave dedicata e dati fittizi. Tenere il bucket delle foto privato. Il catalogo del sito è pubblico per chi può raggiungere il dominio. Il permesso tester protegge i comandi di Studio. Per un sito riservato occorre limitare anche l’accesso all’origine.
@@ -45,6 +49,10 @@ Run `npm run tauri:dev` in an isolated OS profile with the usual Studio dependen
 Confirm the exact origin before sharing the site key. In the archive, review one work and select any optional fields intentionally. The default includes the cover, title and available year, technique, support and dimensions. Description, fixed EUR price, availability, five extra photos with captions and translations remain off until selected. Review free text for personal data. The app automatically syncs future changes to selected fields. Test an edit, interruption, restart, late reply and withdrawal with sample data. Check for 404 responses on the page, API and old media links after confirmation.
 
 Disconnecting stops sync and removes the local key. It leaves existing publications online. Withdraw works first. Revoking tester permission does not revoke the separate website key. Rotate the site secret if necessary. Keep the media bucket private. Anyone with access to the origin can browse the sample portfolio. Restrict the origin separately for private testing.
+
+### MCP permissions and website keys
+
+Use the built-in MCP connector with Codex to design a portfolio from explicitly authorized data. Review the allowed categories and fields before sharing information with an assistant. Approved MCP changes to already published fields can sync on the next update. The pilot keeps publishing commands and credentials outside MCP. Never paste a key into chat or website code. When using the private pilot panel, copy the one-time secret into Studio. After expiration or rotation, disconnect and reconnect the same origin with the new key, keeping the same account and archive.
 
 ### Public collections
 

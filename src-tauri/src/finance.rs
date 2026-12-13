@@ -50,6 +50,13 @@ pub struct StudioSettings {
 fn notifications_on() -> bool { true }
 fn coefficient_method() -> String { crate::labor_time::METHOD_COEFFICIENT.into() }
 fn labor_time_on() -> bool { true }
+fn validate_ui_language(language: Option<&str>) -> Result<(), String> {
+    if language.is_some_and(|lang| !["it", "en", "es", "fr", "de"].contains(&lang)) {
+        return Err("Unsupported language code".into());
+    }
+    Ok(())
+}
+
 fn valid_settings(s: &StudioSettings) -> Result<(),String> {
     if !s.artist_coefficient.is_finite() || s.artist_coefficient <= 0.0 || s.artist_coefficient > 100000.0 {
         return Err("Artist coefficient must be positive".into());
@@ -67,9 +74,7 @@ fn valid_settings(s: &StudioSettings) -> Result<(),String> {
     if ![crate::labor_time::METHOD_COEFFICIENT, crate::labor_time::METHOD_TIME].contains(&s.price_method.as_str()) {
         return Err("Unsupported price method".into());
     }
-    if s.ui_language.as_ref().is_some_and(|lang| !["it","en","es","fr","de"].contains(&lang.as_str())) {
-        return Err("Unsupported language code".into());
-    }
+    validate_ui_language(s.ui_language.as_deref())?;
     if s.treasury_start_date.as_ref().is_some_and(|date| !date_ok(date)) {
         return Err("Invalid treasury start date".into());
     }
@@ -88,6 +93,23 @@ pub fn get_studio_settings(db:State<'_,Database>) -> Result<StudioSettings,Strin
     let c=db.conn.lock().map_err(error)?;
     settings_tx(&c)
 }
+fn save_ui_language_core(db: &Database, language: Option<&str>) -> Result<(), String> {
+    validate_ui_language(language)?;
+    let mut conn = db.conn.lock().map_err(error)?;
+    let tx = conn.transaction().map_err(error)?;
+    let updated = tx.execute("UPDATE studio_settings SET ui_language=?1 WHERE singleton=1", [language]).map_err(error)?;
+    let stored: Option<String> = tx.query_row("SELECT ui_language FROM studio_settings WHERE singleton=1", [], |row| row.get(0)).map_err(error)?;
+    if updated != 1 || stored.as_deref() != language {
+        return Err("SQLite did not save studio settings; reload and retry".into());
+    }
+    tx.commit().map_err(error)
+}
+
+#[tauri::command]
+pub fn save_ui_language(db: State<'_, Database>, language: Option<String>) -> Result<(), String> {
+    save_ui_language_core(&db, language.as_deref())
+}
+
 // Persist certificate identity, price parameters and allocation defaults together.
 // SQLite files imported from another application can contain triggers that ignore
 // updates or silently rewrite values. Check the exact stored row before committing.
@@ -467,6 +489,24 @@ mod tests{
         assert_eq!(price_cents(Some(30.0), Some(40.0), 16, f64::NAN, Some(1.5), None), Some(28_800));
         assert_eq!(price_cents(Some(30.0), Some(40.0), 0, 1.0, None, None), Some(0));
     }
+    #[test]
+    fn each_ui_language_and_system_default_persist_without_overwriting_other_settings() {
+        let directory = tempfile::tempdir().unwrap();
+        let db = crate::db::open(directory.path().into()).unwrap();
+        let original = settings_tx(&db.conn.lock().unwrap()).unwrap();
+        let settings_with_language = [Some("en"), Some("it"), Some("fr"), Some("es"), Some("de"), None];
+        for language in settings_with_language {
+            save_ui_language_core(&db, language).unwrap();
+            let expected = StudioSettings { ui_language: language.map(String::from), ..original.clone() };
+            assert_eq!(settings_tx(&db.conn.lock().unwrap()).unwrap(), expected);
+        }
+        assert!(save_ui_language_core(&db, Some("fr-CA")).is_err());
+        save_ui_language_core(&db, Some("fr")).unwrap();
+        drop(db);
+        let db = crate::db::open(directory.path().into()).unwrap();
+        assert_eq!(settings_tx(&db.conn.lock().unwrap()).unwrap().ui_language.as_deref(), Some("fr"));
+    }
+
     #[test]
     fn ignored_studio_settings_write_is_reported_and_does_not_claim_success() {
         let dir = tempfile::tempdir().unwrap();
