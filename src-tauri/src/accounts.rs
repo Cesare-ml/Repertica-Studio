@@ -3,13 +3,13 @@
 //! Compatibility contract: the archive that existed before accounts is the *primary* account. It stays in the
 //! application data folder with the same files, schema, stored sign-in and interface preferences. Nothing new is
 //! written until a second account or a PIN is asked for. The other accounts live in a sibling folder
-//! (`<data folder>.accounts`), never inside the primary archive, because restoring a backup renames that folder.
+//! (`<data folder>.accounts`), never inside the primary archive, so backing up or restoring one touches no other.
 //!
 //! The application works on one account per run: switching restarts it, so no open connection, online session,
 //! mailbox figure or cached picture of one artist can reach another.
 //!
 //! The PIN closes the window and the assistants (MCP). It does not encrypt the files on disk.
-use crate::{backup, db, db::Database};
+use crate::{backup, db, db::Database, studio_download::automatic};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use chrono::Utc;
 use ring::{pbkdf2, rand::SecureRandom};
@@ -400,6 +400,19 @@ impl Accounts {
     }
     pub fn several(&self) -> bool {
         self.store.load().is_ok_and(|r| r.accounts.len() > 1)
+    }
+    /// One Repertica account belongs to one artist. Refuses an account another artist on this computer is signed in
+    /// with, or whose works another archive receives. `signed_in` reads an artist's stored sign-in: `None` is the
+    /// first account, as for the system vault.
+    pub(crate) fn claim_online_account(&self, online: i64, signed_in: impl Fn(Option<&str>) -> Option<i64>) -> Result<(), String> {
+        let registry = self.store.load()?;
+        for other in registry.accounts.iter().filter(|a| a.id != self.current) {
+            let scope = (other.id != PRIMARY).then_some(other.id.as_str());
+            if signed_in(scope) == Some(online) || automatic::bound_account(&self.store.archive(&other.id)) == Some(online) {
+                return Err(format!("online_account_taken:{}", other.name));
+            }
+        }
+        Ok(())
     }
     /// Name to show in the window title when there is more than one account.
     pub fn title_name(&self) -> Option<String> {

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createNativeConnection, nativeErrorCode, parseStatus, parseTestCapability } from '../src/app/auction-native.ts';
+import { createNativeConnection, nativeErrorCode, onlineAccountTakenText, parseStatus, parseTestCapability } from '../src/app/auction-native.ts';
 import { createArtistV1Transport } from '../src/app/auction-http-transport.ts';
 import { createAuctionManager } from '../src/app/auction-manager.ts';
 import { dropPublication, loadPublications, newIdempotencyKey, recordPublication } from '../src/app/auction-publications.ts';
@@ -93,6 +93,16 @@ test('a missing native side degrades to "not available", never to signed in', as
   await assert.rejects(connection.signIn(), /native_unavailable/);
   assert.equal(nativeErrorCode('auctions_not_available'), 'auctions_not_available');
   assert.equal(nativeErrorCode('Some <html> text'), 'native_unavailable');
+});
+
+test('a Repertica account held by another artist says whose it is', () => {
+  const code = 'online_account_taken:Ada Rossi';
+  assert.equal(nativeErrorCode(code), code);
+  const tr = key => key;
+  assert.match(onlineAccountTakenText(new Error(code), tr), /collegato all’artista: Ada Rossi\. Nel browser esci/);
+  assert.match(onlineAccountTakenText('online_account_taken:', tr), /Il mio studio/);
+  assert.equal(onlineAccountTakenText(new Error('oauth_denied'), tr), null);
+  assert.equal(nativeErrorCode('online_account_taken:a\nb'), 'native_unavailable');
 });
 
 test('opening management passes no URL or credentials from the webview and reports browser errors', async () => {

@@ -269,7 +269,7 @@ pub(crate) fn login_page(endpoints: &Endpoints) -> String {
 }
 
 /// The Studio login page: it authenticates the person and then redirects the browser to the loopback URI.
-pub(crate) fn login_url(endpoints: &Endpoints, redirect: &str, pkce: &Pkce) -> Result<String, String> {
+pub(crate) fn login_url(endpoints: &Endpoints, redirect: &str, pkce: &Pkce, choose_account: bool) -> Result<String, String> {
     let mut url = tauri::Url::parse(&login_page(endpoints)).map_err(|_| "oauth_unavailable".to_string())?;
     url.query_pairs_mut()
         .append_pair("client_id", CLIENT_ID)
@@ -277,6 +277,10 @@ pub(crate) fn login_url(endpoints: &Endpoints, redirect: &str, pkce: &Pkce) -> R
         .append_pair("state", &pkce.state)
         .append_pair("code_challenge", &pkce.challenge)
         .append_pair("code_challenge_method", "S256");
+    if choose_account {
+        // The page must not carry on by itself with whoever is already signed in there.
+        url.query_pairs_mut().append_pair("prompt", "select_account");
+    }
     Ok(url.into())
 }
 
@@ -749,8 +753,9 @@ impl Drop for SigningIn {
 
 /// The whole sign-in: loopback listener, PKCE, browser, single callback, code exchange, in-memory token.
 /// `open` shows the login page to the person (the system browser in the app, a simulated browser in tests).
+/// `claim` is given when there are several artists: it may refuse the online account that came back.
 pub(crate) async fn sign_in_flow(session: &AuctionSession, endpoints: &Endpoints, open: &(dyn Fn(&str) -> Result<(), String> + Sync),
-    timeout: Duration) -> Result<(), String> {
+    timeout: Duration, claim: Option<&(dyn Fn(i64) -> Result<(), String> + Sync)>) -> Result<(), String> {
     if session.signing_in.swap(true, Ordering::SeqCst) {
         return Err("sign_in_in_progress".into());
     }
@@ -761,7 +766,7 @@ pub(crate) async fn sign_in_flow(session: &AuctionSession, endpoints: &Endpoints
     let redirect = redirect_uri(port);
     let pkce = new_pkce()?;
     let key=crate::auction_device_session::DeviceKey::generate()?;
-    open(&login_url(endpoints, &redirect, &pkce)?)?;
+    open(&login_url(endpoints, &redirect, &pkce, claim.is_some())?)?;
     let state = pkce.state.clone();
     let generations = session.generation.clone();
     let code = tauri::async_runtime::spawn_blocking(move || {
@@ -772,6 +777,16 @@ pub(crate) async fn sign_in_flow(session: &AuctionSession, endpoints: &Endpoints
     let client = http_client(endpoints)?;
     let proof=key.proof(&format!("{}/api/identity/token",endpoints.studio))?;
     let (token,refresh) = exchange_code(&client, endpoints, &code, &redirect, &pkce.verifier,&proof).await?;
+    if let (Some(claim), Some(online)) = (claim, account_id(&token.value)) {
+        if let Err(refused) = claim(online) {
+            // Nothing is kept here; end the grant just created on the service as well.
+            if let Some(refresh_token) = refresh {
+                let credential = crate::auction_device_session::Credential { key, refresh_token };
+                let _ = device_grant(&client, endpoints, &credential, true).await;
+            }
+            return Err(refused);
+        }
+    }
     if !session.store_login(generation,token,&endpoints.studio,&key,refresh.as_deref())? {
         return Err("sign_in_cancelled".into());
     }
@@ -779,9 +794,15 @@ pub(crate) async fn sign_in_flow(session: &AuctionSession, endpoints: &Endpoints
 }
 
 #[tauri::command]
-pub async fn auction_sign_in(session: tauri::State<'_, AuctionSession>) -> Result<ConnectionStatus, String> {
+pub async fn auction_sign_in(session: tauri::State<'_, AuctionSession>, accounts: tauri::State<'_, crate::accounts::Accounts>)
+    -> Result<ConnectionStatus, String> {
     let endpoints = Endpoints::current().ok_or_else(|| "auctions_not_available".to_string())?;
-    sign_in_flow(&session, &endpoints, &open_login, LOGIN_TIMEOUT).await?;
+    let claim = |online: i64| accounts.claim_online_account(online, |artist| {
+        let stored = crate::auction_device_session::load_for(&endpoints.studio, artist).ok().flatten()?;
+        account_id(&stored.refresh_token)
+    });
+    let claim = accounts.several().then_some(&claim as &(dyn Fn(i64) -> Result<(), String> + Sync));
+    sign_in_flow(&session, &endpoints, &open_login, LOGIN_TIMEOUT, claim).await?;
     Ok(status_of(&session))
 }
 
@@ -973,7 +994,7 @@ mod tests {
     #[test]
     fn login_url_carries_exactly_the_provider_parameters() {
         let pkce = Pkce { verifier: "v".repeat(43), challenge: "c".repeat(43), state: "s".repeat(43) };
-        let url = tauri::Url::parse(&login_url(&Endpoints::production(), &redirect_uri(49152), &pkce).unwrap()).unwrap();
+        let url = tauri::Url::parse(&login_url(&Endpoints::production(), &redirect_uri(49152), &pkce, false).unwrap()).unwrap();
         assert_eq!(url.origin().ascii_serialization(), STUDIO_ORIGIN);
         assert_eq!(url.path(), "/id/login", "the provider page beside the Studio pilot");
         let pairs: Vec<(String, String)> = url.query_pairs().map(|(k, v)| (k.into(), v.into())).collect();
@@ -1341,6 +1362,43 @@ mod tests {
     }
 
     #[test]
+    fn with_several_artists_the_page_is_asked_which_account_to_use() {
+        let pkce = Pkce { verifier: "v".repeat(43), challenge: "c".repeat(43), state: "s".repeat(43) };
+        let url = login_url(&Endpoints::production(), &redirect_uri(49152), &pkce, true).unwrap();
+        assert!(url.ends_with("&prompt=select_account"), "{url}");
+    }
+
+    #[test]
+    fn an_account_refused_for_this_artist_leaves_no_session() {
+        let token = format!("aaa.{}.ccc", URL_SAFE_NO_PAD.encode(br#"{"sub":"repertica:7"}"#));
+        let body = format!(r#"{{"access_token":"{token}","token_type":"Bearer","expires_in":900,"scope":"profile"}}"#);
+        let answer = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        let (port, studio) = serve_once(Box::leak(answer.into_boxed_str()));
+        let endpoints = Endpoints { studio: format!("http://127.0.0.1:{port}"), auctions: "http://127.0.0.1:1".into() };
+        let browser = |login: &str| -> Result<(), String> {
+            let url = tauri::Url::parse(login).map_err(|e| e.to_string())?;
+            let query: std::collections::HashMap<String, String> = url.query_pairs().map(|(k, v)| (k.into(), v.into())).collect();
+            assert_eq!(query["prompt"], "select_account");
+            let redirect = tauri::Url::parse(&query["redirect_uri"]).unwrap();
+            let target = format!("{}?code={}&state={}", redirect.path(), "c".repeat(40), query["state"]);
+            let port = redirect.port().unwrap();
+            thread::spawn(move || get(port, &target));
+            Ok(())
+        };
+        let asked = Mutex::new(Vec::new());
+        let claim = |online: i64| {
+            asked.lock().unwrap().push(online);
+            Err("online_account_taken:Ada".to_string())
+        };
+        let session = AuctionSession::default();
+        let refused = tauri::async_runtime::block_on(sign_in_flow(&session, &endpoints, &browser, Duration::from_secs(10), Some(&claim)));
+        studio.join().unwrap();
+        assert_eq!(refused, Err("online_account_taken:Ada".into()));
+        assert_eq!(*asked.lock().unwrap(), [7]);
+        assert_eq!(session.bearer(), None);
+    }
+
+    #[test]
     fn full_sign_in_with_a_simulated_browser_then_an_artist_call() {
         let token_json = "{\"access_token\":\"aaa.bbb.ccc\",\"token_type\":\"Bearer\",\"expires_in\":900,\"scope\":\"profile\"}";
         assert_eq!(token_json.len(), 87);
@@ -1364,7 +1422,7 @@ mod tests {
             Ok(())
         };
         let session = AuctionSession::default();
-        tauri::async_runtime::block_on(sign_in_flow(&session, &endpoints, &browser, Duration::from_secs(10))).unwrap();
+        tauri::async_runtime::block_on(sign_in_flow(&session, &endpoints, &browser, Duration::from_secs(10), None)).unwrap();
         assert_eq!(session.bearer().as_deref(), Some("aaa.bbb.ccc"));
         assert_eq!(status_of(&session).signed_in, ONLINE_ENABLED, "the connection is usable only when the services are enabled");
 
@@ -1425,7 +1483,7 @@ mod tests {
             Ok(())
         };
         let session = AuctionSession::default();
-        tauri::async_runtime::block_on(sign_in_flow(&session, &endpoints, &browser, Duration::from_secs(20))).unwrap();
+        tauri::async_runtime::block_on(sign_in_flow(&session, &endpoints, &browser, Duration::from_secs(20), None)).unwrap();
         let bearer = session.bearer().expect("signed in");
         tauri::async_runtime::block_on(async {
             let client = http_client(&endpoints).unwrap();
