@@ -31,6 +31,11 @@ static PILOT: tokio::sync::Mutex<Option<Grant>> = tokio::sync::Mutex::const_new(
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Request {
     Status {},
+    #[cfg(not(feature = "site-lab"))]
+    Orders {
+        session: String,
+        command: OrderCommand,
+    },
     Connect {
         session: String,
         origin: String,
@@ -59,6 +64,8 @@ pub struct Snapshot {
     site_id: Option<String>,
     rows: Vec<Row>,
     error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shop: Option<Value>,
 }
 
 struct Grant {
@@ -138,6 +145,9 @@ struct Link {
     origin: String,
     site_id: String,
     token: String,
+    #[cfg(not(feature = "site-lab"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    orders_key: Option<String>,
 }
 
 impl Link {
@@ -432,6 +442,144 @@ async fn drain(
     issue.map_or(Ok(()), |e| Err(e.into()))
 }
 
+// The isolated portfolio lab has no commerce operations. Only the full debug
+// pilot can opt in. The new key is scoped to the same verified destination,
+// stored with the link in the OS keychain and never returned to the WebView.
+#[cfg(not(feature = "site-lab"))]
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase", deny_unknown_fields)]
+pub enum OrderCommand {
+    Connect { key: String },
+    Refresh {},
+    Page { before: i64 },
+    Disconnect {},
+}
+
+#[cfg(not(feature = "site-lab"))]
+fn inbox_page(
+    db: &Database,
+    scope: &str,
+    site: &Link,
+    before: i64,
+    fetched: Option<bool>,
+) -> Result<Value, String> {
+    let mut page = queue::with_queue(db, scope, |_, q| {
+        crate::shop_inbox::list(q, scope, before)
+    })?;
+    page["test"] = Value::Bool(true);
+    page["connected"] = Value::Bool(true);
+    page["siteId"] = Value::String(site.site_id.clone());
+    page["before"] = Value::from(before);
+    page["hasMore"] = Value::Bool(fetched.unwrap_or(false));
+    page["syncedAt"] = fetched
+        .map(|_| Value::from(chrono::Utc::now().timestamp_millis()))
+        .unwrap_or(Value::Null);
+    Ok(page)
+}
+
+#[cfg(not(feature = "site-lab"))]
+async fn receive_orders(
+    site: &Link,
+    key: &str,
+    grant: &Grant,
+    auth: &AuctionSession,
+    db: &Database,
+) -> Result<Value, String> {
+    use crate::shop_inbox as inbox;
+    if !valid_key(key) || key == site.token {
+        return Err("shop_key".into());
+    }
+    let scope = site.scope(grant);
+    let (after, last) = queue::with_queue(db, &scope, |_, q| {
+        Ok((inbox::cursor(q, &scope)?, inbox::last_order(q, &scope)?))
+    })?;
+    let client = transport(&site.origin).await?;
+    grant.verify(auth, db)?;
+    // A replaced site must never receive the separate orders credential.
+    if identify(&client, &site.origin, &site.token).await? != site.site_id {
+        return Err("shop_conflict".into());
+    }
+    grant.verify(auth, db)?;
+    let url = format!("{}/v1/studio/orders?cursor={after}", site.origin);
+    let mut request = client
+        .get(url)
+        .bearer_auth(key)
+        .header("Accept", "application/json")
+        .header("X-Catalog-Site", &site.site_id);
+    if let Some(order_id) = last {
+        request = request.header("X-Last-Order", order_id);
+    }
+    let mut reply = request.send().await.map_err(|_| NETWORK)?;
+    grant.verify(auth, db)?;
+    match reply.status().as_u16() {
+        200 => (),
+        401 | 403 | 404 => return Err("shop_key".into()),
+        409 => return Err("shop_conflict".into()),
+        429 | 500..=599 => return Err(NETWORK.into()),
+        _ => return Err("shop_invalid".into()),
+    }
+    let mut data = Vec::new();
+    while let Some(chunk) = reply.chunk().await.map_err(|_| NETWORK)? {
+        if data.len() + chunk.len() > 256 * 1024 {
+            return Err("shop_invalid".into());
+        }
+        data.extend_from_slice(&chunk);
+    }
+    grant.verify(auth, db)?;
+    // No archive connection or transaction is held across a network await.
+    // The cursor moves only with a fully validated and committed page.
+    let more = queue::with_queue(db, &scope, |_, q| {
+        if !grant.active(auth) {
+            return Err(CHANGED.into());
+        }
+        let more = inbox::apply(q, &scope, &site.site_id, after, &data)?;
+        if !grant.active(auth) {
+            return Err(CHANGED.into());
+        }
+        Ok(more)
+    })?;
+    grant.verify(auth, db)?;
+    inbox_page(db, &scope, site, 0, Some(more))
+}
+
+#[cfg(not(feature = "site-lab"))]
+async fn handle_orders(
+    command: OrderCommand,
+    site: &mut Link,
+    grant: &Grant,
+    auth: &AuctionSession,
+    db: &Database,
+) -> Result<Option<Value>, String> {
+    let page = match command {
+        OrderCommand::Connect { key } => {
+            if site.orders_key.is_some() {
+                return Err("shop_conflict".into());
+            }
+            let page = receive_orders(site, &key, grant, auth, db).await?;
+            site.orders_key = Some(key);
+            Some(page)
+        }
+        OrderCommand::Disconnect {} => {
+            site.orders_key = None;
+            None
+        }
+        OrderCommand::Refresh {} => {
+            let key = site.orders_key.as_deref().ok_or("shop_key")?;
+            return receive_orders(site, key, grant, auth, db).await.map(Some);
+        }
+        OrderCommand::Page { before } => {
+            if site.orders_key.is_none() {
+                return Err("shop_key".into());
+            }
+            return inbox_page(db, &site.scope(grant), site, before, None).map(Some);
+        }
+    };
+    grant.verify(auth, db)?;
+    let json = serde_json::to_string(site).map_err(|_| STORAGE)?;
+    grant.vault()?.set_password(&json).map_err(|_| STORAGE)?;
+    Ok(page)
+}
+
 fn nonce() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
@@ -454,6 +602,8 @@ pub async fn site_pilot(app: tauri::AppHandle, request: Request) -> Result<Snaps
     }
     let expected = match &request {
         Request::Status {} => None,
+        #[cfg(not(feature = "site-lab"))]
+        Request::Orders { session, .. } => Some(session),
         Request::Sync { session }
         | Request::Connect { session, .. }
         | Request::Disconnect { session }
@@ -468,10 +618,16 @@ pub async fn site_pilot(app: tauri::AppHandle, request: Request) -> Result<Snaps
     }
     // Local intent and local disconnection are available briefly while offline.
     // Never transfer anything under a cached tester grant alone.
-    if matches!(
+    let remote = matches!(
         request,
         Request::Status {} | Request::Sync { .. } | Request::Connect { .. }
-    ) {
+    );
+    #[cfg(not(feature = "site-lab"))]
+    let remote = remote || matches!(
+        &request,
+        Request::Orders { command: OrderCommand::Connect { .. } | OrderCommand::Refresh {}, .. }
+    );
+    if remote {
         let (revision, account) = match authorize(&auth).await {
             Ok(verified) => verified,
             Err(error) => {
@@ -511,7 +667,21 @@ pub async fn site_pilot(app: tauri::AppHandle, request: Request) -> Result<Snaps
     }
     grant.verify(&auth, &db)?;
     let syncing = matches!(request, Request::Sync { .. });
+    #[cfg(not(feature = "site-lab"))]
+    let shop = match (&request, &link, destination.as_deref()) {
+        (Request::Status {}, Some(site), Some(scope)) if site.orders_key.is_some() => {
+            Some(inbox_page(&db, scope, site, 0, None)?)
+        }
+        _ => None,
+    };
+    #[cfg(feature = "site-lab")]
+    let shop = None;
+    let mut response_shop = shop;
     match request {
+        #[cfg(not(feature = "site-lab"))]
+        Request::Orders { command, .. } => {
+            response_shop = handle_orders(command, link.as_mut().ok_or(CHANGED)?, grant, &auth, &db).await?;
+        }
         Request::Connect { origin, token, .. } => {
             if link.is_some() || !valid_key(&token) {
                 return Err(INVALID.into());
@@ -525,6 +695,8 @@ pub async fn site_pilot(app: tauri::AppHandle, request: Request) -> Result<Snaps
                 origin,
                 site_id,
                 token,
+                #[cfg(not(feature = "site-lab"))]
+                orders_key: None,
             };
             reconcile_link(&client, &new, grant, &auth, &db).await?;
             let json = serde_json::to_string(&new).map_err(|_| STORAGE)?;
@@ -571,6 +743,7 @@ pub async fn site_pilot(app: tauri::AppHandle, request: Request) -> Result<Snaps
         site_id: link.map(|l| l.site_id),
         rows,
         error,
+        shop: response_shop,
     })
 }
 
@@ -578,6 +751,26 @@ pub async fn site_pilot(app: tauri::AppHandle, request: Request) -> Result<Snaps
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    #[cfg(not(feature = "site-lab"))]
+    fn orders_require_a_session_and_never_take_an_origin_or_caller_selected_cursor() {
+        for data in [
+            json!({"action":"orders","command":{"op":"refresh"}}),
+            json!({"action":"orders","session":"x","command":{"op":"refresh","cursor":17}}),
+            json!({"action":"orders","session":"x","command":{"op":"refresh","origin":"other"}}),
+            json!({"action":"orders","session":"x","command":{"op":"connect"}}),
+        ] {
+            assert!(serde_json::from_value::<Request>(data).is_err());
+        }
+        assert!(serde_json::from_value::<Request>(
+            json!({"action":"orders","session":"x","command":{"op":"page","before":0}})
+        ).is_ok());
+        let old = json!({"origin":"https://store.example","siteId":"abc","token":"a".repeat(64)});
+        let link: Link = serde_json::from_value(old.clone()).unwrap();
+        assert!(link.orders_key.is_none());
+        assert_eq!(serde_json::to_value(link).unwrap(), old);
+    }
 
     #[test]
     fn only_verified_tester_capability_can_grant_access() {
@@ -735,6 +928,8 @@ mod tests {
             origin: "https://atelier.example".into(),
             site_id: "one".into(),
             token: "f".repeat(64),
+            #[cfg(not(feature = "site-lab"))]
+            orders_key: Some("9".repeat(64)),
         };
         let scope = site.scope(&grant);
         assert!(!scope.contains(&site.token));
@@ -748,6 +943,7 @@ mod tests {
             site_id: Some(site.site_id),
             rows: Vec::new(),
             error: None,
+            shop: None,
         };
         let data = serde_json::to_string(&snapshot).unwrap();
         assert!(!data.contains(&site.token) && !data.contains("tester") && !data.contains("token"));

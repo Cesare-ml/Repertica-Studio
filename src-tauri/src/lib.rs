@@ -49,6 +49,8 @@ mod site_catalog;
 mod site_queue;
 #[cfg(debug_assertions)]
 mod site_pilot;
+#[cfg(all(debug_assertions, not(feature = "site-lab")))]
+mod shop_inbox;
 
 #[cfg(all(feature = "site-lab", any(not(debug_assertions), feature = "preview")))]
 compile_error!("The isolated website lab requires a debug build and cannot be combined with preview.");

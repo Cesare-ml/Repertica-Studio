@@ -146,7 +146,7 @@ pub fn same_archive(db: &Database, expected: &str) -> Result<bool, String> {
     Ok(identity(&open(db, false)?)? == expected)
 }
 
-fn with_queue<T>(
+pub(crate) fn with_queue<T>(
     db: &Database,
     scope: &str,
     action: impl FnOnce(&Connection, &Connection) -> Result<T, String>,
