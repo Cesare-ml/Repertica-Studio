@@ -1,0 +1,61 @@
+:root{color-scheme:light;--deep:#204d44;--ink:#1c302a;--line:#d9dfd9;--muted:#54645f;--white:#fffffc;--paper:#f7f6f2;font:15px/1.45 "Segoe UI",system-ui,sans-serif;color:var(--ink);background:var(--paper)}
+*{box-sizing:border-box}
+body,h1,h2,h3,p{margin:0}
+[hidden]{display:none!important}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid transparent;font-size:.92rem;font-weight:600;background:var(--deep);color:white;border-radius:7px;padding:9px 15px}
+button:hover{filter:brightness(.89)}
+button:disabled{opacity:.65;cursor:wait}
+:focus-visible{outline:3px solid #b75c22;outline-offset:3px}
+.outline,nav button{background:var(--white);color:var(--deep);border-color:var(--line)}
+.warn{background:#923823}
+.wrap{width:min(92%,1110px);margin:auto}
+header{background:var(--white);border-bottom:1px solid var(--line)}
+.bar,nav,.actions,.connection,.identity{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.bar{min-height:72px;padding:12px 0}
+.brand{font-size:1.02rem;font-weight:600}
+.brand i{font:italic 1.87rem Georgia,serif;letter-spacing:-1px;margin-right:.24rem}
+nav{margin-left:auto;gap:0}
+nav button{border:0;padding:7px 10px}
+nav button[aria-pressed=true]{background:#e0ece6}
+.label,.badge{font-weight:650;line-height:1.4;color:var(--deep);background:#dfede6;border-radius:5px;padding:4px 8px;font-size:.8rem}
+.label{background:#f4ead6;color:#7d5625;font-size:.72rem;text-transform:uppercase;letter-spacing:1.5px}
+h1,h2,h3{font-family:Georgia,serif;font-weight:400;line-height:1.16}
+h1{font-size:clamp(2.1rem,4.1vw,3.1rem);letter-spacing:-1px}
+h2{font-size:1.8rem}
+h3{font-size:1.65rem}
+p{color:var(--muted);margin-top:8px}
+.actions{margin-top:19px}
+main.wrap{padding:26px 0 38px}
+#feedback:not(:empty){padding:10px 15px;background:#e1eee9;color:var(--deep);border-radius:9px;margin-bottom:16px}
+#feedback.error,.badge[data-state=conflict],.badge[data-state=invalid]{background:#f9e9df;color:#8b391d}
+.gate,.card,.connection,dialog{border:1px solid var(--line);background:var(--white);border-radius:14px;padding:22px}
+.gate{max-width:510px;margin:11vh auto 0;border-top:5px solid var(--deep);padding:34px}
+.gate p{margin:16px 0 0}
+.connection{margin:22px 0;justify-content:space-between;padding:16px 19px}
+.connection .actions{margin:0}
+.connection p{font-size:.9rem;margin:2px 0 0;overflow-wrap:anywhere}
+.connection>div{min-width:0}
+.fields{display:grid;gap:15px;grid-template-columns:1.2fr 1fr auto;width:100%;align-items:end}
+label{font-size:.92rem;font-weight:600}
+input:not([type=checkbox]){width:100%;border:1px solid #acb9b3;border-radius:6px;background:white;padding:9px 10px;margin-top:4px;font-weight:400}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:19px}
+.card{padding:14px}
+.card img{display:block;width:100%;height:clamp(130px,28vh,295px);object-fit:contain;background:#efeee8;border-radius:8px}
+.card>div{margin:15px 4px 4px}
+.identity{justify-content:space-between}
+.badge[data-state=private],.badge[data-state=preview]{background:#eeefec;color:var(--muted)}
+.badge[data-state^=pending]{color:#835313;background:#faebd5}
+.card p{font-size:.92rem}
+.card .actions{gap:8px}
+.card button{padding:8px 12px}
+dialog{max-width:min(94%,530px);padding:26px;color:inherit}
+dialog::backdrop{background:#16352e6e}
+dialog p{white-space:pre-line;overflow-wrap:anywhere}
+dialog .actions{justify-content:flex-end}
+fieldset{margin:22px 0 0;padding:0;border:0;display:grid;gap:8px;grid-template-columns:1fr 1fr}
+legend{padding:0;margin-bottom:8px;font-weight:600;font-size:.92rem}
+fieldset label{font-weight:400;display:flex;align-items:center;gap:7px;border:1px solid var(--line);border-radius:7px;padding:8px;cursor:pointer}
+input[type=checkbox]{width:17px;height:17px;accent-color:var(--deep);margin:0}
+@media(max-width:820px){.grid,.fields{grid-template-columns:1fr}.card img{height:235px}}
+@media(max-height:760px) and (min-width:821px){.bar{min-height:54px;padding:8px 0}main.wrap{padding-top:20px}.card img{height:22vh}.connection{margin:16px 0}h1{font-size:2.1rem}}

@@ -11,6 +11,7 @@
     "pretauri:build": "npm run prepare:icons",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
+    "site:lab": "npm run prepare:icons && tauri build --debug --no-bundle --features site-lab --config src-tauri/tauri.site-lab.conf.json",
     "test:unit": "node --experimental-strip-types --import ./tests/ts-resolve.mjs --test tests/*.test.mjs"
   },
   "dependencies": {

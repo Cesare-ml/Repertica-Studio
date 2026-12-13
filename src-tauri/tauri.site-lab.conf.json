@@ -1,0 +1,24 @@
+{
+  "productName": "Repertica Studio Lab",
+  "identifier": "it.repertica.studio.sitelab",
+  "build": {
+    "devUrl": null,
+    "beforeDevCommand": null,
+    "beforeBuildCommand": null,
+    "frontendDist": "../site-lab/ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{
+      "label": "site-lab",
+      "title": "Repertica Studio Lab  ·  Portfolio",
+      "width": 1130, "height": 790, "minWidth": 780, "minHeight": 600,
+      "backgroundColor": "#f7f6f2", "devtools": false, "dragDropEnabled": false
+    }],
+    "security": {
+      "capabilities": [{ "identifier":"site-lab", "windows":["site-lab"], "permissions":[] }],
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+    }
+  },
+  "bundle": { "active": false, "createUpdaterArtifacts": false }
+}

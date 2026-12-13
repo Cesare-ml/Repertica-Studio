@@ -65,6 +65,9 @@ impl Endpoints {
     }
 
     pub(crate) fn current() -> Option<Self> {
+        if cfg!(feature = "site-lab") {
+            return ONLINE_ENABLED.then(Self::production);
+        }
         if cfg!(feature = "preview") {
             return Self::development();
         }
@@ -312,6 +315,9 @@ pub(crate) fn open_browser(url: &str) -> Result<(), String> {
 /// The system browser. Debug builds only: when `REPERTICA_DEV_LOGIN_URL_FILE` names a file, the login page
 /// address is written there for a test browser instead (it carries only the public PKCE challenge and state).
 fn open_login(url: &str) -> Result<(), String> {
+    if cfg!(feature = "site-lab") {
+        return open_browser(url);
+    }
     if cfg!(debug_assertions) {
         if let Some(file) = std::env::var_os("REPERTICA_DEV_LOGIN_URL_FILE").filter(|v| !v.is_empty()) {
             return std::fs::write(file, url).map_err(|_| "browser_unavailable".to_string());
@@ -638,6 +644,11 @@ pub struct ApiResponse {
 /// any HTTP answer, including refusals, is returned as data.
 pub(crate) async fn send_api(client: &reqwest::Client, endpoints: &Endpoints, bearer: &str, method: &str, target: &str,
     body: Option<&str>, key: Option<&str>) -> Result<ApiResponse, String> {
+    // No Auctions management or bidding surface is available in the private site lab.
+    if cfg!(feature = "site-lab") && (method != "GET" || target != "/api/artist/test-capability"
+        || endpoints.auctions != AUCTIONS_ORIGIN || endpoints.studio != STUDIO_ORIGIN) {
+        return Err("request_not_allowed".into());
+    }
     if !allowed_request(method, target) {
         return Err("request_not_allowed".into());
     }

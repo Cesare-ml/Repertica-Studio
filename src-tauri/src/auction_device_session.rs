@@ -5,7 +5,10 @@ use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
 use std::time::{SystemTime,UNIX_EPOCH};
 
+#[cfg(not(feature = "site-lab"))]
 const SERVICE:&str="repertica-studio-auctions-session-v1";
+#[cfg(feature = "site-lab")]
+const SERVICE:&str="repertica-studio-lab-session-v1";
 
 #[derive(Serialize,Deserialize)]
 struct Stored { version:u8, private_key:String, refresh_token:String }

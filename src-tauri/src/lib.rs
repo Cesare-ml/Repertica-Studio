@@ -50,6 +50,17 @@ mod site_queue;
 #[cfg(debug_assertions)]
 mod site_pilot;
 
+#[cfg(all(feature = "site-lab", any(not(debug_assertions), feature = "preview")))]
+compile_error!("The isolated website lab requires a debug build and cannot be combined with preview.");
+
+#[cfg(all(debug_assertions, any(test, feature = "site-lab")))]
+mod lab_samples;
+#[cfg(all(debug_assertions, any(test, feature = "site-lab")))]
+mod site_lab;
+#[cfg(all(debug_assertions, feature = "site-lab"))]
+pub use site_lab::run;
+
+#[cfg(not(feature = "site-lab"))]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Repertica Studio · Lab</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap bar">
+      <div class="brand"><i>Repertica</i> Studio</div>
+      <span class="label">Lab</span>
+      <nav aria-label="Lingua / Language">
+        <button lang="it" data-lang="it">IT</button>
+        <button lang="en" data-lang="en">EN</button>
+      </nav>
+      <button id="logout" class="outline" hidden></button>
+    </div>
+  </header>
+  <main class="wrap">
+    <div id="feedback" role="status"></div>
+    <section id="workspace"></section>
+  </main>
+  <dialog aria-labelledby="heading">
+    <h2 id="heading"></h2>
+    <div id="details"></div>
+    <div class="actions">
+      <button class="outline" id="cancel" autofocus></button>
+      <button id="confirm"></button>
+    </div>
+  </dialog>
+</body>
+</html>

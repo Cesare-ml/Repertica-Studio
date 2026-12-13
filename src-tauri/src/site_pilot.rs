@@ -84,7 +84,11 @@ impl Grant {
 
     fn vault(&self) -> Result<keyring::Entry, String> {
         keyring::Entry::new(
-            "repertica-studio-site-pilot-v1",
+            if cfg!(feature = "site-lab") {
+                "repertica-studio-lab-site-v1"
+            } else {
+                "repertica-studio-site-pilot-v1"
+            },
             &digest(&[&self.account, &self.archive]),
         )
         .map_err(|_| STORAGE.into())
@@ -153,6 +157,8 @@ impl Link {
         };
         let site: Self = serde_json::from_str(&raw).map_err(|_| STORAGE)?;
         host_of(&site.origin)?;
+        #[cfg(feature = "site-lab")]
+        crate::site_lab::destination(&site.origin, Some(&site.site_id))?;
         if !valid_id(&site.site_id) || !valid_key(&site.token) {
             return Err(STORAGE.into());
         }
@@ -231,6 +237,8 @@ fn public_address(address: IpAddr) -> bool {
 
 async fn transport(origin: &str) -> Result<reqwest::Client, String> {
     let host = host_of(origin)?.to_owned();
+    #[cfg(feature = "site-lab")]
+    crate::site_lab::destination(origin, None)?;
     tauri::async_runtime::spawn_blocking(move || {
         let addresses: Vec<_> = (host.as_str(), 443)
             .to_socket_addrs()
@@ -428,11 +436,19 @@ fn nonce() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
+#[cfg(any(test, feature = "site-lab"))]
+pub(crate) async fn lab_access(session: &str, auth: &AuctionSession, db: &Database) -> Result<(), String> {
+    let state = PILOT.lock().await;
+    state.as_ref().filter(|g| g.session == session).ok_or(CHANGED)?.verify(auth, db)
+}
+
 #[tauri::command]
 pub async fn site_pilot(app: tauri::AppHandle, request: Request) -> Result<Snapshot, String> {
     let mut state = PILOT.lock().await;
     let auth = app.state::<AuctionSession>();
     let db = app.state::<Database>();
+    #[cfg(feature = "site-lab")]
+    crate::lab_samples::validate(&db)?;
     if state.as_ref().is_some_and(|grant| !grant.active(&auth)) {
         *state = None;
     }
@@ -503,6 +519,8 @@ pub async fn site_pilot(app: tauri::AppHandle, request: Request) -> Result<Snaps
             let client = transport(&origin).await?;
             grant.verify(&auth, &db)?;
             let site_id = identify(&client, &origin, &token).await?;
+            #[cfg(feature = "site-lab")]
+            crate::site_lab::destination(&origin, Some(&site_id))?;
             let new = Link {
                 origin,
                 site_id,
