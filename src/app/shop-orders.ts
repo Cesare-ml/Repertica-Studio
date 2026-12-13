@@ -1,3 +1,4 @@
+import { readJournal, type ReviewJournal, type ReviewInput } from './shop-review';
 import type { Artwork } from './models';
 
 interface Publication { siteId:string; id:string; revision:number }
@@ -16,10 +17,11 @@ export interface ShopOrder {
   subtotal:number; shipping:number; total:number; lines:ShopLine[];
 }
 export interface ShopPage {
+  reviews?:ReviewJournal;
   connected:boolean; cursor:number; events:ShopOrder[]; hasOlder:boolean;
   hasMore:boolean; before:number; syncedAt:number|null;
 }
-export type OrderCommand = {op:'connect'; key:string} | {op:'disconnect'} |
+export type OrderCommand = {op:'record'; before:number; seq:number; orderId:string; input:ReviewInput} | {op:'connect'; key:string} | {op:'disconnect'} |
   {op:'refresh'} | {op:'page'; before:number};
 export type LinkState = 'object'|'matched'|'unlinked'|'changed'|'unavailable';
 type LocalRow = {
@@ -57,7 +59,10 @@ function validLine(line:ShopLine,site:string): boolean {
 export function readShopPage(raw:unknown,site:string): ShopPage {
   const page=raw as ShopPage & {siteId:string; test:true};
   const reject = ():never => { throw new Error('shop_invalid'); };
-  if (!keys(page,['siteId','test','connected','events','cursor','before','hasMore','hasOlder','syncedAt']) ||
+  const hasReviews = !!page && Object.hasOwn(page,'reviews');
+  const fields = ['siteId','test','connected','events','cursor','before','hasMore','hasOlder','syncedAt'];
+  if (hasReviews) fields.push('reviews');
+  if (!keys(page,fields) ||
       page.test!==true || page.siteId!==site || page.connected!==true ||
       !integer(page.cursor,0) || !integer(page.before,0) ||
       (page.syncedAt!==null && !timestamp(page.syncedAt)) ||
@@ -80,6 +85,7 @@ export function readShopPage(raw:unknown,site:string): ShopPage {
     seen.add(order.orderId);
     previous=order.seq;
   }
+  if (hasReviews) readJournal(page.reviews,page.events);
   return page;
 }
 

@@ -446,6 +446,66 @@ pub fn snapshot(db: &Database, scope: &str) -> Result<Vec<Row>, String> {
     })
 }
 
+/// Called inside with_queue while the archive lock and the journal transaction
+/// are held. Compare the current projection without scheduling a publication.
+#[cfg(not(feature = "site-lab"))]
+pub(crate) fn review_artwork(
+    archive: &Connection,
+    queue: &Connection,
+    scope: &str,
+    public_id: &str,
+    revision: i64,
+    original_unit: Option<i64>,
+) -> Result<String, String> {
+    const CHANGED: &str = "review_changed";
+    if queue.is_autocommit() || !hex(public_id, 32) || !(1..=MAX_REVISION).contains(&revision) {
+        return Err(CHANGED.into());
+    }
+    let mut statement = queue
+        .prepare(&format!(
+            "SELECT {COLUMNS} FROM publications WHERE scope=? AND public_id=? LIMIT 2"
+        ))
+        .map_err(storage_error)?;
+    let rows = statement
+        .query_map(params![scope, public_id], load)
+        .map_err(storage_error)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(storage_error)?;
+    let [row] = rows.as_slice() else {
+        return Err(CHANGED.into());
+    };
+    if !row.visible || row.state != "published" || row.conflict_revision != 0
+        || row.revision != revision
+    {
+        return Err(CHANGED.into());
+    }
+    let current = projection(archive, &row.artwork_id, &row.options)?.ok_or(CHANGED)?;
+    if current.fingerprint()? != row.fingerprint {
+        return Err(CHANGED.into());
+    }
+    // A print identifies its source only. A unique work must still be for
+    // sale at the agreed price, even if the local status and sales disagree.
+    if let Some(unit) = original_unit {
+        if unit <= 0 || !row.options.include_status || !row.options.include_price
+            || current.data["status"] != "available"
+            || current.data["priceCents"].as_i64() != Some(unit)
+        {
+            return Err(CHANGED.into());
+        }
+        let sold: bool = archive
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sales WHERE artwork_id=? AND current_sale=1)",
+                [&row.artwork_id],
+                |r| r.get(0),
+            )
+            .map_err(storage_error)?;
+        if sold {
+            return Err(CHANGED.into());
+        }
+    }
+    Ok(row.artwork_id.clone())
+}
+
 // On a manual re-link, never guess ownership by title, filename or local ID.
 // Unknown remote records require recovery. Known changes require a decision.
 pub fn check_inventory(
@@ -672,6 +732,83 @@ mod tests {
 
     fn state(db: &Database, scope: &str) -> Row {
         snapshot(db, scope).unwrap().remove(0)
+    }
+
+    #[cfg(not(feature = "site-lab"))]
+    #[test]
+    fn journal_requires_the_exact_confirmed_publication_without_modifying_it() {
+        let (_root, db, scope) = fixture();
+        let other = format!("{}:{}", archive_id(&db).unwrap(), "b".repeat(64));
+        set(&db, &scope, "local-1", Some(Options::default())).unwrap();
+        let initial = first(&db, &scope);
+        let check = |site: &str, rev: i64, unit: Option<i64>| {
+            with_queue(&db, site, |archive, queue| {
+                review_artwork(archive, queue, site, &initial.public_id, rev, unit)
+            })
+        };
+        assert_eq!(check(&scope, 1, None).unwrap_err(), "review_changed");
+        ack(&db, &scope, &initial).unwrap();
+        assert_eq!(check(&scope, 1, None).unwrap(), "local-1");
+        assert_eq!(check(&scope, 1, Some(34000)).unwrap_err(), "review_changed");
+        assert_eq!(check(&other, 1, None).unwrap_err(), "review_changed");
+        assert_eq!(check(&scope, 2, None).unwrap_err(), "review_changed");
+        db.conn.lock().unwrap().execute("UPDATE artworks SET title='Edited'", []).unwrap();
+        assert_eq!(check(&scope, 1, None).unwrap_err(), "review_changed");
+        // Reverting before any sync should leave the acknowledged revision valid.
+        db.conn.lock().unwrap().execute("UPDATE artworks SET title='Luce', location='Moved'", []).unwrap();
+        assert_eq!(check(&scope, 1, None).unwrap(), "local-1");
+        with_queue(&db, &scope, |archive, queue| {
+            // Simulate an old or damaged queue missing the public ID constraint.
+            queue.execute_batch(
+                "CREATE TEMP TABLE publications AS SELECT * FROM main.publications
+                    UNION ALL SELECT * FROM main.publications;"
+            ).unwrap();
+            assert_eq!(
+                review_artwork(archive, queue, &scope, &initial.public_id, 1, None).unwrap_err(),
+                "review_changed"
+            );
+            Ok(())
+        }).unwrap();
+        set(&db, &scope, "local-1", None).unwrap();
+        assert_eq!(check(&scope, 1, None).unwrap_err(), "review_changed");
+        assert_eq!(check(&scope, 2, None).unwrap_err(), "review_changed");
+    }
+
+    #[cfg(not(feature = "site-lab"))]
+    #[test]
+    fn journal_rechecks_original_price_availability_and_current_sale_but_keeps_prints_independent() {
+        let (_root, db, scope) = fixture();
+        let opts = Options {
+            include_price: true,
+            include_status: true,
+            ..Options::default()
+        };
+        set(&db, &scope, "local-1", Some(opts)).unwrap();
+        let initial = first(&db, &scope);
+        ack(&db, &scope, &initial).unwrap();
+        let check = |job: &Job, unit: Option<i64>| {
+            with_queue(&db, &scope, |archive, queue| {
+                review_artwork(archive, queue, &scope, &job.public_id, job.revision, unit)
+            })
+        };
+        assert_eq!(check(&initial, Some(34000)).unwrap(), "local-1");
+        assert_eq!(check(&initial, Some(33999)).unwrap_err(), "review_changed");
+        db.conn.lock().unwrap().execute_batch("
+            INSERT INTO collectors(id,name,created_at,updated_at) VALUES('c','Sample','t','t');
+            INSERT INTO sales(id,artwork_id,collector_id,amount_cents,sold_at,created_at)
+            VALUES('s','local-1','c',34000,'2026-01-01','t');
+        ").unwrap();
+        assert_eq!(check(&initial, Some(34000)).unwrap_err(), "review_changed");
+        assert_eq!(check(&initial, None).unwrap(), "local-1");
+        db.conn.lock().unwrap().execute("UPDATE sales SET current_sale=0", []).unwrap();
+        assert_eq!(check(&initial, Some(34000)).unwrap(), "local-1");
+        db.conn.lock().unwrap().execute("UPDATE artworks SET status='sold'", []).unwrap();
+        assert_eq!(check(&initial, None).unwrap_err(), "review_changed");
+        snapshot(&db, &scope).unwrap();
+        let sold = first(&db, &scope);
+        ack(&db, &scope, &sold).unwrap();
+        assert_eq!(check(&sold, Some(34000)).unwrap_err(), "review_changed");
+        assert_eq!(check(&sold, None).unwrap(), "local-1");
     }
 
     #[test]

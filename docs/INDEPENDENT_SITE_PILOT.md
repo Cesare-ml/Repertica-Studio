@@ -50,6 +50,16 @@ Crea un pagamento simulato. Verifica importi, spedizione, quantità e numeri del
 
 Studio verifica gli ordini dopo le pubblicazioni, normalmente ogni minuto mentre è online. Puoi aggiornare subito o consultare le pagine precedenti. Torna agli ultimi ordini per riprendere il controllo automatico. Se il sito è stato ripristinato e il registro non corrisponde più, verifica l’origine e la copia del registro prima di proseguire. Scollegando gli ordini rimuovi la loro chiave e mantieni attive le pubblicazioni. Le copie locali restano in `site-pilot.sqlite`, separato dal backup dell’archivio. Revoca sul sito le chiavi da dismettere.
 
+### Registrazione assistita di prova
+
+1. Apri un ordine pagato e scegli **Prepara la registrazione**. Se la revisione pubblicata è cambiata o il quadro risulta ceduto, verifica l’ordine e la scheda. Il controllo riguarda l’intero ordine misto. La sola vendita del quadro non invalida una stampa con la stessa pubblicazione confermata.
+2. Seleziona un collezionista già in archivio oppure crea un profilo numerato di prova. Per un acquisto successivo puoi riutilizzarne il numero. Per una persona già in archivio si salva solo l’ID locale. Il sito non riceve dati del collezionista. Nessun nome viene ricavato dalla spedizione.
+3. Inserisci il costo del corriere e le commissioni in euro, anche se pari a zero. Controlla eventuali aste o accordi privati, spunta la verifica e conferma l’ordine nel dialogo di Studio. Il permesso tester viene controllato nuovamente online.
+4. Apri **Registro di prova** per il riepilogo di tutte le pagine. Nell’esempio misto il cliente versa 341 € per gli articoli e 25 € per la spedizione. Sottraendo 15 € di corriere e 9,90 € di commissioni restano 341,10 €. Materiali, altri costi e imposte sono esclusi dal calcolo.
+5. Apri **Certificati di prova** e sfoglia i tre facsimili del campione, uno per l’originale e due per gli esemplari numerati. Gli oggetti sono esclusi. Il codice di prova è riproducibile e separato dai certificati ufficiali.
+
+L’ordine pagato, le righe e i numeri provengono dal registro locale verificato. Il modulo può assegnare un collezionista e costi, senza modificare il pagamento. Ripetere la stessa conferma conserva la registrazione esistente. Una conferma diversa per lo stesso ordine viene respinta. I dati di prova sopravvivono al riavvio nella coda separata. Sono esclusi dal backup dell’archivio, dai totali reali e dai flussi di pubblicazione. Il controllo delle aste resta manuale.
+
 ## English
 
 **Development only, with sample works.** Keep this branch out of releases. Use one active desktop archive per site. The historical read-only catalog, certificate publication and local archive remain separate.
@@ -79,6 +89,14 @@ Simulate a paid order and check shipping, totals, quantities and numbered copies
 While online Studio checks orders after publishing, normally once per minute. Refresh manually to load the next batch. Browsing older pages pauses automatic reads until you return to the latest orders. If the shop was restored and the checkpoint conflicts, verify the origin and ledger before resuming. Disconnecting orders removes the read key while preserving publication. Local records remain in `site-pilot.sqlite`, outside archive backups. Revoke retired keys on the server.
 
 The native client reads `GET /v1/studio/orders?cursor=0` with a dedicated Bearer key and `X-Catalog-Site`. Subsequent requests use the last committed sequence and its UUID in `X-Last-Order`. The [sample feed](../tests/fixtures/shop-paid.json) is shared by native and UI tests. Only test EUR orders with the specified fields are accepted. Each transaction validates up to 20 orders and 256 KiB. A reused order ID, original or print number aborts the whole batch. Addresses, contact details and payment credentials have no place in the feed.
+
+### Assisted test journal
+
+Open a paid sample order, review the publication matches and choose a local collector or a new numbered sample. Reuse a sample number to group orders without creating real contacts. Enter actual postage and processing fees in EUR, including zero if appropriate. Check for active auctions and private agreements manually, then confirm the specific order. Recording rechecks tester access online. An outdated publication or unavailable original blocks the entire mixed order. A sold source can still match a print at the confirmed revision.
+
+The native transaction rereads the paid order, verifies local artwork identity, price, status and any current sale, and saves the lines, costs and collector reference in the separate site queue. It never accepts payment amounts or artwork choices from the form. Repeating an identical request is safe. Conflicting records are rejected. The journal summarizes all pages. For the mixed fixture, EUR 341 in items plus EUR 25 charged for delivery minus EUR 15 postage and EUR 9.90 in fees leaves EUR 341.10 before other costs and tax.
+
+Browse the sample certificate previews for the original and each numbered copy. Objects have no certificates. The previews have separate test codes with no authentication value. No real sale, receipt, artwork status, contact, certificate or financial report is changed. No collector ID, journal entry or cost is sent to a remote service.
 
 ### Protocol and failure handling
 

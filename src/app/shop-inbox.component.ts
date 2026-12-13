@@ -1,12 +1,15 @@
 import { Component, Input } from '@angular/core';
 import type { AppLanguage } from './i18n';
-import type { Artwork } from './models';
+import type { Artwork, Collector } from './models';
 import type { SitePublisher } from './site-publisher';
 import type { ShopLine } from './shop-orders';
 import { shopInboxText, type ShopLabel } from './shop-inbox-text';
+import { ShopReviewComponent } from './shop-review.component';
+import { shopReviewText, type ReviewLabel } from './shop-review-text';
 
 @Component({
   standalone: true,
+  imports: [ShopReviewComponent],
   selector: 'rp-shop-inbox',
   template: `
     @if (publisher.origin) {
@@ -45,6 +48,25 @@ import { shopInboxText, type ShopLabel } from './shop-inbox-text';
           <p class="notice" role="alert">{{ errorMessage(error) }}</p>
         }
         @if (page && page.connected) {
+          @if (page.reviews?.totals; as totals) {
+            @if (totals.orders) {
+              <details class="journal">
+                <summary>{{ r('journal') }} · {{ totals.orders }} · {{ money(totals.net) }}</summary>
+                <dl>
+                  <dt>{{ r('orders') }}</dt><dd>{{ totals.orders }}</dd>
+                  <dt>{{ r('originals') }}</dt><dd>{{ totals.originals }}</dd>
+                  <dt>{{ r('prints') }}</dt><dd>{{ totals.prints }}</dd>
+                  <dt>{{ r('objects') }}</dt><dd>{{ totals.objects }}</dd>
+                  <dt>{{ t('subtotal') }}</dt><dd>{{ money(totals.subtotal) }}</dd>
+                  <dt>{{ r('shipping') }}</dt><dd>{{ money(totals.shipping) }}</dd>
+                  <dt>{{ r('gross') }}</dt><dd>{{ money(totals.total) }}</dd>
+                  <dt>{{ r('postage') }}</dt><dd>{{ money(totals.postage) }}</dd>
+                  <dt>{{ r('fee') }}</dt><dd>{{ money(totals.fees) }}</dd>
+                  <dt><strong>{{ r('net') }}</strong></dt><dd><strong>{{ money(totals.net) }}</strong></dd>
+                </dl>
+              </details>
+            }
+          }
           @for (order of page.events; track order.orderId; let first = $first) {
             @let open = expanded === undefined ? first : expanded === order.orderId;
             <article [attr.data-order]="order.orderId">
@@ -83,6 +105,11 @@ import { shopInboxText, type ShopLabel } from './shop-inbox-text';
                     <dt>{{ t('shipping') }}</dt><dd>{{ money(order.shipping) }}</dd>
                     <dt><strong>{{ t('total') }}</strong></dt><dd><strong>{{ money(order.total) }}</strong></dd>
                   </dl>
+                  @if (page.reviews; as journal) {
+                    <rp-shop-review [publisher]="publisher" [order]="order" [journal]="journal"
+                      [collectors]="collectors" [artworks]="artworks" [language]="language"
+                      (started)="expanded=order.orderId" />
+                  }
                 }
               </div>
             </article>
@@ -126,11 +153,16 @@ import { shopInboxText, type ShopLabel } from './shop-inbox-text';
     .notice { margin:6px 0; padding:6px 10px; color:#763d14; background:#fff4e5; border-left:3px solid #b0622c }
     dl { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 10px; margin:12px 0 0 }
     dd { margin:0; text-align:right }
+    .journal { border:1px solid #c6d7cb; border-radius:9px; background:#f4f8f4; padding:10px 14px }
+    .journal dl { grid-template-columns:minmax(0,1fr) minmax(0,max-content) }
+    summary { cursor:pointer; font-weight:650 }
+    summary:focus-visible { outline:2px solid #286050; outline-offset:2px }
   `]
 })
 export class ShopInboxComponent {
   @Input({required:true}) publisher!: SitePublisher;
   @Input({required:true}) artworks!: Artwork[];
+  @Input() collectors: Collector[] = [];
   @Input({required:true}) language!: AppLanguage;
 
   expanded: string | null | undefined;
@@ -139,6 +171,7 @@ export class ShopInboxComponent {
 
   get disabled(): boolean { return this.publisher.busy || this.publisher.shopBusy; }
   t(key: ShopLabel): string { return shopInboxText(key,this.language); }
+  r(key: ReviewLabel): string { return shopReviewText(key,this.language); }
   errorMessage(code: string): string {
     switch (code) {
       case 'shop_key': case 'shop_invalid': case 'shop_conflict':

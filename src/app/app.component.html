@@ -422,7 +422,7 @@
                 <button type="button" class="small danger-text" [disabled]="website.busy" (click)="website.remove(conflict.artworkId)">{{ website.text('remove') }}</button>
               </div>
             </div>
-            <rp-shop-inbox [publisher]="website" [artworks]="artworks" [language]="language"></rp-shop-inbox>
+            <rp-shop-inbox [collectors]="collectors" [publisher]="website" [artworks]="artworks" [language]="language"></rp-shop-inbox>
           </ng-container>
           <ng-template #linkIndependentSite>
             <p>{{ website.text('setup') }}</p>

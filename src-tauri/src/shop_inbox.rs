@@ -1,5 +1,12 @@
 //! Test-only order inbox in the independent site's queue database. The caller
 //! owns the scope and holds the queue transaction. Never open an archive here.
+#[path = "shop_review.rs"]
+pub(crate) mod review;
+
+#[cfg(test)]
+#[path = "shop_review_tests.rs"]
+mod review_tests;
+
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

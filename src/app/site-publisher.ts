@@ -1,4 +1,6 @@
-import { matchLine, readShopPage, type OrderCommand, type ShopPage, type ShopLine } from './shop-orders';
+import { shopReviewText } from './shop-review-text';
+import { reviewIssue, type ReviewInput } from './shop-review';
+import { matchLine, readShopPage, type OrderCommand, type ShopPage, type ShopLine, type ShopOrder } from './shop-orders';
 import { shopInboxText } from './shop-inbox-text';
 import type { Artwork } from './models';
 import type { AppLanguage } from './i18n';
@@ -121,10 +123,13 @@ export class SitePublisher {
   shop: ShopPage|null = null;
   shopError: string|null = null;
   shopBusy = false;
+  reviewError: {orderId:string; code:string}|null = null;
   private nextShopCheck = 0;
+  private confirmingOrder = false;
 
   private clearShop(): void {
     this.shop = null;
+    this.reviewError = null;
     this.shopError = null;
     this.shopBusy = false;
     this.nextShopCheck = 0;
@@ -156,6 +161,41 @@ export class SitePublisher {
         this.epoch !== epoch || this.origin !== origin || this.snapshot?.session !== session ||
         this.busy || !this.shop || this.review) return;
     await this.run({action:'orders',command:{op:'disconnect'}});
+  }
+
+  async recordOrder(order:ShopOrder, input:ReviewInput):Promise<void> {
+    const {origin,epoch,shop} = this;
+    const session = this.snapshot?.session;
+    if (!origin || !shop?.reviews || !shop.connected || this.shopError || this.busy || this.review ||
+        this.confirmingOrder ||
+        !shop.events.includes(order) || shop.reviews.entries.some(e=>e.orderId===order.orderId)) return;
+    const {orderId,seq}=order;
+    const issue=!this.context().online || this.context().tester!==true ? 'review_failed' : reviewIssue(input,shop.reviews.samples);
+    if (issue) { this.reviewError={orderId,code:issue}; this.changed(); return; }
+    // Snapshot only the review fields. No client amounts for the order itself
+    // and no collector profile may cross the native boundary.
+    const {collectorId,sampleId,fee,postage}=input;
+    const language=this.context().language;
+    const net=new Intl.NumberFormat(language,{style:'currency',currency:'EUR'})
+      .format((order.total-fee-postage)/100);
+    const prompt=[shopReviewText('confirm',language),origin,order.reference,
+      shopReviewText('net',language)+' · '+net].join('\n');
+    this.confirmingOrder=true;
+    let yes=false;
+    try { yes=await this.confirmed(prompt); }
+    catch {
+      if (this.epoch===epoch && this.shop===shop) {
+        this.reviewError={orderId,code:'review_failed'};
+        this.changed();
+      }
+    }
+    finally { this.confirmingOrder=false; }
+    if (!yes || this.epoch!==epoch || this.origin!==origin || this.snapshot?.session!==session ||
+        this.busy || this.review || this.shop!==shop || this.shopError ||
+        !this.context().online || this.context().tester!==true) return;
+    this.reviewError=null;
+    await this.run({action:'orders',command:{op:'record',before:shop.before,orderId,seq,
+      input:{collectorId,sampleId,fee,postage,confirmed:true}}});
   }
 
   async refreshOrders(): Promise<void> {
@@ -194,13 +234,23 @@ export class SitePublisher {
       return;
     }
     const page = {...readShopPage(data.shop,data.siteId)};
-    if (page.before!==(command.op==='page' ? command.before : 0) ||
+    const local=command.op==='page' || command.op==='record';
+    if (page.before!==(local ? command.before : 0) ||
         page.cursor<(this.shop?.cursor ?? 0)) throw Error('shop_conflict');
-    if (command.op==='page' && this.shop) {
+    if (command.op==='record') {
+      const e=page.reviews?.entries.find(entry=>entry.orderId===command.orderId);
+      const input=command.input;
+      if (!e || e.postage!==input.postage || e.fee!==input.fee || e.collectorId!==input.collectorId ||
+          (input.sampleId===0 ? e.sampleId===null : e.sampleId!==input.sampleId) ||
+          !page.events.some(event=>event.orderId===command.orderId && event.seq===command.seq))
+        throw Error('review_conflict');
+    }
+    if (local && this.shop) {
       page.hasMore = this.shop.hasMore;
       page.syncedAt = this.shop.syncedAt;
     } else this.nextShopCheck = this.clock()+50_000;
     this.shop = page;
+    this.reviewError = null;
     this.shopError = null;
   }
 
@@ -247,7 +297,7 @@ export class SitePublisher {
     }
     // Read at most one page per normal tick. Keep any older page being read
     // on screen until the tester chooses to return to the latest orders.
-    if (this.shop?.connected && !this.shop.before && this.context().online &&
+    if (!this.confirmingOrder && this.shop?.connected && !this.shop.before && this.context().online &&
         (force || this.clock() >= this.nextShopCheck)) await this.refreshOrders();
   }
 
@@ -365,6 +415,11 @@ export class SitePublisher {
       if (['pilot_denied', 'sign_in_required', 'session_changed', 'site_link_changed', 'invalid_snapshot'].includes(code)
           || (checking && code !== 'network_unavailable')) {
         this.invalidate();
+      } else if (orders && request.command.op==='record' && code!=='shop_key' && code!=='shop_invalid') {
+        this.reviewError={orderId:request.command.orderId,
+          code:['review_changed','review_conflict','review_cost','review_collector'].includes(code)
+            ? code : 'review_failed'};
+        if (code==='review_changed') this.resync=true;
       } else if (orders) {
         // A failed order read must never hold up publication or withdrawal.
         this.nextShopCheck = this.clock()+50_000;
@@ -372,7 +427,7 @@ export class SitePublisher {
           : ['storage_unavailable','shop_invalid','shop_key','shop_conflict','network_unavailable'].includes(code)
             ? code : 'shop_failed';
         if (this.shop && (code==='shop_key' || code==='shop_conflict' || code==='shop_invalid')) {
-          this.shop = {...this.shop,events:[],hasOlder:false,before:0,hasMore:false,syncedAt:null};
+          this.shop = {...this.shop,reviews:undefined,events:[],hasOlder:false,before:0,hasMore:false,syncedAt:null};
         }
       } else {
         this.error = code === 'site_conflict' ? 'conflict' : code === 'site_unauthorized' ? 'unauthorized'

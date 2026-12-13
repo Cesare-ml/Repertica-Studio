@@ -452,6 +452,13 @@ pub enum OrderCommand {
     Connect { key: String },
     Refresh {},
     Page { before: i64 },
+    Record {
+        before: i64,
+        seq: i64,
+        #[serde(rename = "orderId")]
+        order_id: String,
+        input: crate::shop_inbox::review::Input,
+    },
     Disconnect {},
 }
 
@@ -464,7 +471,7 @@ fn inbox_page(
     fetched: Option<bool>,
 ) -> Result<Value, String> {
     let mut page = queue::with_queue(db, scope, |_, q| {
-        crate::shop_inbox::list(q, scope, before)
+        crate::shop_inbox::review::page(q, scope, before)
     })?;
     page["test"] = Value::Bool(true);
     page["connected"] = Value::Bool(true);
@@ -567,6 +574,23 @@ async fn handle_orders(
             let key = site.orders_key.as_deref().ok_or("shop_key")?;
             return receive_orders(site, key, grant, auth, db).await.map(Some);
         }
+        OrderCommand::Record { before, seq, order_id, input } => {
+            if site.orders_key.is_none() { return Err("shop_key".into()); }
+            let scope=site.scope(grant);
+            grant.verify(auth,db)?;
+            queue::with_queue(db,&scope,|archive,q| {
+                if !grant.active(auth) { return Err(CHANGED.into()); }
+                let page=crate::shop_inbox::list(q,&scope,before)?;
+                let visible=page["events"].as_array().is_some_and(|events| events.iter().any(|e|
+                    e["orderId"].as_str()==Some(order_id.as_str()) && e["seq"].as_i64()==Some(seq)));
+                if !visible { return Err("review_conflict".into()); }
+                crate::shop_inbox::review::record(archive,q,&scope,&site.site_id,&order_id,seq,&input)?;
+                if !grant.active(auth) { return Err(CHANGED.into()); }
+                Ok(())
+            })?;
+            grant.verify(auth,db)?;
+            return inbox_page(db,&scope,site,before,None).map(Some);
+        }
         OrderCommand::Page { before } => {
             if site.orders_key.is_none() {
                 return Err("shop_key".into());
@@ -625,7 +649,7 @@ pub async fn site_pilot(app: tauri::AppHandle, request: Request) -> Result<Snaps
     #[cfg(not(feature = "site-lab"))]
     let remote = remote || matches!(
         &request,
-        Request::Orders { command: OrderCommand::Connect { .. } | OrderCommand::Refresh {}, .. }
+        Request::Orders { command: OrderCommand::Connect { .. } | OrderCommand::Refresh {} | OrderCommand::Record { .. }, .. }
     );
     if remote {
         let (revision, account) = match authorize(&auth).await {
@@ -764,6 +788,10 @@ mod tests {
             json!({"action":"orders","session":"x","command":{"op":"refresh","cursor":17}}),
             json!({"action":"orders","session":"x","command":{"op":"refresh","origin":"other"}}),
             json!({"action":"orders","session":"x","command":{"op":"connect"}}),
+            json!({"action":"orders","session":"x","command":{"op":"record","before":0,"seq":1,
+                "orderId":"a","input":{"sampleId":0,"postage":0,"fee":0,"confirmed":true,"total":5}}}),
+            json!({"action":"orders","session":"x","command":{"op":"record","before":0,"seq":1,
+                "orderId":"a","input":{"sampleId":0,"postage":0,"fee":0}}}),
         ] {
             assert!(serde_json::from_value::<Request>(data).is_err());
         }
