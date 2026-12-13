@@ -1,0 +1,63 @@
+name: Studio Lab tester build
+on:
+  push:
+    branches: [feat/independent-site-testers]
+    paths: [.github/workflows/website-lab-windows.yml]
+permissions:
+  contents: read
+jobs:
+  windows-lab:
+    if: github.repository == 'Cesare-ml/Repertica-Studio' && github.ref == 'refs/heads/feat/independent-site-testers'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Windows toolchain and dependencies
+        shell: pwsh
+        run: |
+          rustup default stable
+          rustc -V
+          npm ci --no-audit --no-fund
+      - name: Check isolated desktop configuration
+        run: node --test tests/site-lab.test.mjs
+      - name: Compile native debug client and embedded UI
+        run: npm run site:lab
+      - name: Verify entry point and protect the tester download
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path 'src-tauri/target/debug/repertica-studio.exe').Path
+          $probe = Start-Process -FilePath $exe -ArgumentList '--mcp' -PassThru
+          if (!$probe.WaitForExit(15000)) { $probe.Kill(); throw 'Unexpected MCP process' }
+          if ($probe.ExitCode -ne 2) { throw 'Expected isolated lab entry' }
+          $name = 'Repertica-Studio-Lab.exe'
+          Copy-Item -LiteralPath $exe -Destination $name
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $name).Hash
+          Write-Host "Lab SHA256 $hash"
+          # Public Actions artifacts should never include an open tester binary.
+          # Only the temporary recipient public key goes into the source tree.
+          $recipient = [Security.Cryptography.RSA]::Create()
+          $recipient.ImportSubjectPublicKeyInfo([Convert]::FromBase64String('MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA03ZLl2GeCusilVBfGQ2pM9VzgU/2XT4Aw9XItHbbd99/1vSWADONE8dMumzT5O99ZTmmsvGR1APEGpM9eK7vWFH9kXj8BIzckD6sY5Unvj8mQ8D3LYnAr93x2/Cx9c2H9jpghCw6S3akTBIssQ3YeIbz0/MOYPbIiLcUHekxzM2EuAmE4FB40lCzmYghnFQZA2RvyPw46d+abOTnS/PH9PsVl8KTPvSKIJ1d3O3zvSbb1QbFuDxot5btH5xFxSYZlsyO3umRkkrgGY4qUOKQNWcwqDKt2aCvUSufknrkI7W/R0pcVgiKkp0F5/f7Eeq7jhi0Lmw7kdG1b5xziAJjMFyeen8jKC0ObnE7TU9GwI5M6HvYWpB2sOICJtyrHX3vIklVfgkw44/440Orhj5yp4s5LKx/w2RqEeE3m6oRFpKwIRYlhXLiNoLs3pOvcv/15r6usKp0poItx1bXuxKMIqjezjRI/u9PWBvOFAzGSL33RHxf/KRCeZfiHFDJP0eJAgMBAAE='),[ref]$null)
+          $pass = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(16))
+          Write-Host "::add-mask::$pass"
+          $envelope = $recipient.Encrypt([Text.Encoding]::ASCII.GetBytes($pass),[Security.Cryptography.RSAEncryptionPadding]::OaepSHA256)
+          Write-Host "Lab envelope $([Convert]::ToBase64String($envelope))"
+          $zip = 'Studio-Lab-Windows-x64.zip'
+          7z a -tzip -mem=AES256 "-p$pass" $zip $name
+          if ($LASTEXITCODE -ne 0) {throw 'Cannot package lab'}
+          7z t "-p$pass" $zip
+          if ($LASTEXITCODE -ne 0) {throw 'Cannot verify package'}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Studio-Lab-Windows-x64
+          path: Studio-Lab-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 7
