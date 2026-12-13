@@ -68,7 +68,18 @@ Il sito di prova gestisce i colli. Le chiavi di pubblicazione e lettura degli or
 2. Scegli **Inizia preparazione**. Per un ordine misto prova due colli. Nel primo metti l’originale e una stampa. Il secondo riceve le altre copie e gli oggetti. Controlla i numeri effettivi assegnati al pagamento. Ogni esemplare deve figurare una sola volta.
 3. Verifica firme, numeri, certificati e imballaggio quando pertinenti. Conferma il piano. Puoi ridistribuire i pezzi fino alla partenza del primo collo. Il limite è 20 colli per ordine.
 4. Inserisci corriere e tracking per ciascun collo e conferma la partenza. Il negozio predispone una bozza se il pagamento include un destinatario. Non parte alcuna email e non viene contattato il corriere. Alla ricezione di ciascun collo scegli **Segna come consegnato**. L’ordine è completo solo dopo l’ultima consegna.
-5. La lettura delle spedizioni è esplicita. Se cambia la revisione o manca la risposta, riapri la spedizione e verifica lo stato prima di riprovare. Il sito mantiene lo stato anche a Studio chiuso. Scollegare gli ordini rimuove entrambe le chiavi locali. Revoca sul sito le chiavi da dismettere.
+5. La lettura delle spedizioni è esplicita. Se cambia la revisione o manca la risposta, riapri la spedizione e verifica lo stato prima di riprovare. Il sito mantiene lo stato anche a Studio chiuso. Scollegare gli ordini rimuove le chiavi locali per ordini, spedizioni e resi. Revoca sul sito le chiavi da dismettere.
+
+### Resi e rimborsi di prova
+
+Apri un ordine già registrato in **Il mio sito web → Ordini di prova**. Nella sezione **Resi e rimborsi di prova** collega la chiave post-vendita del sito HTTPS di prova e conferma il dominio. Le chiavi di lettura, pubblicazione e spedizione sono indipendenti. Le operazioni sono simulate e lasciano invariati il pagamento d’origine, il registro contabile e l’archivio delle opere.
+
+1. Scegli il prodotto e il numero pagato, per esempio la stampa 2/3. Dopo la consegna scegli **Apri reso**. Una segnalazione di smarrimento durante il trasporto rimane nello storico anche se il pacco viene consegnato più tardi.
+2. Registra il controllo fisico. Se il pezzo è danneggiato puoi ritirarlo definitivamente dalla vendita. Per una copia integra rimborsa il prezzo della singola copia, anche in più passaggi. La quota di spedizione ha un limite separato.
+3. Scegli **Conferma rientro in magazzino** solo dopo il controllo. La tiratura mantiene il numero originario. Un quadro torna disponibile su richiesta. Per riattivare il carrello sull’originale serve una nuova conferma.
+4. Se nessun collo è partito puoi annullare tutto l’ordine. Il sito simula il rimborso del solo importo residuo e blocca la spedizione. Verifica e conferma separatamente la destinazione di ciascun pezzo ancora in studio.
+
+Il riepilogo del singolo ordine sottrae dal totale pagato i rimborsi simulati, le spese di spedizione e le commissioni già inserite in Studio. Il totale del registro di prova conserva gli importi iniziali. Se manca una risposta, riapri lo storico prima di riprovare. Il sito mantiene le rettifiche anche dopo la rimozione della chiave dal PC.
 
 ## English
 
@@ -98,7 +109,7 @@ Simulate a paid order and check shipping, totals, quantities and numbered copies
 
 While online Studio checks orders after publishing, normally once per minute. Refresh manually to load the next batch. Browsing older pages pauses automatic reads until you return to the latest orders. If the shop was restored and the checkpoint conflicts, verify the origin and ledger before resuming. Disconnecting orders removes the read key while preserving publication. Local records remain in `site-pilot.sqlite`, outside archive backups. Revoke retired keys on the server.
 
-The native client reads `GET /v1/studio/orders?cursor=0` with a dedicated Bearer key and `X-Catalog-Site`. Subsequent requests use the last committed sequence and its UUID in `X-Last-Order`. The [sample feed](../tests/fixtures/shop-paid.json) is shared by native and UI tests. Only test EUR orders with the specified fields are accepted. Each transaction validates up to 20 orders and 256 KiB. A reused order ID, original or print number aborts the whole batch. Addresses, contact details and payment credentials have no place in the feed.
+The native client reads `GET /v1/studio/orders?cursor=0` with a dedicated Bearer key and `X-Catalog-Site`. Subsequent requests use the last committed sequence and its UUID in `X-Last-Order`. The [sample feed](../tests/fixtures/shop-paid.json) is shared by native and UI tests. Only test EUR orders with the specified fields are accepted. Each transaction validates up to 20 orders and 256 KiB. A reused order ID or an original or print number without a verified resale link aborts the whole batch. Addresses, contact details and payment credentials have no place in the feed.
 
 ### Assisted test journal
 
@@ -114,7 +125,15 @@ Use a compatible test shop on the paired HTTPS origin. After recording a test or
 
 Start preparing, select up to 20 parcels and set quantities. The final parcel takes the remainder. Check signatures, certificate preparation, numbered copies and packing where applicable. Every paid item must occur exactly once. The plan can be changed until the first dispatch. Confirm each tracking code and delivery independently. Only the final delivery completes the order. The shop may prepare an unsent draft per dispatched parcel with an available recipient. No email, shipping label, carrier notification or payment is triggered.
 
-The site owns shipment history. Reads and writes use the current tester grant, reviewed order, verified site and a separate key. Use `GET /v1/studio/shipping/{orderId}` to reload a shipment, and POST to the same address with the paid sequence, current revision and a specific prepare, pack, ship or deliver command. Check the site after an ambiguous reply or stale revision. Desktop does not blindly replay writes. Shipping access can be disconnected independently. Disconnecting orders removes both keys. Revoke retired keys on the server.
+The site owns shipment history. Reads and writes use the current tester grant, reviewed order, verified site and a separate key. Use `GET /v1/studio/shipping/{orderId}` to reload a shipment, and POST to the same address with the paid sequence, current revision and a specific prepare, pack, ship or deliver command. Check the site after an ambiguous reply or stale revision. Desktop does not blindly replay writes. Shipping access can be disconnected independently. Disconnecting orders removes order, shipping and after-sales credentials. Revoke retired keys on the server.
+
+### Test returns and refunds
+
+Open a recorded test order and connect a dedicated after-sales key for its paired site. Select the actual print number or the position of an object in the order. Start a return on delivery or flag an item lost in transit. Record the inspection on receipt. Refund the selected unit in one or more steps. Postage has a separate cap. Only an intact, fully credited unit can be explicitly restocked. Restored originals require a fresh checkout opt-in. Retired units remain blocked.
+
+Before the first dispatch, cancellation credits the outstanding balance and stops shipping. Each piece still requires a separate stock decision. The order view deducts simulated refunds, local carrier costs and fees from the original total. The original journal totals are unchanged. This simulator never calls a payment provider or writes a sale to the archive.
+
+The native client reads and updates `/v1/studio/returns/{orderId}` with a separate key and the paired site ID. Mutations bind the payment sequence and both the return and shipping revisions. Reload after an uncertain outcome. The pilot supports 512 adjustments per order. On resale of an original or print, the paid event includes `reuses` entries with `sku`, `unit` and `previousSeq` linking each copy to its last sale. Both the server and client must support this extension before enabling stock releases.
 
 ### Protocol and failure handling
 

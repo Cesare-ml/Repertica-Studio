@@ -108,7 +108,18 @@ pub(crate) fn record(
             Line::Original {sku,work,qty,unit,..} => {
                 originals+=*qty;
                 let id=crate::site_queue::review_artwork(archive,q,scope,&work.id,work.revision,Some(*unit))?;
-                (sku,"original",Some(id),qty,unit)
+                // Preserve the unique index for first sales. Only the exact
+                // successor validated by the inbox is a second journal line.
+                // A different publication cannot inherit another work's proof.
+                let (resale, clash): (bool, bool) = q.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM shop_resales WHERE scope=? AND seq=?
+                         AND sku=? AND serial=1),
+                     EXISTS(SELECT 1 FROM shop_review_lines WHERE scope=? AND artwork=?
+                         AND kind IN ('original','resale') AND sku<>?)",
+                    params![scope,seq,sku,scope,id,sku], |r| Ok((r.get(0)?,r.get(1)?)),
+                ).map_err(storage)?;
+                if clash { return Err(CONFLICT.into()); }
+                (sku,if resale { "resale" } else { "original" },Some(id),qty,unit)
             }
             Line::Print {sku,work,qty,unit,..} => {
                 prints+=*qty;

@@ -1,3 +1,4 @@
+import type { AfterCommand } from './shop-returns';
 import type { ShippingCommand } from './shop-shipping';
 import { readJournal, type ReviewJournal, type ReviewInput } from './shop-review';
 import type { Artwork } from './models';
@@ -20,10 +21,11 @@ export interface ShopOrder {
 export interface ShopPage {
   reviews?:ReviewJournal;
   shippingConnected?:boolean;
+  returnsConnected?:boolean;
   connected:boolean; cursor:number; events:ShopOrder[]; hasOlder:boolean;
   hasMore:boolean; before:number; syncedAt:number|null;
 }
-export type OrderCommand = ShippingCommand | {op:'record'; before:number; seq:number; orderId:string; input:ReviewInput} | {op:'connect'; key:string} | {op:'disconnect'} |
+export type OrderCommand = AfterCommand | ShippingCommand | {op:'record'; before:number; seq:number; orderId:string; input:ReviewInput} | {op:'connect'; key:string} | {op:'disconnect'} |
   {op:'refresh'} | {op:'page'; before:number};
 export type LinkState = 'object'|'matched'|'unlinked'|'changed'|'unavailable';
 type LocalRow = {
@@ -67,6 +69,10 @@ export function readShopPage(raw:unknown,site:string): ShopPage {
   if (page && Object.hasOwn(page,'shippingConnected')) {
     if (typeof page.shippingConnected!=='boolean' || !hasReviews) return reject();
     fields.push('shippingConnected');
+  }
+  if (page && Object.hasOwn(page,'returnsConnected')) {
+    if (typeof page.returnsConnected!=='boolean' || !hasReviews) return reject();
+    fields.push('returnsConnected');
   }
   if (!keys(page,fields) ||
       page.test!==true || page.siteId!==site || page.connected!==true ||

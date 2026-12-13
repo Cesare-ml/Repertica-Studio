@@ -4,6 +4,8 @@
 pub(crate) mod review;
 #[path = "shop_shipping.rs"]
 pub(crate) mod shipping;
+#[path = "shop_returns.rs"]
+pub(crate) mod returns;
 
 #[cfg(test)]
 #[path = "shop_review_tests.rs"]
@@ -12,7 +14,7 @@ mod review_tests;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const INVALID: &str = "shop_invalid";
 const CONFLICT: &str = "shop_conflict";
@@ -35,6 +37,11 @@ CREATE TABLE IF NOT EXISTS shop_products (
 CREATE TABLE IF NOT EXISTS shop_units (
     scope TEXT NOT NULL, sku TEXT NOT NULL, serial INTEGER NOT NULL CHECK(serial > 0),
     PRIMARY KEY(scope,sku,serial)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS shop_resales (
+    scope TEXT NOT NULL, sku TEXT NOT NULL, serial INTEGER NOT NULL,
+    seq INTEGER NOT NULL, previous_seq INTEGER NOT NULL CHECK(previous_seq>0 AND previous_seq<seq),
+    PRIMARY KEY(scope,seq,sku,serial), UNIQUE(scope,previous_seq,sku,serial)
 ) WITHOUT ROWID;
 "#;
 
@@ -69,6 +76,16 @@ struct Event {
     shipping: i64,
     total: i64,
     lines: Vec<Line>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reuses: Vec<Reuse>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Reuse {
+    sku: String,
+    unit: i64,
+    previous_seq: i64,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -230,11 +247,19 @@ pub(crate) fn apply(
         "INSERT OR IGNORE INTO shop_units(scope,sku,serial) VALUES(?,?,?)",
     ).map_err(storage)?;
     let mut previous = after;
-    for event in &page.events {
+    for mut event in page.events {
         require(event.seq > previous)?;
         previous = event.seq;
+        // A resale proof is private feed metadata, not a change to a paid
+        // line. Persist the chain separately and keep the WebView order shape.
+        require(event.reuses.len() <= 1024)?;
+        let mut reuses = HashMap::new();
+        for proof in std::mem::take(&mut event.reuses) {
+            require((1..event.seq).contains(&proof.previous_seq) &&
+                reuses.insert((proof.sku, proof.unit), proof.previous_seq).is_none())?;
+        }
         let items = event.validate(site_id)?;
-        let payload = serde_json::to_string(event).map_err(|_| INVALID)?;
+        let payload = serde_json::to_string(&event).map_err(|_| INVALID)?;
         let written = queue.execute(
             "INSERT OR IGNORE INTO shop_orders(scope,seq,order_id,payload) VALUES(?,?,?,?)",
             params![scope, event.seq, event.order_id, payload],
@@ -258,11 +283,34 @@ pub(crate) fn apply(
                 return Err(CONFLICT.into());
             }
             for serial in p.units {
-                if allocate.execute(params![scope, p.sku, serial]).map_err(storage)? != 1 {
-                    return Err(CONFLICT.into());
+                let first = allocate.execute(params![scope, p.sku, serial]).map_err(storage)? == 1;
+                let proof = reuses.remove(&(p.sku.to_owned(), *serial));
+                match (first, proof) {
+                    (true, None) => (),
+                    (false, Some(prior)) => {
+                        // The previous payment must be known in this scope,
+                        // contain the same unit and have no existing successor.
+                        let raw: String = queue.query_row(
+                            "SELECT payload FROM shop_orders WHERE scope=? AND seq=?",
+                            params![scope, prior], |r| r.get(0),
+                        ).optional().map_err(storage)?.ok_or(CONFLICT)?;
+                        let parent: Event = serde_json::from_str(&raw).map_err(|_| STORAGE)?;
+                        if parent.seq != prior || !parent.validate(site_id)?.iter().any(|line|
+                            line.sku == p.sku && line.kind == p.kind && line.units.contains(serial)) {
+                            return Err(CONFLICT.into());
+                        }
+                        if queue.execute(
+                            "INSERT OR IGNORE INTO shop_resales(scope,sku,serial,seq,previous_seq)
+                             VALUES(?,?,?,?,?)", params![scope,p.sku,serial,event.seq,prior],
+                        ).map_err(storage)? != 1 {
+                            return Err(CONFLICT.into());
+                        }
+                    }
+                    _ => return Err(CONFLICT.into()),
                 }
             }
         }
+        require(reuses.is_empty())?;
     }
     Ok(page.has_more)
 }
@@ -380,6 +428,39 @@ mod tests {
         enlarged["lines"][0]["editionSize"] = json!(101);
         assert_eq!(ingest(&mut db, "a", 3, page(vec![enlarged])).unwrap_err(), CONFLICT);
         ingest(&mut db, "a", 3, page(vec![purchase(8, 2)])).unwrap();
+    }
+
+    #[test]
+    fn verified_restock_chain_allows_one_successor_per_serial_and_payment() {
+        let mut db = Connection::open_in_memory().unwrap();
+        let resale = |seq: i64, previous: i64| {
+            let mut e = purchase(seq, 4);
+            e["reuses"] = json!([{"sku":"TEST-1","unit":4,"previousSeq":previous}]);
+            e
+        };
+        // A new installation can receive the entire chain on its first page.
+        ingest(&mut db, "a", 0, page(vec![purchase(1,4), resale(3,1)])).unwrap();
+        assert!(list(&db,"a",0).unwrap()["events"][0].get("reuses").is_none());
+        assert!(ingest(&mut db, "a", 3, page(vec![resale(7,1)])).is_err());
+        assert!(ingest(&mut db, "a", 3, page(vec![resale(7,2)])).is_err());
+        assert!(ingest(&mut db, "a", 3, page(vec![resale(7,7)])).is_err());
+        assert!(ingest(&mut db, "b", 0, page(vec![resale(7,3)])).is_err());
+        for invalid in [
+            json!([]),
+            json!([{"sku":"TEST-1","unit":5,"previousSeq":3}]),
+            json!([{"sku":"TEST-1","unit":4,"previousSeq":3,"private":"hidden"}]),
+            json!([{"sku":"TEST-1","unit":4,"previousSeq":3},{"sku":"OBJ","unit":1,"previousSeq":3}]),
+            json!([{"sku":"TEST-1","unit":4,"previousSeq":3},{"sku":"TEST-1","unit":4,"previousSeq":3}]),
+        ] {
+            let mut bad = resale(7,3);
+            bad["reuses"] = invalid;
+            assert!(ingest(&mut db, "a", 3, page(vec![bad])).is_err());
+        }
+        // Even a valid successor must roll back with a bad later event.
+        assert!(ingest(&mut db, "a", 3, page(vec![resale(7,3),purchase(8,4)])).is_err());
+        assert_eq!(cursor(&db,"a").unwrap(),3);
+        ingest(&mut db, "a", 3, page(vec![resale(7,3)])).unwrap();
+        assert_eq!(cursor(&db,"a").unwrap(),7);
     }
 
     #[test]

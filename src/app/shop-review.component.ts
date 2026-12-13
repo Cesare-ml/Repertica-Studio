@@ -1,3 +1,5 @@
+import { ShopReturnsComponent } from './shop-returns.component';
+import { returnText } from './shop-returns-text';
 import { ShopShippingComponent } from './shop-shipping.component';
 import { shippingAccess, type ShippingLabel } from './shop-shipping-access';
 import { Component, EventEmitter, Input, Output, signal } from '@angular/core';
@@ -12,7 +14,7 @@ import { ShopProofsComponent } from './shop-proofs.component';
 @Component({
   standalone:true,
   selector:'rp-shop-review',
-  imports:[ShopProofsComponent,ShopShippingComponent],
+  imports:[ShopProofsComponent,ShopShippingComponent,ShopReturnsComponent],
   template:`
     @if (record; as entry) {
       <div class="saved">
@@ -21,16 +23,21 @@ import { ShopProofsComponent } from './shop-proofs.component';
         <dl>
           <dt>{{ t('postage') }}</dt><dd>{{ money(entry.postage) }}</dd>
           <dt>{{ t('fee') }}</dt><dd>{{ money(entry.fee) }}</dd>
-          <dt>{{ t('net') }}</dt><dd>{{ money(order.total-entry.postage-entry.fee) }}</dd>
+          <dt>{{ t('net') }} @if (publisher.shop?.returnsConnected!==undefined) { · {{ after('initial') }} }</dt><dd>{{ money(order.total-entry.postage-entry.fee) }}</dd>
         </dl>
       </div>
       <rp-shop-proofs [order]="order" [entry]="entry" [language]="language" />
+      @if (publisher.isCancelled(order)) {
+        <p class="notice" role="status">{{ after('cancelled') }}</p>
+      }
       @if (publisher.shop?.shippingConnected!==undefined) {
         @if (publisher.shop?.shippingConnected) {
-          <rp-shop-shipping [publisher]="publisher" [order]="order" [language]="language" />
+          @if (!publisher.isCancelled(order)) {
+            <rp-shop-shipping [publisher]="publisher" [order]="order" [language]="language" />
+          }
           <button type="button" class="secondary disconnect-shipping" [disabled]="publisher.busy"
              (click)="publisher.disconnectShipping(order)">{{ shipText('unlink') }}</button>
-        } @else {
+        } @else if (!publisher.isCancelled(order)) {
           <label>{{ shipText('key') }}
             <input #shippingKey type="password" class="shipping-key" autocomplete="new-password"
               autocapitalize="none" spellcheck="false" [disabled]="locked"
@@ -40,6 +47,9 @@ import { ShopProofsComponent } from './shop-proofs.component';
             (click)="publisher.connectShipping(order,shippingKey)">{{ shipText('link') }}</button>
         }
         @if (shippingProblem; as problem) { <p role="alert" class="notice">{{ problem }}</p> }
+      }
+      @if (publisher.shop?.returnsConnected!==undefined) {
+        <rp-shop-returns [publisher]="publisher" [order]="order" [entry]="entry" [language]="language" />
       }
     } @else if (blocked) {
       <p class="notice" role="status">{{ t('review_changed') }}</p>
@@ -153,6 +163,7 @@ export class ShopReviewComponent {
   private readonly confirming=signal(false);
   private readonly prices = new Map<AppLanguage,Intl.NumberFormat>();
 
+  after(k:'initial'|'cancelled'){return returnText(k,this.language);}
   get record() { return this.journal.entries.find(e=>e.orderId===this.order.orderId); }
   get locked() { return this.confirming() || this.publisher.busy || !!this.publisher.shopError; }
   get blocked() {

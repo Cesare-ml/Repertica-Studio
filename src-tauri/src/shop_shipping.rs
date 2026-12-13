@@ -75,7 +75,7 @@ fn matches(ok: bool) -> Result<(), String> {
     if ok { Ok(()) } else { Err(CONFLICT.into()) }
 }
 
-fn reviewed(q: &Connection, scope: &str, site: &str, order_id: &str) -> Result<Event, String> {
+pub(super) fn reviewed(q: &Connection, scope: &str, site: &str, order_id: &str) -> Result<Event, String> {
     require(order_id.len() == 36)?;
     let (seq, payload): (i64, String) = q.query_row(
         "SELECT o.seq, o.payload FROM shop_orders o

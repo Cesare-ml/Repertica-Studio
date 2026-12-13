@@ -1,3 +1,5 @@
+import { readAftercare, validAfterAction, type AfterState, type AfterCommand, type AfterAction } from './shop-returns';
+import { returnText } from './shop-returns-text';
 import { shippingAccess } from './shop-shipping-access';
 import { shippingText } from './shop-shipping-text';
 import { readShipping, validAction, type ShippingAction, type ShippingState, type ShippingCommand } from './shop-shipping';
@@ -129,10 +131,17 @@ export class SitePublisher {
   reviewError: {orderId:string; code:string}|null = null;
   shipping:ShippingState|null=null;
   shippingError:{orderId:string;code:string}|null=null;
+  aftercare:AfterState|null=null;
+  returnsError:{orderId:string;code:string}|null=null;
+  private readonly cancelledOrders=new Set<string>();
+  isCancelled(order:ShopOrder) { return this.cancelledOrders.has(order.orderId); }
   private nextShopCheck = 0;
   private confirmingOrder = false;
 
   private clearShop(): void {
+    this.aftercare=null;
+    this.returnsError=null;
+    this.cancelledOrders.clear();
     this.shipping=null;
     this.shippingError=null;
     this.shop = null;
@@ -208,7 +217,7 @@ export class SitePublisher {
   async connectShipping(order:ShopOrder,field:HTMLInputElement):Promise<void> {
     const key=field.value.trim();
     field.value='';
-    if (!this.origin || this.shop?.shippingConnected!==false) return;
+    if (this.isCancelled(order) || !this.origin || this.shop?.shippingConnected!==false) return;
     if (!/^[0-9a-f]{64}$/.test(key)) {
       this.shippingError={orderId:order.orderId,code:'ship_key'};
       this.changed();
@@ -223,7 +232,7 @@ export class SitePublisher {
   }
 
   async shipment(order:ShopOrder,action:ShippingAction):Promise<void> {
-    if (!this.shop?.shippingConnected || !validAction(order,this.shipping,action)) return;
+    if (this.isCancelled(order) || !this.shop?.shippingConnected || !validAction(order,this.shipping,action)) return;
     await this.shipCommand(order,{op:'shipment',orderId:order.orderId,before:this.shop.before,
       request:structuredClone(action)});
   }
@@ -267,6 +276,71 @@ export class SitePublisher {
     await this.run({action:'orders',command});
   }
 
+  async connectReturns(order:ShopOrder,field:HTMLInputElement):Promise<void> {
+    const key=field.value.trim();
+    field.value='';
+    if (!this.origin || this.shop?.returnsConnected!==false) return;
+    if (!/^[a-f0-9]{64}$/.test(key)) {
+      this.returnsError={orderId:order.orderId,code:'return_key'};
+      this.changed();
+      return;
+    }
+    await this.afterCommand(order,{op:'returnsConnect',orderId:order.orderId,before:this.shop.before,key});
+  }
+
+  async disconnectReturns(order:ShopOrder):Promise<void> {
+    if (!this.shop?.returnsConnected) return;
+    await this.afterCommand(order,{op:'returnsDisconnect',orderId:order.orderId,before:this.shop.before});
+  }
+
+  async returns(order:ShopOrder,action:AfterAction):Promise<void> {
+    if (!this.shop?.returnsConnected || !validAfterAction(order,this.aftercare,action)) return;
+    await this.afterCommand(order,{op:'aftercare',orderId:order.orderId,before:this.shop.before,
+      request:structuredClone(action)});
+  }
+
+  private async afterCommand(order:ShopOrder,command:AfterCommand):Promise<void> {
+    const {origin,epoch,shop,aftercare}=this;
+    const session=this.snapshot?.session;
+    const {orderId}=order;
+    const forget=command.op==='returnsDisconnect';
+    if (!origin || !shop?.reviews || !shop.connected || this.busy || this.confirmingOrder || this.review ||
+        !shop.events.includes(order) || !shop.reviews.entries.some(e=>e.orderId===orderId)) return;
+    const canSend=()=>forget || (this.context().online && this.context().tester===true && !this.shopError);
+    if (!canSend()) {
+      this.returnsError={orderId,code:'return_failed'};
+      this.changed();
+      return;
+    }
+    const action=command.op==='aftercare'?command.request:null;
+    if (action?.op!=='read') {
+      const lang=this.context().language;
+      const prompt=[returnText(forget?'forget':action?'confirm':'approve',lang),origin,order.reference];
+      if (action) {
+        prompt.push(returnText(action.op,lang));
+        const line=order.lines.find(l=>l.sku===action.sku);
+        if (line) prompt.push(line.sku+' · '+action.unit+(line.editionSize?'/'+line.editionSize:''));
+        else if (action.op==='refund') prompt.push(returnText('shipping',lang));
+        if (action.op==='restock' && line?.kind==='original') prompt.push(returnText('inquiry',lang));
+        if (action.op==='cancel' || action.op==='refund')
+          prompt.push(new Intl.NumberFormat(lang,{style:'currency',currency:'EUR'}).format(action.cents/100));
+      }
+      this.confirmingOrder=true;
+      let yes=false;
+      try { yes=await this.confirmed(prompt.join('\n')); }
+      catch {
+        if (epoch===this.epoch && this.shop===shop) {
+          this.returnsError={orderId,code:'return_failed'};
+          this.changed();
+        }
+      } finally { this.confirmingOrder=false; }
+      if (!yes || this.epoch!==epoch || this.origin!==origin || this.snapshot?.session!==session ||
+          this.busy || this.review || this.shop!==shop || this.aftercare!==aftercare || !canSend()) return;
+    }
+    this.returnsError=null;
+    await this.run({action:'orders',command});
+  }
+
   async refreshOrders(): Promise<void> {
     if (!this.origin || !this.shop || this.busy || this.review) return;
     await this.run({action:'orders',command:{op:'refresh'}});
@@ -303,7 +377,14 @@ export class SitePublisher {
       return;
     }
     const shipping=command.op==='shipment'||command.op==='shippingConnect'||command.op==='shippingDisconnect';
+    const returns=command.op==='aftercare'||command.op==='returnsConnect'||command.op==='returnsDisconnect';
     let raw=data.shop;
+    let after:unknown;
+    if (returns && command.op!=='returnsDisconnect') {
+      const {aftercare,...rest}=(data.shop??{}) as {aftercare?:unknown};
+      raw=rest;
+      after=aftercare;
+    }
     let state:unknown;
     if (shipping && command.op!=='shippingDisconnect') {
       const {shipment,...rest}=(data.shop??{}) as {shipment?:unknown};
@@ -311,7 +392,7 @@ export class SitePublisher {
       state=shipment;
     }
     const page = {...readShopPage(raw,data.siteId)};
-    const local=command.op==='page' || command.op==='record' || shipping;
+    const local=command.op==='page' || command.op==='record' || shipping || returns;
     if (page.before!==(local ? command.before : 0) ||
         page.cursor<(this.shop?.cursor ?? 0)) throw Error('shop_conflict');
     if (command.op==='record') {
@@ -329,11 +410,34 @@ export class SitePublisher {
       const next=readShipping(state,order,data.siteId,command.op==='shipment'?command.request:{op:'read'});
       if (this.shipping?.orderId===next.orderId && next.revision<this.shipping.revision)
         throw Error('ship_conflict');
+      if (this.aftercare?.orderId===next.orderId) {
+        if (this.aftercare.shippingRevision>next.revision) throw Error('ship_conflict');
+        if (this.aftercare.shippingRevision!==next.revision) this.aftercare=null;
+      }
       this.shipping=next;
       this.shippingError=null;
     } else if (command.op==='shippingDisconnect' && page.shippingConnected!==false) {
       throw Error('ship_conflict');
     }
+    if (returns && command.op!=='returnsDisconnect') {
+      const order=page.events.find(o=>o.orderId===command.orderId);
+      if (!order || !page.returnsConnected || !page.reviews?.entries.some(e=>e.orderId===order.orderId))
+        throw Error('return_conflict');
+      const next=readAftercare(after,order,data.siteId,command.op==='aftercare'?command.request:{op:'read'},this.aftercare);
+      if (!next.cancelled && this.isCancelled(order)) throw Error('return_conflict');
+      if (this.shipping?.orderId===next.orderId) {
+        if (this.shipping.revision>next.shippingRevision) throw Error('return_conflict');
+        if (next.cancelled || this.shipping.revision!==next.shippingRevision) this.shipping=null;
+      }
+      if (next.cancelled) this.cancelledOrders.add(next.orderId);
+      this.aftercare=next;
+    } else if (command.op==='returnsDisconnect' && page.returnsConnected!==false) {
+      throw Error('return_conflict');
+    }
+    if (!page.returnsConnected || !page.reviews?.entries.some(e=>e.orderId===this.aftercare?.orderId))
+      this.aftercare=null;
+    if (!page.reviews?.entries.some(e=>e.orderId===this.returnsError?.orderId) || returns)
+      this.returnsError=null;
     if (!page.shippingConnected || !page.reviews?.entries.some(e=>e.orderId===this.shipping?.orderId))
       this.shipping=null;
     if (!page.reviews?.entries.some(e=>e.orderId===this.shippingError?.orderId) || shipping)
@@ -471,7 +575,8 @@ export class SitePublisher {
     const checking = request.action === 'status';
     const orders = request.action === 'orders';
     const receiving = orders && (request.command.op==='refresh' || request.command.op==='connect' ||
-      request.command.op==='shipment' || request.command.op==='shippingConnect');
+      request.command.op==='shipment' || request.command.op==='shippingConnect' ||
+      request.command.op==='aftercare' || request.command.op==='returnsConnect');
     if (this.busy || this.destroyed || !c.signedIn || (checking ? c.tester !== true : !this.ready)) return false;
     const valid = () => !this.destroyed && epoch === this.epoch && c.revision === this.context().revision
       && this.context().signedIn && this.context().tester !== false;
@@ -509,11 +614,20 @@ export class SitePublisher {
       if (['pilot_denied', 'sign_in_required', 'session_changed', 'site_link_changed', 'invalid_snapshot'].includes(code)
           || (checking && code !== 'network_unavailable')) {
         this.invalidate();
+      } else if (orders && (request.command.op==='aftercare' || request.command.op==='returnsConnect' ||
+                 request.command.op==='returnsDisconnect')) {
+        // The site may already have accepted the refund or cancellation.
+        // Never retry or offer mutations based on an uncertain outcome.
+        this.aftercare=null;
+        if (this.shipping?.orderId===request.command.orderId) this.shipping=null;
+        this.returnsError={orderId:request.command.orderId,
+          code:['return_invalid','return_key','return_conflict'].includes(code)?code:'return_failed'};
       } else if (orders && (request.command.op==='shipment' || request.command.op==='shippingConnect' ||
                  request.command.op==='shippingDisconnect')) {
         // A lost response may follow a successful dispatch. Never retry the
         // command automatically or allow another write against stale data.
         this.shipping=null;
+        if (this.aftercare?.orderId===request.command.orderId) this.aftercare=null;
         this.shippingError={orderId:request.command.orderId,
           code:['ship_invalid','ship_key','ship_conflict'].includes(code)?code:'ship_failed'};
       } else if (orders && request.command.op==='record' && code!=='shop_key' && code!=='shop_invalid') {
@@ -530,6 +644,8 @@ export class SitePublisher {
         if (this.shop && (code==='shop_key' || code==='shop_conflict' || code==='shop_invalid')) {
           this.shipping=null;
           this.shippingError=null;
+          this.aftercare=null;
+          this.returnsError=null;
           this.shop = {...this.shop,reviews:undefined,events:[],hasOlder:false,before:0,hasMore:false,syncedAt:null};
         }
       } else {

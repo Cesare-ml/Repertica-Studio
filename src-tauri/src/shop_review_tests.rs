@@ -86,6 +86,30 @@ fn mixed_review_is_atomic_replayable_and_separate_from_the_artist_archive() {
     assert_eq!(record(&reopened, 991).unwrap_err(), "review_conflict");
     assert_eq!(read(&reopened), saved);
     assert_eq!(changes(&reopened), archive_writes);
+
+    // A shop-confirmed resale can be recorded without erasing the first
+    // review. Both journal entries leave the archive and its sales untouched.
+    let mut resale = feed.clone();
+    let second = &mut resale["events"][0];
+    let id2 = "00000000-0000-4000-8000-000000000002";
+    second["orderId"] = json!(id2);
+    second["reference"] = json!(format!("TEST-{id2}"));
+    second["seq"] = json!(seq + 1);
+    second["reuses"] = json!([
+        {"sku":second["lines"][0]["sku"],"unit":1,"previousSeq":seq},
+        {"sku":"ED-3","unit":1,"previousSeq":seq},
+        {"sku":"ED-3","unit":2,"previousSeq":seq}
+    ]);
+    resale["nextCursor"] = json!(seq + 1);
+    queue::with_queue(&reopened, &scope, |archive, q| {
+        apply(q, &scope, site, seq, &serde_json::to_vec(&resale).unwrap())?;
+        let input = serde_json::from_value(json!({
+            "collectorId":"c", "sampleId":null, "fee":990, "postage":1500, "confirmed":true
+        })).unwrap();
+        review::record(archive, q, &scope, site, id2, seq + 1, &input)
+    }).unwrap();
+    assert_eq!(read(&reopened)["reviews"]["totals"]["originals"],2);
+    assert_eq!(changes(&reopened), archive_writes);
     let unchanged: bool = reopened.conn.lock().unwrap().query_row("
         SELECT (SELECT count(*) FROM collectors)=1
             AND (SELECT status FROM artworks WHERE id='work')='available'
