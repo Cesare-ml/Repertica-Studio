@@ -1,3 +1,5 @@
+import { matchLine, readShopPage, type OrderCommand, type ShopPage, type ShopLine } from './shop-orders';
+import { shopInboxText } from './shop-inbox-text';
 import type { Artwork } from './models';
 import type { AppLanguage } from './i18n';
 import { siteText, type SiteLabel } from './site-publisher-text';
@@ -16,9 +18,10 @@ type SiteRow = {
   artworkId: string; publicId: string; revision: number; state: keyof typeof labels;
   visible: boolean; options: PublicationOptions | null
 };
-type Snapshot = { session: string; siteId: string | null; origin: string | null; rows: SiteRow[]; error: string | null };
-type Context = { signedIn: boolean; revision: number; tester: boolean | null; online: boolean; language: AppLanguage };
+type Snapshot = { session: string; siteId: string | null; origin: string | null; rows: SiteRow[]; error: string | null; shop?:unknown };
+type Context = { currentSale?:(id:string)=>boolean; signedIn: boolean; revision: number; tester: boolean | null; online: boolean; language: AppLanguage };
 type Action = {action: 'status' | 'sync' | 'disconnect'}
+  | {action: 'orders'; command: OrderCommand}
   | {action: 'connect'; origin: string; token: string}
   | {action: 'set'; artworkId: string; options: PublicationOptions | null};
 type Bridge = (request: Action & { session?: string }) => Promise<unknown>;
@@ -115,7 +118,94 @@ export class SitePublisher {
   get collectionsValid(): boolean { return !!this.review && validCollections(this.review.collections); }
   get progress(): boolean { return this.syncing; }
 
+  shop: ShopPage|null = null;
+  shopError: string|null = null;
+  shopBusy = false;
+  private nextShopCheck = 0;
+
+  private clearShop(): void {
+    this.shop = null;
+    this.shopError = null;
+    this.shopBusy = false;
+    this.nextShopCheck = 0;
+  }
+
+  orderArtwork(line: ShopLine, artworks: Artwork[]) {
+    return matchLine(line, this.ready ? this.snapshot!.siteId : null,
+      this.rows.values(), artworks, this.context().currentSale);
+  }
+
+  async connectOrders(field: HTMLInputElement): Promise<void> {
+    const key = field.value.trim();
+    field.value = '';
+    const {origin,epoch} = this;
+    const session = this.snapshot?.session;
+    if (!origin || this.busy || this.shop?.connected || this.review) return;
+    if (!/^[0-9a-f]{64}$/.test(key)) { this.shopError = 'shop_key'; return; }
+    if (!await this.confirmed(shopInboxText('confirm', this.context().language) + '\n' + origin) ||
+        this.epoch !== epoch || this.origin !== origin || this.snapshot?.session !== session ||
+        this.busy || this.shop || this.review) return;
+    await this.run({action:'orders',command:{op:'connect',key}});
+  }
+
+  async disconnectOrders(): Promise<void> {
+    const {origin,epoch} = this;
+    const session = this.snapshot?.session;
+    if (!origin || !this.shop || this.busy || this.review) return;
+    if (!await this.confirmed(shopInboxText('forget', this.context().language) + '\n' + origin) ||
+        this.epoch !== epoch || this.origin !== origin || this.snapshot?.session !== session ||
+        this.busy || !this.shop || this.review) return;
+    await this.run({action:'orders',command:{op:'disconnect'}});
+  }
+
+  async refreshOrders(): Promise<void> {
+    if (!this.origin || !this.shop || this.busy || this.review) return;
+    await this.run({action:'orders',command:{op:'refresh'}});
+  }
+
+  async orderPage(before: number): Promise<void> {
+    if (!this.origin || !this.shop || this.busy || this.review ||
+        !Number.isSafeInteger(before) || before<0 ||
+        (before!==0 && (!this.shop.hasOlder || before!==this.shop.events.at(-1)?.seq))) return;
+    await this.run({action:'orders',command:{op:'page',before}});
+  }
+
+  private applyShop(request: Action, data: Snapshot): void {
+    if (request.action!=='orders') {
+      if (request.action==='status' || !data.origin || data.siteId!==this.snapshot?.siteId ||
+          data.origin!==this.snapshot?.origin) this.clearShop();
+      if (request.action==='status' && data.shop && data.siteId) {
+        try {
+          this.shop = readShopPage(data.shop,data.siteId);
+        } catch {
+          // Preserve withdrawal and disconnect even if cached records are unreadable.
+          this.shop = {connected:true,cursor:0,events:[],hasOlder:false,hasMore:false,before:0,syncedAt:null};
+          this.shopError = 'storage_unavailable';
+          this.nextShopCheck = this.clock()+50_000;
+        }
+      }
+      return;
+    }
+    const {command} = request;
+    if (!data.siteId || data.origin!==this.origin || data.siteId!==this.snapshot?.siteId ||
+        data.session!==this.snapshot.session) throw Error('invalid_snapshot');
+    if (command.op==='disconnect') {
+      this.clearShop();
+      return;
+    }
+    const page = {...readShopPage(data.shop,data.siteId)};
+    if (page.before!==(command.op==='page' ? command.before : 0) ||
+        page.cursor<(this.shop?.cursor ?? 0)) throw Error('shop_conflict');
+    if (command.op==='page' && this.shop) {
+      page.hasMore = this.shop.hasMore;
+      page.syncedAt = this.shop.syncedAt;
+    } else this.nextShopCheck = this.clock()+50_000;
+    this.shop = page;
+    this.shopError = null;
+  }
+
   invalidate(): void {
+    this.clearShop();
     this.epoch++;
     clearTimeout(this.expiry);
     this.snapshot = null;
@@ -152,8 +242,13 @@ export class SitePublisher {
     }
     // Bound any one drain. Pending rows remaining after ten batches resume on the next tick.
     for (let n = 0; n < 10 && this.origin && this.context().online; n++) {
-      if (!await this.run({action: 'sync'}) || !this.pendingCount) return;
+      const ok = await this.run({action: 'sync'});
+      if (!ok || !this.pendingCount) break;
     }
+    // Read at most one page per normal tick. Keep any older page being read
+    // on screen until the tester chooses to return to the latest orders.
+    if (this.shop?.connected && !this.shop.before && this.context().online &&
+        (force || this.clock() >= this.nextShopCheck)) await this.refreshOrders();
   }
 
   archiveChanged(): void {
@@ -231,18 +326,22 @@ export class SitePublisher {
   private async run(request: Action): Promise<boolean> {
     const c = this.context(), epoch = this.epoch;
     const checking = request.action === 'status';
+    const orders = request.action === 'orders';
+    const receiving = orders && (request.command.op==='refresh' || request.command.op==='connect');
     if (this.busy || this.destroyed || !c.signedIn || (checking ? c.tester !== true : !this.ready)) return false;
     const valid = () => !this.destroyed && epoch === this.epoch && c.revision === this.context().revision
       && this.context().signedIn && this.context().tester !== false;
     this.busy = true;
+    this.shopBusy = orders;
     this.syncing = request.action === 'sync';
     this.changed();
     try {
       const raw = await this.send(checking ? request : {...request, session:this.snapshot!.session});
       if (!valid()) return false;
       const data = parseSnapshot(raw);
+      this.applyShop(request,data);
       this.sessionRevision = c.revision;
-      if (checking || this.syncing || request.action === 'connect') {
+      if (checking || this.syncing || request.action === 'connect' || receiving) {
         this.lastCheck = this.clock();
         this.deadline = this.lastCheck + 300_000;
         clearTimeout(this.expiry);
@@ -250,10 +349,12 @@ export class SitePublisher {
           if (valid()) { this.invalidate(); this.changed(); }
         }, 300_000);
       }
-      this.snapshot = data;
+      // Never retain the previous order page in the publication snapshot.
+      this.snapshot = {...data,shop:undefined};
       this.rows = new Map(data.rows.map(row => [row.artworkId, row]));
       this.conflicts = data.rows.filter(row => row.state === 'conflict');
       this.pendingCount = data.rows.filter(row => row.state.startsWith('pending-')).length;
+      if (orders) return true;
       if (data.error) throw data.error;
       this.error = null;
       this.retryAt = this.failures = 0;
@@ -264,6 +365,15 @@ export class SitePublisher {
       if (['pilot_denied', 'sign_in_required', 'session_changed', 'site_link_changed', 'invalid_snapshot'].includes(code)
           || (checking && code !== 'network_unavailable')) {
         this.invalidate();
+      } else if (orders) {
+        // A failed order read must never hold up publication or withdrawal.
+        this.nextShopCheck = this.clock()+50_000;
+        this.shopError = code==='site_queue_unavailable' ? 'storage_unavailable'
+          : ['storage_unavailable','shop_invalid','shop_key','shop_conflict','network_unavailable'].includes(code)
+            ? code : 'shop_failed';
+        if (this.shop && (code==='shop_key' || code==='shop_conflict' || code==='shop_invalid')) {
+          this.shop = {...this.shop,events:[],hasOlder:false,before:0,hasMore:false,syncedAt:null};
+        }
       } else {
         this.error = code === 'site_conflict' ? 'conflict' : code === 'site_unauthorized' ? 'unauthorized'
           : ['invalid_artwork','artwork_not_found'].includes(code) ? 'invalidWork'
@@ -274,7 +384,7 @@ export class SitePublisher {
       return false;
     } finally {
       if (valid()) {
-        this.busy = this.syncing = false;
+        this.shopBusy = this.busy = this.syncing = false;
         this.changed();
         if (this.resync) { this.resync = false; queueMicrotask(() => void this.tick()); }
       } else if (!this.destroyed) {

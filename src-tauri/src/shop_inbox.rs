@@ -317,6 +317,20 @@ mod tests {
     }
 
     #[test]
+    fn mixed_checkout_contract_matches_desktop_projection() {
+        let bytes = include_bytes!("../../tests/fixtures/shop-paid.json");
+        let feed: Value = serde_json::from_slice(bytes).unwrap();
+        let mut db = Connection::open_in_memory().unwrap();
+        let tx = db.transaction().unwrap();
+        assert!(!apply(&tx, "review", "sample-site", 0, bytes).unwrap());
+        tx.commit().unwrap();
+        let page = list(&db, "review", 0).unwrap();
+        assert_eq!(page["events"], feed["events"]);
+        assert_eq!(page["cursor"], feed["nextCursor"]);
+        assert_eq!(page["hasOlder"], false);
+    }
+
+    #[test]
     fn sparse_feed_scoped_cursor_and_reverse_pagination() {
         let mut db = Connection::open_in_memory().unwrap();
         assert_eq!(last_order(&db, "a").unwrap(), None);

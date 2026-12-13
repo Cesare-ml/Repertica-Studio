@@ -19,6 +19,7 @@ import type { EditorResult } from './image-edit';
 import { BrochuresComponent } from './brochures.component';
 import { AuctionsComponent } from './auctions.component';
 import { AuctionOnlineService } from './auction-online.service';
+import { ShopInboxComponent } from './shop-inbox.component';
 import { SitePublisher } from './site-publisher';
 import { SitePublisherReviewComponent } from './site-publisher-review.component';
 import { SiteCatalogView, type SiteCatalogSnapshot } from './site-catalog-view';
@@ -103,7 +104,7 @@ const sourceStatuses: Record<string, string> = { VENDUTA: 'Venduta', DONATA: 'Do
 @Component({
   selector: 'rp-root',
   standalone: true,
-  imports: [CommonModule, FormsModule, ImageDropDirective, StudioArchiveReviewComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent, AiAssistantComponent, AiCostsComponent, SitePublisherReviewComponent],
+  imports: [CommonModule, FormsModule, ImageDropDirective, StudioArchiveReviewComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent, AiAssistantComponent, AiCostsComponent, SitePublisherReviewComponent, ShopInboxComponent],
   templateUrl: './app.component.html',
   styleUrls: ['./app.component.css']
 })
@@ -196,6 +197,7 @@ export class AppComponent implements OnInit, OnDestroy {
   private readonly publisherEnabled = isDevMode() && isTauri();
   readonly website = new SitePublisher(request => invoke('site_pilot', { request }), () => ({
     signedIn: this.publisherEnabled && this.auctionOnline.status.signedIn, revision: this.auctionOnline.sessionRevision,
+    currentSale: id => !!this.salesByArtwork[id],
     tester: this.auctionOnline.testCapability, online: navigator.onLine, language: this.language
   }), () => this.change.detectChanges(), confirmed);
   private publisherInterval?: ReturnType<typeof setInterval>;

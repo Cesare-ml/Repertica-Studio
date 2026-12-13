@@ -670,7 +670,11 @@ pub async fn site_pilot(app: tauri::AppHandle, request: Request) -> Result<Snaps
     #[cfg(not(feature = "site-lab"))]
     let shop = match (&request, &link, destination.as_deref()) {
         (Request::Status {}, Some(site), Some(scope)) if site.orders_key.is_some() => {
-            Some(inbox_page(&db, scope, site, 0, None)?)
+            // A damaged local inbox must not hide publication or withdrawal.
+            // Only the order view handles this marker. Never forward raw errors.
+            Some(inbox_page(&db, scope, site, 0, None).unwrap_or_else(|_| {
+                serde_json::json!({"error":"storage_unavailable"})
+            }))
         }
         _ => None,
     };

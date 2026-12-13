@@ -42,6 +42,14 @@ Usare la versione del sito che supporta il campo facoltativo `collections` prima
 
 La coda locale `site-pilot.sqlite` è separata dall’archivio. La connessione è associata all’account e all’archivio. La coda è distinta anche per origine e identificativo del sito. Dopo un ripristino occorre ricollegare il sito. Ad ogni collegamento manuale Studio controlla gli ID online, 25 per pagina, fino a 10.000 opere. Se trova opere sconosciute interrompe il collegamento. Non cerca corrispondenze per titolo. Per il recupero usare il dispositivo originale oppure lo strumento di inventario e ritiro condizionato del servizio. Questo strumento non ricostruisce i collegamenti persi.
 
+### Ordini di prova
+
+Nella versione di sviluppo completa collega un sito HTTPS di prova che supporti anche la lettura degli ordini. In **Il mio sito web → Ordini di prova** inserisci la chiave di sola lettura, distinta dalla chiave di pubblicazione. Conferma il dominio. Solo il client nativo salva la chiave nel portachiavi di sistema. La prova isolata Windows e la versione ordinaria non includono questa funzione.
+
+Crea un pagamento simulato. Verifica importi, spedizione, quantità e numeri della tiratura. Studio cerca l’opera per identificativo pubblico e revisione nel sito e nell’archivio associati. Una stampa può riferirsi a un originale già venduto. Un quadro già ceduto o con prezzo cambiato richiede una verifica. Il pannello non scrive vendite, incassi, certificati o collezionisti.
+
+Studio verifica gli ordini dopo le pubblicazioni, normalmente ogni minuto mentre è online. Puoi aggiornare subito o consultare le pagine precedenti. Torna agli ultimi ordini per riprendere il controllo automatico. Se il sito è stato ripristinato e il registro non corrisponde più, verifica l’origine e la copia del registro prima di proseguire. Scollegando gli ordini rimuovi la loro chiave e mantieni attive le pubblicazioni. Le copie locali restano in `site-pilot.sqlite`, separato dal backup dell’archivio. Revoca sul sito le chiavi da dismettere.
+
 ## English
 
 **Development only, with sample works.** Keep this branch out of releases. Use one active desktop archive per site. The historical read-only catalog, certificate publication and local archive remain separate.
@@ -62,9 +70,19 @@ In the publication review, open **Website collections → Add collection**. Choo
 
 Use a site version that supports the optional `collections` array before adding the first name. Older sites reject unknown fields. Works without collections retain the previous payload format.
 
+### Test orders
+
+With the full development client and a compatible HTTPS test site, open **My website → Test orders** after pairing. Enter a dedicated read-only order key and confirm the origin. The native client keeps it in the system vault. This feature is excluded from the isolated Windows sample app and ordinary releases.
+
+Simulate a paid order and check shipping, totals, quantities and numbered copies. Studio links only confirmed publications with the same site, public ID and revision. A print may refer to an already sold original. Check the warnings for a changed price or a duplicate sale. The panel never records a sale, income, certificate or collector.
+
+While online Studio checks orders after publishing, normally once per minute. Refresh manually to load the next batch. Browsing older pages pauses automatic reads until you return to the latest orders. If the shop was restored and the checkpoint conflicts, verify the origin and ledger before resuming. Disconnecting orders removes the read key while preserving publication. Local records remain in `site-pilot.sqlite`, outside archive backups. Revoke retired keys on the server.
+
+The native client reads `GET /v1/studio/orders?cursor=0` with a dedicated Bearer key and `X-Catalog-Site`. Subsequent requests use the last committed sequence and its UUID in `X-Last-Order`. The [sample feed](../tests/fixtures/shop-paid.json) is shared by native and UI tests. Only test EUR orders with the specified fields are accepted. Each transaction validates up to 20 orders and 256 KiB. A reused order ID, original or print number aborts the whole batch. Addresses, contact details and payment credentials have no place in the feed.
+
 ### Protocol and failure handling
 
-- The native command accepts only status, connect, disconnect, set and sync. It verifies tester status on the fixed production service for status, connection and each send batch. Arbitrary development identity services cannot grant access. A local intent or disconnect is accepted for up to five minutes after verification while the native account and token are still valid. A new session must start online.
+- The native command accepts status, connect, disconnect, set, sync and, in the full development client, orders. It verifies tester status on the fixed production service for status, connection, each send batch and remote order reads. Arbitrary development identity services cannot grant access. A local intent or disconnect is accepted for up to five minutes after verification while the native account and token are still valid. A new session must start online.
 - The system vault holds the site key. Only the site receives this key. The app rejects origin credentials, paths, IP literals, reserved destinations and redirects, pins the checked DNS answers for the batch and does not use a proxy. Use the site's own HTTPS domain. A local loopback Worker cannot pair with the real client.
 - A manual connection checks `GET /v1/publisher/info` and the paged authenticated inventory at `/v1/publisher/inventory`. An unknown live ID blocks connection. Restoring a backup requires a fresh link. Recovery can list live works and conditionally withdraw a reviewed revision. It cannot infer lost local mappings.
 - Studio reconciles selected works on archive refresh and while running online, including after a restart. Withdrawals take priority. Each sync processes at most five changes, with at most ten successive batches per tick. Published state requires a matching site ID, public work ID, revision and visibility. A lost reply can be retried. A later revision wins. A conflict requires an explicit artist decision.
