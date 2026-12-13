@@ -54,6 +54,7 @@ import { confirmed } from './confirm-dialog';
 import { allMcpPermissions, enablesDirectWrites, readOnlyMcpPermissions } from './mcp-permissions';
 import { FIRST_UPDATE_CHECK_DELAY_MS, UPDATE_CHECK_INTERVAL_MS, isQuietStatus, progressPercent, updateMessage } from './updates';
 import { getVersion } from '@tauri-apps/api/app';
+import { onlineAccountTakenText } from './auction-native';
 import type {
   Artwork, ArtworkFrame, ArtworkInput, ArtworkStatus, ArtworkText, ArtworkTranslation, Collector, CollectorInput, Sale,
   Certificate, CertificateInput, Overview, BackupSummary, RestoreSummary,
@@ -1054,6 +1055,8 @@ export class AppComponent implements OnInit {
     }
   }
   private error(error: unknown): string {
+    const taken = onlineAccountTakenText(error, key => this.tr(key));
+    if (taken) return taken;
     const message = typeof error === 'string' ? error : error instanceof Error ? error.message : 'Operazione non riuscita.';
     return this.tr(message);
   }

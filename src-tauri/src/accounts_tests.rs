@@ -253,3 +253,34 @@ fn restoring_the_first_account_leaves_the_others_where_they_are() {
     assert_eq!(titles(&db::open(bruno).unwrap()), ["Mattino"]);
     assert_eq!(accounts.store.load().unwrap().accounts.len(), 2);
 }
+
+#[test]
+fn a_repertica_account_belongs_to_one_artist() {
+    let (_tmp, base) = existing();
+    let (accounts, db) = boot(base.clone()).unwrap();
+    accounts.add("Bruno Neri", &db).unwrap();
+    drop(db);
+    let (accounts, db) = boot(base.clone()).unwrap();
+    let bruno = accounts.current().to_string();
+
+    // On Bruno: Ada, the first account, is signed in with online account 7.
+    let ada_signed_in = |artist: Option<&str>| artist.is_none().then_some(7);
+    assert_eq!(accounts.claim_online_account(7, ada_signed_in), Err("online_account_taken:Ada Rossi".into()));
+    assert_eq!(accounts.claim_online_account(8, ada_signed_in), Ok(()));
+
+    // Signed out, but her archive still receives its works from account 7.
+    let first = rusqlite::Connection::open(base.join(ARCHIVE_DATABASE)).unwrap();
+    assert_eq!(accounts.claim_online_account(7, |_| None), Ok(()), "an archive never connected keeps no account");
+    crate::studio_download::automatic::initialize(&first).unwrap();
+    first.execute("INSERT INTO studio_archive_preferences VALUES(1,1,'r',7,70)", []).unwrap();
+    drop(first);
+    assert_eq!(accounts.claim_online_account(7, |_| None), Err("online_account_taken:Ada Rossi".into()));
+    drop(db);
+
+    // On Ada: her own account is hers, Bruno's is not.
+    accounts.activate(PRIMARY).unwrap();
+    let (accounts, _db) = boot(base).unwrap();
+    let bruno_signed_in = |artist: Option<&str>| (artist == Some(bruno.as_str())).then_some(9);
+    assert_eq!(accounts.claim_online_account(7, bruno_signed_in), Ok(()));
+    assert_eq!(accounts.claim_online_account(9, bruno_signed_in), Err("online_account_taken:Bruno Neri".into()));
+}

@@ -33,10 +33,24 @@ export function parseStatus(value: unknown): ConnectionStatus {
 }
 
 /** Errors the native side reports instead of an HTTP answer. */
+/** The one code that carries a value: the name of the artist who already has that Repertica account. */
+const ACCOUNT_TAKEN = /^online_account_taken:([^\p{Cc}]{0,80})$/u;
+
+function rawCode(error: unknown): string {
+  return typeof error === 'string' ? error : error instanceof Error ? error.message : '';
+}
+
 export function nativeErrorCode(error: unknown): string {
-  if (typeof error === 'string' && /^[a-z_]{3,40}$/.test(error)) return error;
-  if (error instanceof Error && /^[a-z_]{3,40}$/.test(error.message)) return error.message;
-  return 'native_unavailable';
+  const code = rawCode(error);
+  return /^[a-z_]{3,40}$/.test(code) || ACCOUNT_TAKEN.test(code) ? code : 'native_unavailable';
+}
+
+/** The explanation for a Repertica account that belongs to another artist, or null for any other error. */
+export function onlineAccountTakenText(error: unknown, tr: (key: string) => string): string | null {
+  const name = ACCOUNT_TAKEN.exec(rawCode(error))?.[1];
+  if (name === undefined) return null;
+  return `${tr('Questo account Repertica è già collegato all’artista:')} ${name || tr('Il mio studio')}. `
+    + tr('Nel browser esci da quell’account Repertica, poi riprova con quello di questo artista.');
 }
 
 /** Fail closed if capability is missing, malformed, or the server cannot confirm it. */

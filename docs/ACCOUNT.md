@@ -20,4 +20,6 @@ PIN e codice di recupero dimenticati: con l'app chiusa, togliere il blocco `"pin
 
 ## Accesso online
 
-Ogni account aggiuntivo ha un accesso Repertica separato. Il browser può proporre l'utenza con cui è già collegato: controllarla prima di autorizzare.
+Il collegamento è facoltativo. Ogni artista conserva il proprio accesso, e un account Repertica appartiene a un solo artista: l'app rifiuta (e revoca) un accesso con un account che un altro artista ha in uso, o da cui il suo archivio riceve le opere. Per spostarlo, prima si disconnette l'artista che lo usa.
+
+Con più artisti l'app aggiunge `prompt=select_account` alla pagina di accesso, che deve quindi far scegliere l'account invece di proseguire con la sessione già aperta nel browser. Serve la versione del servizio identità che riconosce il parametro; con una precedente, se l'app rifiuta l'account, esci da Repertica nel browser e riprova.

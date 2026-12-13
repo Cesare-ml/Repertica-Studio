@@ -48,11 +48,17 @@ fn preferences(conn: &Connection) -> Result<Option<Preferences>, String> {
     ).optional().map_err(db_error)
 }
 
+/// The online account an archive receives works from, read without changing that archive.
+pub(crate) fn bound_account(directory: &std::path::Path) -> Option<i64> {
+    let conn = Connection::open_with_flags(directory.join("repertica.sqlite"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    preferences(&conn).ok()??.account
+}
+
 fn db_error(_: rusqlite::Error) -> String {
     "archive_unavailable".into()
 }
 
-fn initialize(conn: &Connection) -> Result<(), String> {
+pub(crate) fn initialize(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(TABLE).map_err(db_error)?;
     conn.execute_batch(SCHEMA).map_err(db_error)
 }

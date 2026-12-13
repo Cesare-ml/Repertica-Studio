@@ -31,6 +31,7 @@ import { deliveryEditBody, deliveryTerms, newDeliveryDraft, parseDeliverySnapsho
 import { newAuctionTranslations, PUBLIC_AUCTION_LANGUAGES, translationEditBody, type PublicAuctionLanguage, type PublicTextDraft } from './auction-translations';
 import type { AnalyticsDays, AuctionAnalytics } from './auction-analytics';
 import type { TelegramLink, TelegramStatus } from './auction-telegram';
+import { onlineAccountTakenText } from './auction-native';
 
 const STATE_LABELS: Record<AuctionState, string> = {
   upcoming: 'In arrivo', live: 'In corso', ended: 'Terminata, in chiusura', awarded: 'Aggiudicata',
@@ -1058,6 +1059,8 @@ export class AuctionOnlineComponent implements OnInit, OnDestroy {
   }
 
   private message(error: unknown): string {
+    const taken = onlineAccountTakenText(error, key => this.tr(key));
+    if (taken) return taken;
     const code = error instanceof Error ? error.message : typeof error === 'string' ? error : 'unknown';
     return this.tr(ERROR_LABELS[code] ?? 'Operazione non riuscita.');
   }

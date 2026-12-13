@@ -38,9 +38,11 @@ fn label(origin:&str,account:Option<&str>)->String {
     format!("{:x}",digest.finalize())
 }
 fn vault(origin:&str)->Result<keyring::Entry,String> {
+    vault_for(origin,ACCOUNT.get().map(String::as_str))
+}
+fn vault_for(origin:&str,account:Option<&str>)->Result<keyring::Entry,String> {
     // Separate debug servers from the real account; no URL or credential is exposed in the label.
-    let label=label(origin,ACCOUNT.get().map(String::as_str));
-    keyring::Entry::new(SERVICE,&label).map_err(|_|"oauth_secure_storage_unavailable".into())
+    keyring::Entry::new(SERVICE,&label(origin,account)).map_err(|_|"oauth_secure_storage_unavailable".into())
 }
 pub(crate) fn save(origin:&str,key:&DeviceKey,refresh_token:&str)->Result<(),String> {
     if !crate::auction_online::jwt_shaped(refresh_token) { return Err("oauth_exchange_failed".into()); }
@@ -48,7 +50,14 @@ pub(crate) fn save(origin:&str,key:&DeviceKey,refresh_token:&str)->Result<(),Str
     vault(origin)?.set_password(&raw).map_err(|_|"oauth_secure_storage_unavailable".into())
 }
 pub(crate) fn load(origin:&str)->Result<Option<Credential>,String> {
-    let raw=match vault(origin)?.get_password(){Ok(v)=>v,Err(keyring::Error::NoEntry)=>return Ok(None),Err(_)=>return Err("oauth_secure_storage_unavailable".into())};
+    load_from(&vault(origin)?)
+}
+/// The stored sign-in of any artist on this computer, to tell whose online account is whose.
+pub(crate) fn load_for(origin:&str,account:Option<&str>)->Result<Option<Credential>,String> {
+    load_from(&vault_for(origin,account)?)
+}
+fn load_from(entry:&keyring::Entry)->Result<Option<Credential>,String> {
+    let raw=match entry.get_password(){Ok(v)=>v,Err(keyring::Error::NoEntry)=>return Ok(None),Err(_)=>return Err("oauth_secure_storage_unavailable".into())};
     if raw.len()>16_384{return Err("oauth_secure_storage_unavailable".into());}
     let value:Stored=serde_json::from_str(&raw).map_err(|_|"oauth_secure_storage_unavailable".to_string())?;
     let private_key=URL_SAFE_NO_PAD.decode(&value.private_key).map_err(|_|"oauth_secure_storage_unavailable".to_string())?;

@@ -1950,6 +1950,8 @@ const EN: Record<string,string> = {
   "PIN rimosso. Puoi impostarne uno nuovo dal pulsante dell’account.": "PIN removed. You can set a new one from the account button.",
   "Continua": "Continue",
   "Apri un altro account": "Open another account",
+  "Questo account Repertica è già collegato all’artista:": "This Repertica account is already connected to the artist:",
+  "Nel browser esci da quell’account Repertica, poi riprova con quello di questo artista.": "In the browser, sign out of that Repertica account, then try again with this artist’s own.",
 };
 const ES:Record<string,string> = {
   "Richieste degli assistenti in attesa:": "Solicitudes pendientes de asistentes:",
@@ -3777,6 +3779,8 @@ const ES:Record<string,string> = {
   "PIN rimosso. Puoi impostarne uno nuovo dal pulsante dell’account.": "PIN eliminado. Puedes establecer uno nuevo desde el botón de la cuenta.",
   "Continua": "Continuar",
   "Apri un altro account": "Abrir otra cuenta",
+  "Questo account Repertica è già collegato all’artista:": "Esta cuenta de Repertica ya está conectada al artista:",
+  "Nel browser esci da quell’account Repertica, poi riprova con quello di questo artista.": "En el navegador, cierra la sesión de esa cuenta de Repertica y vuelve a intentarlo con la de este artista.",
 };
 const FR:Record<string,string> = {
   "Richieste degli assistenti in attesa:": "Demandes des assistants en attente :",
@@ -5608,6 +5612,8 @@ const FR:Record<string,string> = {
   "PIN rimosso. Puoi impostarne uno nuovo dal pulsante dell’account.": "PIN supprimé. Vous pouvez en définir un nouveau avec le bouton du compte.",
   "Continua": "Continuer",
   "Apri un altro account": "Ouvrir un autre compte",
+  "Questo account Repertica è già collegato all’artista:": "Ce compte Repertica est déjà relié à l’artiste :",
+  "Nel browser esci da quell’account Repertica, poi riprova con quello di questo artista.": "Dans le navigateur, déconnectez-vous de ce compte Repertica, puis réessayez avec celui de cet artiste.",
 };
 const DE:Record<string,string> = {
   "Richieste degli assistenti in attesa:": "Ausstehende Anfragen der Assistenten:",
@@ -7439,6 +7445,8 @@ const DE:Record<string,string> = {
   "PIN rimosso. Puoi impostarne uno nuovo dal pulsante dell’account.": "PIN entfernt. Du kannst über die Kontoschaltfläche eine neue festlegen.",
   "Continua": "Weiter",
   "Apri un altro account": "Anderes Konto öffnen",
+  "Questo account Repertica è già collegato all’artista:": "Dieses Repertica-Konto ist bereits mit folgendem Künstler verbunden:",
+  "Nel browser esci da quell’account Repertica, poi riprova con quello di questo artista.": "Melde dich im Browser von diesem Repertica-Konto ab und versuche es dann mit dem Konto dieses Künstlers erneut.",
 };
 const translations:Record<AppLanguage,Record<string,string>>={en:EN,it:{},es:ES,fr:FR,de:DE};
 export function chooseLanguage(input:string|null|undefined):AppLanguage {
