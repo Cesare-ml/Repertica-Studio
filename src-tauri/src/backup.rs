@@ -1,6 +1,7 @@
 //! Portable, local-only backups. A backup is a self-contained directory: snapshot SQLite,
 //! copied media and a SHA-256 manifest. No network or third-party account is involved.
 use crate::db::{self, Database};
+use crate::restore_swap;
 use chrono::{NaiveDate, Utc};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -688,29 +689,33 @@ pub fn create_backup_core(db: &Database, destination: &Path) -> Result<BackupSum
     if result.is_err() && partial.exists() { let _ = fs::remove_dir_all(&partial); }
     result
 }
+/// Run before the database is opened.
 pub fn recover_interrupted_restore(data_dir: &Path) -> Result<(), String> {
+    // Versions up to 0.1.26 renamed the whole data folder.
     let rollback = rollback_folder(data_dir)?;
-    if !rollback.exists() { return Ok(()); }
-    if !data_dir.exists() {
-        fs::rename(&rollback, data_dir).map_err(error)?;
-    } else {
-        let parent = app_parent(data_dir)?;
-        let previous = parent.join(unique_name("ReperticaStudio-before-restore"));
-        fs::rename(&rollback, &previous).map_err(error)?;
+    if rollback.exists() {
+        if !data_dir.exists() {
+            fs::rename(&rollback, data_dir).map_err(error)?;
+        } else {
+            let parent = app_parent(data_dir)?;
+            let previous = parent.join(unique_name("ReperticaStudio-before-restore"));
+            fs::rename(&rollback, &previous).map_err(error)?;
+        }
     }
-    Ok(())
+    restore_swap::recover(data_dir)
 }
 pub fn restore_backup_core(db: &Database, folder: &Path) -> Result<RestoreSummary, String> {
     let selected = fs::canonicalize(folder).map_err(error)?;
     let live = fs::canonicalize(&db.directory).map_err(error)?;
     if selected.starts_with(&live) { return Err("Non puoi ripristinare direttamente dall'archivio attivo".into()); }
     let summary = inspect_backup_core(&selected)?;
-    let parent = app_parent(&db.directory)?;
-    let rollback = rollback_folder(&db.directory)?;
-    if rollback.exists() {
+    let _lock = restore_swap::lock(&db.directory)?;
+    if restore_swap::pending(&db.directory) || rollback_folder(&db.directory)?.exists() {
         return Err("Ripristino precedente incompleto: riavvia Repertica Studio prima di procedere".into());
     }
-    let staging = parent.join(unique_name(".repertica-restore-staging"));
+    let staging = restore_swap::incoming(&db.directory);
+    // A staging copy left by an earlier attempt is only a copy of a backup.
+    if staging.exists() { fs::remove_dir_all(&staging).map_err(error)?; }
     fs::create_dir(&staging).map_err(error)?;
     let preparation = (|| -> Result<(), String> {
         fs::create_dir(staging.join("media")).map_err(error)?;
@@ -718,9 +723,11 @@ pub fn restore_backup_core(db: &Database, folder: &Path) -> Result<RestoreSummar
         for entry in manifest.files {
             copy_file(&selected.join(&entry.path), &staging.join(&entry.path))?;
         }
-        let mut manifest_target = File::create_new(staging.join(MANIFEST_FILE)).map_err(error)?;
-        manifest_target.write_all(&fs::read(selected.join(MANIFEST_FILE)).map_err(error)?).map_err(error)?;
-        manifest_target.sync_all().map_err(error)?;
+        {
+            let mut manifest_target = File::create_new(staging.join(MANIFEST_FILE)).map_err(error)?;
+            manifest_target.write_all(&fs::read(selected.join(MANIFEST_FILE)).map_err(error)?).map_err(error)?;
+            manifest_target.sync_all().map_err(error)?;
+        }
         inspect_backup_core(&staging)?;
         // The manifest lives only in backups; the live folder only needs DB+media.
         fs::remove_file(staging.join(MANIFEST_FILE)).map_err(error)?;
@@ -732,45 +739,34 @@ pub fn restore_backup_core(db: &Database, folder: &Path) -> Result<RestoreSummar
     }
 
     let mut handle = db.conn.lock().map_err(error)?;
-    // No writes can occur while we replace the archive directory.
+    // No writes can occur while we replace the archive.
     let placeholder = Connection::open_in_memory().map_err(error)?;
     let previous_connection = std::mem::replace(&mut *handle, placeholder);
     drop(previous_connection);
-    if let Err(e) = fs::rename(&db.directory, &rollback) {
-        let reopened = db::open(db.directory.clone()).map_err(error)?;
-        *handle = reopened.conn.into_inner().map_err(error)?;
-        let _ = fs::remove_dir_all(&staging);
-        return Err(format!("Impossibile mettere al sicuro l'archivio attuale: {e}"));
-    }
-    if let Err(e) = fs::rename(&staging, &db.directory) {
-        let recovered = fs::rename(&rollback, &db.directory);
-        if recovered.is_ok() {
-            let reopened = db::open(db.directory.clone()).map_err(error)?;
-            *handle = reopened.conn.into_inner().map_err(error)?;
-        }
-        return Err(format!("Ripristino annullato: {e}. Ripristino archivio precedente: {}", if recovered.is_ok() {"riuscito"} else {"non riuscito: conserva la cartella di rollback"}));
-    }
-    let reopened = db::open(db.directory.clone());
-    match reopened {
-        Ok(opened) => {
+    let outcome = restore_swap::swap_in(&db.directory).and_then(|()| {
+        let opened = db::open(db.directory.clone()).map_err(|e| format!("il nuovo archivio non si apre ({e})"))?;
+        // If this fails the new database is closed on return, before it is moved away.
+        let previous = restore_swap::commit(&db.directory)?;
+        Ok((opened, previous))
+    });
+    match outcome {
+        Ok((opened, previous)) => {
             *handle = opened.conn.into_inner().map_err(error)?;
-            let previous = parent.join(unique_name("ReperticaStudio-before-restore"));
-            // Retain the entire previous archive (including WAL/media) rather than
-            // deleting anything. If renaming fails the fixed rollback directory remains.
-            let saved = if fs::rename(&rollback, &previous).is_ok() { previous } else { rollback };
-            Ok(RestoreSummary { restored: summary, previous_archive: crate::util::display_path(&saved) })
+            let _ = fs::remove_dir(&staging);
+            // The entire previous archive is retained rather than deleted.
+            Ok(RestoreSummary { restored: summary, previous_archive: crate::util::display_path(&previous) })
         }
-        Err(e) => {
-            let rejected = parent.join(unique_name(".repertica-rejected-restore"));
-            let removed = fs::rename(&db.directory, &rejected);
-            if removed.is_ok() && fs::rename(&rollback, &db.directory).is_ok() {
+        Err(cause) => match restore_swap::roll_back(&db.directory, &staging.join("discarded")) {
+            Ok(()) => {
                 let original = db::open(db.directory.clone()).map_err(error)?;
                 *handle = original.conn.into_inner().map_err(error)?;
-                Err(format!("Ripristino annullato: il nuovo archivio non si apre ({e})"))
-            } else {
-                Err(format!("Ripristino non riuscito: {e}. Conservare le cartelle di rollback e contattare il supporto."))
+                let _ = fs::remove_dir_all(&staging);
+                Err(format!("Ripristino annullato, l'archivio è rimasto com'era: {cause}"))
             }
-        }
+            Err(again) => Err(format!(
+                "Ripristino non riuscito: {cause}. {again}. Chiudi e riapri Repertica Studio: l'archivio precedente viene rimesso al suo posto all'avvio."
+            )),
+        },
     }
 }
 
@@ -857,6 +853,91 @@ mod tests {
         let count: i64 = conn.query_row("SELECT count(*) FROM collectors",[],|r|r.get(0)).unwrap();
         assert_eq!(count, 1);
         assert_eq!(fs::read(db.directory.join("media/example.png")).unwrap(), vec![1,2,3,4]);
+    }
+    /// The web view keeps files open inside the data folder while the application runs.
+    #[test]
+    fn restore_works_while_the_web_view_holds_files_in_the_data_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = db::open(tmp.path().join("active")).unwrap();
+        seed(&db);
+        let destination = tmp.path().join("copie");
+        fs::create_dir(&destination).unwrap();
+        let backup = create_backup_core(&db, &destination).unwrap();
+        let view = db.directory.join("EBWebView");
+        fs::create_dir_all(&view).unwrap();
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+        let _held = options.open(view.join("lockfile")).unwrap();
+
+        let restored = restore_backup_core(&db, Path::new(&backup.directory)).unwrap();
+
+        assert!(view.join("lockfile").exists(), "the web view's own files must stay where they are");
+        assert!(Path::new(&restored.previous_archive).join(DB_FILE).is_file());
+        assert!(db.directory.join(DB_FILE).is_file());
+    }
+    /// The application stops after each single move of a real restore.
+    #[test]
+    fn a_real_restore_stopped_anywhere_leaves_a_working_archive() {
+        use crate::restore_swap::MOVES_LEFT;
+        let collectors = |db: &Database| -> i64 {
+            db.conn.lock().unwrap().query_row("SELECT count(*) FROM collectors", [], |r| r.get(0)).unwrap()
+        };
+        let mut moves = 0;
+        loop {
+            let tmp = tempfile::tempdir().unwrap();
+            let data_dir = tmp.path().join("active");
+            let db = db::open(data_dir.clone()).unwrap();
+            seed(&db);
+            let destination = tmp.path().join("copie");
+            fs::create_dir(&destination).unwrap();
+            let backup = create_backup_core(&db, &destination).unwrap();
+            db.conn.lock().unwrap().execute(
+                "INSERT INTO collectors(id,name,created_at,updated_at) VALUES('d','Dopo il backup','now','now')", []).unwrap();
+            fs::write(data_dir.join("media/after.png"), [9]).unwrap();
+
+            MOVES_LEFT.with(|left| left.set(moves));
+            let result = restore_backup_core(&db, Path::new(&backup.directory));
+            MOVES_LEFT.with(|left| left.set(usize::MAX));
+            drop(db);
+            recover_interrupted_restore(&data_dir).unwrap();
+            let reopened = db::open(data_dir.clone()).unwrap();
+
+            if result.is_ok() {
+                assert_eq!(collectors(&reopened), 1);
+                assert!(!data_dir.join("media/after.png").exists());
+                break;
+            }
+            assert_eq!(collectors(&reopened), 2, "stopped after {moves} moves");
+            assert!(data_dir.join("media/after.png").is_file() && data_dir.join("media/example.png").is_file());
+            assert!(!data_dir.join(".restore-previous").exists() && !data_dir.join(".restore-incoming").exists());
+            moves += 1;
+        }
+        assert!(moves >= 4, "got {moves}");
+    }
+
+    /// Another program, such as the assistant server, holds the database: nothing may change.
+    #[cfg(windows)]
+    #[test]
+    fn a_restore_refused_by_the_system_leaves_the_archive_in_use() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = db::open(tmp.path().join("active")).unwrap();
+        seed(&db);
+        let destination = tmp.path().join("copie");
+        fs::create_dir(&destination).unwrap();
+        let backup = create_backup_core(&db, &destination).unwrap();
+        let other = Connection::open_with_flags(db.directory.join(DB_FILE), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let _: i64 = other.query_row("SELECT count(*) FROM artworks", [], |r| r.get(0)).unwrap();
+
+        let message = restore_backup_core(&db, Path::new(&backup.directory)).unwrap_err();
+
+        assert!(message.contains("rimasto com'era"), "{message}");
+        let count: i64 = db.conn.lock().unwrap().query_row("SELECT count(*) FROM artworks", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1);
+        assert!(!db.directory.join(".restore-previous").exists() && !db.directory.join(".restore-incoming").exists());
+        drop(other);
+        restore_backup_core(&db, Path::new(&backup.directory)).unwrap();
     }
     #[test]
     fn artwork_translations_survive_backup_and_restore() {
