@@ -47,6 +47,10 @@ Gli aggiornamenti richiedono la revisione `updated_at` della scheda e falliscono
 
 I permessi sono verificati a ogni richiesta e prima dell'applicazione; la revoca blocca le nuove operazioni e annulla le richieste dirette ancora in attesa. Studio comunica ai client MCP collegati quando cambia l'elenco degli strumenti; se il client non aggiorna l'elenco automaticamente, riavvialo. Il backup dell'archivio comprende la cronologia delle modifiche, non la coda né i permessi locali: dopo un ripristino questi tornano disattivati.
 
+## Account artisti e PIN
+
+Ogni account ha la propria cartella dati e i propri permessi MCP: la configurazione creata da un account legge solo quell'account. Le configurazioni esistenti continuano a leggere il primo. Se un account ha un PIN, il server MCP rifiuta ogni richiesta su quella cartella.
+
 ## Configurazione
 
 **Da Impostazioni, senza terminale.** In **Impostazioni → Assistenti IA locali (MCP)** l'app riconosce gli assistenti installati e mostra per ciascuno lo stato del collegamento (non trovato, non collegato, collegato, da aggiornare). Il pulsante **Collega** mostra il file che verrà modificato, chiede conferma, aggiunge soltanto la voce `repertica-studio` e conserva una copia del file originale (`<file>.repertica-backup`). **Scollega** rimuove solo quella voce. Dopo ogni modifica va riavviato l'assistente.

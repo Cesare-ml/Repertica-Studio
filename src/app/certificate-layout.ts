@@ -1,3 +1,5 @@
+import { accountKey } from './account-scope';
+
 /**
  * Graphic templates and paper formats of the printed certificate. The layout is only the way the
  * frozen certificate is drawn: it never changes its data, serial or SHA-256, so it is a preference
@@ -127,9 +129,9 @@ export function rememberLayout(store: CertificateLayoutStore, certificateId: str
 
 const STORAGE_KEY = 'repertica-certificate-layout';
 export function loadLayoutStore(): CertificateLayoutStore {
-  try { return parseLayoutStore(globalThis.localStorage?.getItem(STORAGE_KEY)); }
+  try { return parseLayoutStore(globalThis.localStorage?.getItem(accountKey(STORAGE_KEY))); }
   catch { return parseLayoutStore(null); }
 }
 export function saveLayoutStore(store: CertificateLayoutStore): void {
-  try { globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(store)); } catch { /* the preference is optional */ }
+  try { globalThis.localStorage?.setItem(accountKey(STORAGE_KEY), JSON.stringify(store)); } catch { /* the preference is optional */ }
 }

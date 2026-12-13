@@ -1,5 +1,6 @@
 import { AuctionGallerySelectorComponent, type GalleryChoice } from './auction-gallery-selector.component';
 import { CommonModule } from '@angular/common';
+import { accountStorage } from './account-scope';
 import { Component, ElementRef, EventEmitter, Input, OnChanges, OnInit, Output, SimpleChanges, ViewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { AuctionOnlineComponent } from './auction-online.component';
@@ -460,9 +461,7 @@ export class AuctionsComponent implements OnInit, OnChanges {
     catch { this.receiptMessage = this.tr('Impossibile aprire il browser di sistema.'); }
   }
 
-  private get store(): KeyValueStore | null {
-    try { return typeof localStorage === 'undefined' ? null : localStorage; } catch { return null; }
-  }
+  private get store(): KeyValueStore | null { return accountStorage(); }
   get available(): Artwork[] { return this.artworks.filter(a => a.status === 'available'); }
   get destination(): AuctionDestination {
     return auctionDestination(this.editing ?? {}, !!this.online.selectedTenant?.personalSite);

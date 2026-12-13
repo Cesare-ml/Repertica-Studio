@@ -1,5 +1,11 @@
 # Note di rilascio
 
+## Non ancora pubblicato
+
+- Più artisti sullo stesso computer: dal pulsante in alto a destra aggiungi un account e passi dall’uno all’altro. Ogni account ha il proprio archivio con opere, collezionisti, vendite, posta, accesso online e backup.
+- PIN di accesso facoltativo per ogni account, con codice di recupero. Con il PIN anche gli assistenti MCP non possono accedere all’account. Il PIN non cifra i file sul computer.
+- L’aggiornamento non sposta e non modifica l’archivio esistente: diventa il primo account.
+
 ## 0.1.26
 
 - Interfaccia in inglese, italiano, francese, spagnolo e tedesco. Le schede delle opere includono una lingua originale e campi dedicati alla versione inglese.

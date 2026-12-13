@@ -11,6 +11,8 @@ pub struct Database {
     // No persisted migration is needed; historical scheduling timestamps remain in SQLite.
     pub(crate) auto_backup_next_run: AtomicU64,
     pub(crate) auto_backup_last_recorded: AtomicU64,
+    /// Set when there are several accounts, so their backup folders can be told apart.
+    pub(crate) backup_tag: Option<String>,
 }
 
 pub fn open(directory: PathBuf) -> Result<Database, Box<dyn Error>> {
@@ -797,7 +799,7 @@ pub fn open(directory: PathBuf) -> Result<Database, Box<dyn Error>> {
     conn.execute_batch("CREATE TRIGGER IF NOT EXISTS certificates_no_update
         BEFORE UPDATE ON certificates BEGIN SELECT RAISE(ABORT, 'certificate_immutable'); END;
         DROP TRIGGER IF EXISTS certificates_no_delete;")?;
-    Ok(Database { conn: Mutex::new(conn), directory,
+    Ok(Database { backup_tag: None, conn: Mutex::new(conn), directory,
         auto_backup_next_run: AtomicU64::new(0), auto_backup_last_recorded: AtomicU64::new(0) })
 }
 

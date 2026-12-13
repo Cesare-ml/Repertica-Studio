@@ -28,10 +28,18 @@ impl DeviceKey {
         Ok(format!("{unsigned}.{}",URL_SAFE_NO_PAD.encode(key.sign(unsigned.as_bytes()).as_ref())))
     }
 }
+/// Each further artist account keeps its own sign-in; the first one keeps the label it always had.
+static ACCOUNT:std::sync::OnceLock<String>=std::sync::OnceLock::new();
+pub(crate) fn bind_account(id:&str) { let _=ACCOUNT.set(id.to_owned()); }
+fn label(origin:&str,account:Option<&str>)->String {
+    let mut digest=Sha256::new();
+    digest.update(origin.as_bytes());
+    if let Some(id)=account { digest.update(b"\0account:"); digest.update(id.as_bytes()); }
+    format!("{:x}",digest.finalize())
+}
 fn vault(origin:&str)->Result<keyring::Entry,String> {
     // Separate debug servers from the real account; no URL or credential is exposed in the label.
-    let digest=Sha256::digest(origin.as_bytes());
-    let label=format!("{:x}",digest);
+    let label=label(origin,ACCOUNT.get().map(String::as_str));
     keyring::Entry::new(SERVICE,&label).map_err(|_|"oauth_secure_storage_unavailable".into())
 }
 pub(crate) fn save(origin:&str,key:&DeviceKey,refresh_token:&str)->Result<(),String> {
@@ -55,6 +63,12 @@ pub(crate) fn clear(origin:&str)->Result<(),String> {
 
 #[cfg(test)] mod tests {
     use super::*;
+    #[test] fn the_first_account_keeps_its_stored_sign_in_and_others_get_their_own() {
+        let origin="https://studio.example.test";
+        assert_eq!(label(origin,None),format!("{:x}",Sha256::digest(origin.as_bytes())));
+        assert_ne!(label(origin,Some("a")),label(origin,None));
+        assert_ne!(label(origin,Some("a")),label(origin,Some("b")));
+    }
     #[test] fn proof_contains_only_public_key_and_binds_endpoint_and_verb() {
         let key=DeviceKey::generate().unwrap();let proof=key.proof("https://studio.example.test/api/identity/token").unwrap();
         let pieces:Vec<&str>=proof.split('.').collect();assert_eq!(pieces.len(),3);

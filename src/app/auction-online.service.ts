@@ -7,6 +7,7 @@ import { isLocalGalleryImageId } from './auction-gallery';
  * Every figure comes from the server; nothing here computes leaders, minimums or results.
  */
 import { Injectable } from '@angular/core';
+import { accountStorage } from './account-scope';
 import { Subject } from 'rxjs';
 import { invoke } from '@tauri-apps/api/core';
 import { parseAuction, parseTenants, type ArtistTenant, type AuctionSummary } from './auction-contract';
@@ -88,9 +89,7 @@ export class AuctionOnlineService {
     finally { this.checking = false; }
   }
 
-  private get store(): KeyValueStore | null {
-    try { return typeof localStorage === 'undefined' ? null : localStorage; } catch { return null; }
-  }
+  private get store(): KeyValueStore | null { return accountStorage(); }
 
   get selectedTenant(): ArtistTenant | null { return this.tenants.find(t => t.id === this.tenantId) ?? null; }
   get canPublish(): boolean { return this.status.signedIn && this.selectedTenant?.canPublish === true; }

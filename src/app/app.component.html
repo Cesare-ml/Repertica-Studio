@@ -7,6 +7,7 @@
     <p role="status" *ngIf="accountChecking">{{ tr('Verifica della sessione…') }}</p>
     <p role="status" *ngIf="auctionOnline.status.signingIn">{{ tr('Completa l’accesso nella finestra del browser, poi torna qui.') }}</p>
     <p role="alert" *ngIf="accountError">{{ accountError }}</p>
+    <rp-accounts [language]="language" [disabled]="accountBusy" [onlyWhenSeveral]="true"></rp-accounts>
   </div>
   <button class="secondary welcome-offline" type="button" (click)="useOffline()" [disabled]="accountBusy">{{ tr('Utilizza offline') }}</button>
 </section>
@@ -26,6 +27,7 @@
     <header class="topbar">
       <div><h1>{{ currentTitle }}</h1></div>
       <div class="topbar-right">
+        <rp-accounts [language]="language" [disabled]="busy || updateInstalling" (problem)="errorMessage = $event"></rp-accounts>
         <button class="secondary" type="button" *ngIf="!auctionOnline.status.signedIn" (click)="signInAccount()" [disabled]="accountBusy || !auctionOnline.status.available">{{ tr('Accedi o registrati') }}</button>
         <button class="secondary" type="button" *ngIf="auctionOnline.status.signedIn" (click)="useOffline()" [disabled]="accountBusy">{{ tr('Esci') }}</button>
         <span class="version">v{{ appVersion }}</span>

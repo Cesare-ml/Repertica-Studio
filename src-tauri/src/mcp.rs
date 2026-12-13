@@ -803,6 +803,9 @@ pub fn handle_message(archive: &Archive, line: &str) -> Option<Value> {
             if !args.is_object() {
                 return Some(failure(id, -32602, "arguments deve essere un oggetto"));
             }
+            if let Some(message) = crate::accounts::assistant_refusal(&archive.directory) {
+                return Some(reply(json!({"content":[{"type":"text","text":message}],"isError":true})));
+            }
             if name == "get_artwork_photo" {
                 return Some(match artwork_photo(archive, &args) {
                     Ok((mime, data)) => reply(json!({"content":[{"type":"image","mimeType":mime,"data":data}],"isError":false})),

@@ -5,6 +5,8 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { locale as osLocale } from '@tauri-apps/plugin-os';
 import { APP_LANGUAGES, AppLanguage, chooseLanguage, translate } from './i18n';
+import { accountKey } from './account-scope';
+import { AccountsPanelComponent } from './accounts-panel.component';
 import { open, save } from '@tauri-apps/plugin-dialog';
 import { api } from './api';
 import { csvRegisterOptions, type CsvRegisterKind } from './csv-registers';
@@ -101,7 +103,7 @@ const sourceStatuses: Record<string, string> = { VENDUTA: 'Venduta', DONATA: 'Do
 @Component({
   selector: 'rp-root',
   standalone: true,
-  imports: [CommonModule, FormsModule, ImageDropDirective, StudioArchiveReviewComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent, AiAssistantComponent, AiCostsComponent],
+  imports: [CommonModule, FormsModule, ImageDropDirective, StudioArchiveReviewComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent, AiAssistantComponent, AiCostsComponent, AccountsPanelComponent],
   templateUrl: './app.component.html',
   styleUrls: ['./app.component.css']
 })
@@ -728,14 +730,14 @@ export class AppComponent implements OnInit {
     if (section === 'settings' && this.initialized && this.ai.ready && this.settingsTab === 'ai') void this.loadMcpSetup();
   }
   private guideDismissed(): boolean {
-    try { return localStorage.getItem(this.guideKey) === 'done'; } catch { return false; }
+    try { return localStorage.getItem(accountKey(this.guideKey)) === 'done'; } catch { return false; }
   }
   dismissGuide(): void {
-    try { localStorage.setItem(this.guideKey, 'done'); } catch { /* the guide simply reappears next time */ }
+    try { localStorage.setItem(accountKey(this.guideKey), 'done'); } catch { /* the guide simply reappears next time */ }
     this.showGuide = false;
   }
   reopenGuide(): void {
-    try { localStorage.removeItem(this.guideKey); } catch { /* ignore */ }
+    try { localStorage.removeItem(accountKey(this.guideKey)); } catch { /* ignore */ }
     this.navigate('overview');
     this.showGuide = true;
   }
@@ -2517,7 +2519,7 @@ export class AppComponent implements OnInit {
   }
   newCertificate(): void {
     let place: string | null = null;
-    try { place = localStorage.getItem(this.placeKey); } catch { /* optional convenience */ }
+    try { place = localStorage.getItem(accountKey(this.placeKey)); } catch { /* optional convenience */ }
     this.certificateDraft = {
       artwork_id: this.artworks[0]?.id ?? '', collector_name: null, notes: null, language: 'it', place
     };
@@ -2548,7 +2550,7 @@ export class AppComponent implements OnInit {
   async saveCertificate(): Promise<void> {
     const certificate = await this.captureCertificate();
     if (certificate) {
-      try { if (this.certificateDraft.place) localStorage.setItem(this.placeKey, this.certificateDraft.place); } catch { /* optional */ }
+      try { if (this.certificateDraft.place) localStorage.setItem(accountKey(this.placeKey), this.certificateDraft.place); } catch { /* optional */ }
       this.certificateDialog = false;
       await this.previewCertificate(certificate);
     }
