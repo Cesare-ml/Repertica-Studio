@@ -2,6 +2,8 @@
 //! owns the scope and holds the queue transaction. Never open an archive here.
 #[path = "shop_review.rs"]
 pub(crate) mod review;
+#[path = "shop_shipping.rs"]
+pub(crate) mod shipping;
 
 #[cfg(test)]
 #[path = "shop_review_tests.rs"]

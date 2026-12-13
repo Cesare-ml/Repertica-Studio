@@ -1,6 +1,8 @@
 //! Independent catalog pilot. The module and its IPC command exist only in
 //! development. Repertica verifies the tester. Only the selected host receives
 //! the artwork and its separate publishing credential.
+#[cfg(not(feature = "site-lab"))]
+use crate::shop_inbox::shipping;
 use crate::{
     auction_online::{self, AuctionSession, Endpoints},
     db::Database,
@@ -148,6 +150,9 @@ struct Link {
     #[cfg(not(feature = "site-lab"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     orders_key: Option<String>,
+    #[cfg(not(feature = "site-lab"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    shipping_key: Option<String>,
 }
 
 impl Link {
@@ -452,6 +457,23 @@ pub enum OrderCommand {
     Connect { key: String },
     Refresh {},
     Page { before: i64 },
+    ShippingConnect {
+        #[serde(rename = "orderId")]
+        order_id: String,
+        before: i64,
+        key: String,
+    },
+    ShippingDisconnect {
+        #[serde(rename = "orderId")]
+        order_id: String,
+        before: i64,
+    },
+    Shipment {
+        #[serde(rename = "orderId")]
+        order_id: String,
+        before: i64,
+        request: shipping::Action,
+    },
     Record {
         before: i64,
         seq: i64,
@@ -475,6 +497,7 @@ fn inbox_page(
     })?;
     page["test"] = Value::Bool(true);
     page["connected"] = Value::Bool(true);
+    page["shippingConnected"] = Value::Bool(site.shipping_key.is_some());
     page["siteId"] = Value::String(site.site_id.clone());
     page["before"] = Value::from(before);
     page["hasMore"] = Value::Bool(fetched.unwrap_or(false));
@@ -549,6 +572,65 @@ async fn receive_orders(
     inbox_page(db, &scope, site, 0, Some(more))
 }
 
+// Each parcel operation addresses one locally reviewed order on the currently
+// paired site. The webview cannot choose a URL, HTTP method or arbitrary body.
+#[cfg(not(feature = "site-lab"))]
+async fn shipping_exchange(
+    site: &Link,
+    key: &str,
+    grant: &Grant,
+    auth: &AuctionSession,
+    db: &Database,
+    order_id: &str,
+    action: &shipping::Action,
+) -> Result<Value, String> {
+    if !valid_key(key) || key==site.token || site.orders_key.as_deref().is_none_or(|read| read==key) {
+        return Err("ship_key".into());
+    }
+    let scope=site.scope(grant);
+    let validate=|| queue::with_queue(db,&scope,|_,q| {
+        shipping::validate_request(q,&scope,&site.site_id,order_id,action)
+    });
+    validate()?;
+    let client=transport(&site.origin).await?;
+    grant.verify(auth,db)?;
+    if identify(&client,&site.origin,&site.token).await? != site.site_id {
+        return Err("ship_conflict".into());
+    }
+    let url=format!("{}/v1/studio/shipping/{order_id}",site.origin);
+    let request=if matches!(action,shipping::Action::Read {}) {
+        client.get(url)
+    } else {
+        let bytes=serde_json::to_vec(action).map_err(|_| "ship_invalid")?;
+        if bytes.len()>256*1024 { return Err("ship_invalid".into()); }
+        client.post(url).header("Content-Type","application/json").body(bytes)
+    };
+    grant.verify(auth,db)?;
+    validate()?;
+    grant.verify(auth,db)?;
+    let mut reply=request.bearer_auth(key)
+        .header("Accept","application/json")
+        .header("X-Catalog-Site",&site.site_id)
+        .send().await.map_err(|_| NETWORK)?;
+    grant.verify(auth,db)?;
+    match reply.status().as_u16() {
+        200=>(),
+        401|403|404=>return Err("ship_key".into()),
+        409=>return Err("ship_conflict".into()),
+        429|500..=599=>return Err(NETWORK.into()),
+        _=>return Err("ship_invalid".into()),
+    }
+    let mut data=Vec::new();
+    while let Some(chunk)=reply.chunk().await.map_err(|_| NETWORK)? {
+        if data.len()+chunk.len()>256*1024 { return Err("ship_invalid".into()); }
+        data.extend_from_slice(&chunk);
+    }
+    grant.verify(auth,db)?;
+    queue::with_queue(db,&scope,|_,q| {
+        shipping::validate_reply(q,&scope,&site.site_id,order_id,action,&data)
+    })
+}
+
 #[cfg(not(feature = "site-lab"))]
 async fn handle_orders(
     command: OrderCommand,
@@ -557,6 +639,13 @@ async fn handle_orders(
     auth: &AuctionSession,
     db: &Database,
 ) -> Result<Option<Value>, String> {
+    let shipping_page=|site:&Link,before:i64,id:&str| -> Result<Value,String> {
+        let view=inbox_page(db,&site.scope(grant),site,before,None)?;
+        let visible=view["reviews"]["entries"].as_array().is_some_and(|rows|
+            rows.iter().any(|row| row["orderId"].as_str()==Some(id)));
+        if !visible { return Err("ship_conflict".into()); }
+        Ok(view)
+    };
     let page = match command {
         OrderCommand::Connect { key } => {
             if site.orders_key.is_some() {
@@ -567,12 +656,34 @@ async fn handle_orders(
             Some(page)
         }
         OrderCommand::Disconnect {} => {
+            site.shipping_key = None;
             site.orders_key = None;
             None
         }
         OrderCommand::Refresh {} => {
             let key = site.orders_key.as_deref().ok_or("shop_key")?;
             return receive_orders(site, key, grant, auth, db).await.map(Some);
+        }
+        OrderCommand::ShippingConnect { before, order_id, key } => {
+            if site.shipping_key.is_some() { return Err("ship_conflict".into()); }
+            let mut view=shipping_page(site,before,&order_id)?;
+            let state=shipping_exchange(site,&key,grant,auth,db,&order_id,&shipping::Action::Read {}).await?;
+            site.shipping_key=Some(key);
+            view["shippingConnected"]=Value::Bool(true);
+            view["shipment"]=state;
+            Some(view)
+        }
+        OrderCommand::ShippingDisconnect { before, order_id } => {
+            // Removing a local key never calls the remote service.
+            if order_id.len()!=36 { return Err("ship_invalid".into()); }
+            site.shipping_key=None;
+            Some(inbox_page(db,&site.scope(grant),site,before,None)?)
+        }
+        OrderCommand::Shipment { before, order_id, request } => {
+            let key=site.shipping_key.as_deref().ok_or("ship_key")?;
+            let mut view=shipping_page(site,before,&order_id)?;
+            view["shipment"]=shipping_exchange(site,key,grant,auth,db,&order_id,&request).await?;
+            return Ok(Some(view));
         }
         OrderCommand::Record { before, seq, order_id, input } => {
             if site.orders_key.is_none() { return Err("shop_key".into()); }
@@ -649,7 +760,8 @@ pub async fn site_pilot(app: tauri::AppHandle, request: Request) -> Result<Snaps
     #[cfg(not(feature = "site-lab"))]
     let remote = remote || matches!(
         &request,
-        Request::Orders { command: OrderCommand::Connect { .. } | OrderCommand::Refresh {} | OrderCommand::Record { .. }, .. }
+        Request::Orders { command: OrderCommand::Connect { .. } | OrderCommand::Refresh {} | OrderCommand::Record { .. }
+            | OrderCommand::ShippingConnect { .. } | OrderCommand::Shipment { .. }, .. }
     );
     if remote {
         let (revision, account) = match authorize(&auth).await {
@@ -725,6 +837,8 @@ pub async fn site_pilot(app: tauri::AppHandle, request: Request) -> Result<Snaps
                 token,
                 #[cfg(not(feature = "site-lab"))]
                 orders_key: None,
+                #[cfg(not(feature = "site-lab"))]
+                shipping_key: None,
             };
             reconcile_link(&client, &new, grant, &auth, &db).await?;
             let json = serde_json::to_string(&new).map_err(|_| STORAGE)?;
@@ -800,7 +914,7 @@ mod tests {
         ).is_ok());
         let old = json!({"origin":"https://store.example","siteId":"abc","token":"a".repeat(64)});
         let link: Link = serde_json::from_value(old.clone()).unwrap();
-        assert!(link.orders_key.is_none());
+        assert!(link.orders_key.is_none() && link.shipping_key.is_none());
         assert_eq!(serde_json::to_value(link).unwrap(), old);
     }
 
@@ -946,6 +1060,25 @@ mod tests {
         assert!(!accept_page(&end, "east", &mut live).unwrap());
     }
 
+    #[cfg(not(feature = "site-lab"))]
+    #[test]
+    fn shipping_does_not_accept_a_target_or_a_credential_from_a_write_request() {
+        let mut command=json!({"op":"shipment","before":0,"orderId":"00000000-0000-4000-8000-000000000001",
+            "request":{"op":"prepare","revision":0,"seq":6}});
+        let valid=|cmd:&Value| serde_json::from_value::<Request>(
+            json!({"action":"orders","command":cmd,"session":"abc"})).is_ok();
+        assert!(valid(&command));
+        for key in ["key","origin","url","recipient","method"] {
+            let mut extra=command.clone();
+            extra[key]=json!("other");
+            assert!(!valid(&extra));
+        }
+        command["request"]["customer"]=json!("forbidden");
+        assert!(!valid(&command));
+        command["request"]=json!({"op":"read"});
+        assert!(valid(&command));
+    }
+
     #[test]
     fn the_vault_secret_never_appears_in_a_snapshot_or_queue_scope() {
         let grant = Grant {
@@ -962,6 +1095,8 @@ mod tests {
             token: "f".repeat(64),
             #[cfg(not(feature = "site-lab"))]
             orders_key: Some("9".repeat(64)),
+            #[cfg(not(feature = "site-lab"))]
+            shipping_key: Some("8".repeat(64)),
         };
         let scope = site.scope(&grant);
         assert!(!scope.contains(&site.token));
@@ -980,5 +1115,6 @@ mod tests {
         let data = serde_json::to_string(&snapshot).unwrap();
         assert!(!data.contains(&site.token) && !data.contains("tester") && !data.contains("token"));
         assert!(data.contains("siteId"));
+        assert!(!data.contains(&"8".repeat(64)) && !data.contains(&"9".repeat(64)));
     }
 }

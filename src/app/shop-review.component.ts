@@ -1,3 +1,5 @@
+import { ShopShippingComponent } from './shop-shipping.component';
+import { shippingAccess, type ShippingLabel } from './shop-shipping-access';
 import { Component, EventEmitter, Input, Output, signal } from '@angular/core';
 import type { AppLanguage } from './i18n';
 import type { Artwork, Collector } from './models';
@@ -10,7 +12,7 @@ import { ShopProofsComponent } from './shop-proofs.component';
 @Component({
   standalone:true,
   selector:'rp-shop-review',
-  imports:[ShopProofsComponent],
+  imports:[ShopProofsComponent,ShopShippingComponent],
   template:`
     @if (record; as entry) {
       <div class="saved">
@@ -23,6 +25,22 @@ import { ShopProofsComponent } from './shop-proofs.component';
         </dl>
       </div>
       <rp-shop-proofs [order]="order" [entry]="entry" [language]="language" />
+      @if (publisher.shop?.shippingConnected!==undefined) {
+        @if (publisher.shop?.shippingConnected) {
+          <rp-shop-shipping [publisher]="publisher" [order]="order" [language]="language" />
+          <button type="button" class="secondary disconnect-shipping" [disabled]="publisher.busy"
+             (click)="publisher.disconnectShipping(order)">{{ shipText('unlink') }}</button>
+        } @else {
+          <label>{{ shipText('key') }}
+            <input #shippingKey type="password" class="shipping-key" autocomplete="new-password"
+              autocapitalize="none" spellcheck="false" [disabled]="locked"
+              (keydown.enter)="$event.preventDefault(); publisher.connectShipping(order,shippingKey)">
+          </label>
+          <button type="button" class="secondary connect-shipping" [disabled]="locked"
+            (click)="publisher.connectShipping(order,shippingKey)">{{ shipText('link') }}</button>
+        }
+        @if (shippingProblem; as problem) { <p role="alert" class="notice">{{ problem }}</p> }
+      }
     } @else if (blocked) {
       <p class="notice" role="status">{{ t('review_changed') }}</p>
     } @else if (!editing) {
@@ -172,6 +190,16 @@ export class ShopReviewComponent {
     if (!recipient || !this.checked || fee===null || postage===null) return null;
     return {...recipient,postage,fee,confirmed:true};
   }
+  shipText(key:ShippingLabel) { return shippingAccess(key,this.language); }
+  get shippingProblem():string|null {
+    const issue=this.publisher.shippingError;
+    if (!issue || issue.orderId!==this.order.orderId) return null;
+    switch(issue.code) {
+      case 'ship_key': case 'ship_conflict': case 'ship_invalid':return this.shipText(issue.code);
+      default:return this.shipText('ship_failed');
+    }
+  }
+
   get error(): string|null {
     const issue=this.publisher.reviewError;
     if (!issue || issue.orderId!==this.order.orderId) return null;

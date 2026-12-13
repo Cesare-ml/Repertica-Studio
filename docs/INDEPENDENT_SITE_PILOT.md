@@ -60,6 +60,16 @@ Studio verifica gli ordini dopo le pubblicazioni, normalmente ogni minuto mentre
 
 L’ordine pagato, le righe e i numeri provengono dal registro locale verificato. Il modulo può assegnare un collezionista e costi, senza modificare il pagamento. Ripetere la stessa conferma conserva la registrazione esistente. Una conferma diversa per lo stesso ordine viene respinta. I dati di prova sopravvivono al riavvio nella coda separata. Sono esclusi dal backup dell’archivio, dai totali reali e dai flussi di pubblicazione. Il controllo delle aste resta manuale.
 
+### Preparazione e spedizioni di prova
+
+Il sito di prova gestisce i colli. Le chiavi di pubblicazione e lettura degli ordini non possono modificare le spedizioni. L’amministratore deve abilitare il servizio di spedizione sullo stesso sito e fornire una chiave dedicata. Usa solo ordini, corrieri e tracking fittizi.
+
+1. In **Il mio sito web → Ordini di prova** espandi un ordine già registrato. Inserisci la chiave spedizioni, conferma l’origine e apri la spedizione. Studio conserva la chiave nel portachiavi del sistema. Puoi scollegare le spedizioni mantenendo attiva la lettura degli ordini.
+2. Scegli **Inizia preparazione**. Per un ordine misto prova due colli. Nel primo metti l’originale e una stampa. Il secondo riceve le altre copie e gli oggetti. Controlla i numeri effettivi assegnati al pagamento. Ogni esemplare deve figurare una sola volta.
+3. Verifica firme, numeri, certificati e imballaggio quando pertinenti. Conferma il piano. Puoi ridistribuire i pezzi fino alla partenza del primo collo. Il limite è 20 colli per ordine.
+4. Inserisci corriere e tracking per ciascun collo e conferma la partenza. Il negozio predispone una bozza se il pagamento include un destinatario. Non parte alcuna email e non viene contattato il corriere. Alla ricezione di ciascun collo scegli **Segna come consegnato**. L’ordine è completo solo dopo l’ultima consegna.
+5. La lettura delle spedizioni è esplicita. Se cambia la revisione o manca la risposta, riapri la spedizione e verifica lo stato prima di riprovare. Il sito mantiene lo stato anche a Studio chiuso. Scollegare gli ordini rimuove entrambe le chiavi locali. Revoca sul sito le chiavi da dismettere.
+
 ## English
 
 **Development only, with sample works.** Keep this branch out of releases. Use one active desktop archive per site. The historical read-only catalog, certificate publication and local archive remain separate.
@@ -97,6 +107,14 @@ Open a paid sample order, review the publication matches and choose a local coll
 The native transaction rereads the paid order, verifies local artwork identity, price, status and any current sale, and saves the lines, costs and collector reference in the separate site queue. It never accepts payment amounts or artwork choices from the form. Repeating an identical request is safe. Conflicting records are rejected. The journal summarizes all pages. For the mixed fixture, EUR 341 in items plus EUR 25 charged for delivery minus EUR 15 postage and EUR 9.90 in fees leaves EUR 341.10 before other costs and tax.
 
 Browse the sample certificate previews for the original and each numbered copy. Objects have no certificates. The previews have separate test codes with no authentication value. No real sale, receipt, artwork status, contact, certificate or financial report is changed. No collector ID, journal entry or cost is sent to a remote service.
+
+### Test parcels
+
+Use a compatible test shop on the paired HTTPS origin. After recording a test order, open its details, enter the dedicated shipping key and verify the origin. The native client stores it in the OS vault. Publishing and order read keys cannot update parcels. Only use fictional carrier and tracking details.
+
+Start preparing, select up to 20 parcels and set quantities. The final parcel takes the remainder. Check signatures, certificate preparation, numbered copies and packing where applicable. Every paid item must occur exactly once. The plan can be changed until the first dispatch. Confirm each tracking code and delivery independently. Only the final delivery completes the order. The shop may prepare an unsent draft per dispatched parcel with an available recipient. No email, shipping label, carrier notification or payment is triggered.
+
+The site owns shipment history. Reads and writes use the current tester grant, reviewed order, verified site and a separate key. Use `GET /v1/studio/shipping/{orderId}` to reload a shipment, and POST to the same address with the paid sequence, current revision and a specific prepare, pack, ship or deliver command. Check the site after an ambiguous reply or stale revision. Desktop does not blindly replay writes. Shipping access can be disconnected independently. Disconnecting orders removes both keys. Revoke retired keys on the server.
 
 ### Protocol and failure handling
 

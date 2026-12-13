@@ -1,3 +1,6 @@
+import { shippingAccess } from './shop-shipping-access';
+import { shippingText } from './shop-shipping-text';
+import { readShipping, validAction, type ShippingAction, type ShippingState, type ShippingCommand } from './shop-shipping';
 import { shopReviewText } from './shop-review-text';
 import { reviewIssue, type ReviewInput } from './shop-review';
 import { matchLine, readShopPage, type OrderCommand, type ShopPage, type ShopLine, type ShopOrder } from './shop-orders';
@@ -124,10 +127,14 @@ export class SitePublisher {
   shopError: string|null = null;
   shopBusy = false;
   reviewError: {orderId:string; code:string}|null = null;
+  shipping:ShippingState|null=null;
+  shippingError:{orderId:string;code:string}|null=null;
   private nextShopCheck = 0;
   private confirmingOrder = false;
 
   private clearShop(): void {
+    this.shipping=null;
+    this.shippingError=null;
     this.shop = null;
     this.reviewError = null;
     this.shopError = null;
@@ -198,6 +205,68 @@ export class SitePublisher {
       input:{collectorId,sampleId,fee,postage,confirmed:true}}});
   }
 
+  async connectShipping(order:ShopOrder,field:HTMLInputElement):Promise<void> {
+    const key=field.value.trim();
+    field.value='';
+    if (!this.origin || this.shop?.shippingConnected!==false) return;
+    if (!/^[0-9a-f]{64}$/.test(key)) {
+      this.shippingError={orderId:order.orderId,code:'ship_key'};
+      this.changed();
+      return;
+    }
+    await this.shipCommand(order,{op:'shippingConnect',orderId:order.orderId,before:this.shop.before,key});
+  }
+
+  async disconnectShipping(order:ShopOrder):Promise<void> {
+    if (!this.shop?.shippingConnected) return;
+    await this.shipCommand(order,{op:'shippingDisconnect',orderId:order.orderId,before:this.shop.before});
+  }
+
+  async shipment(order:ShopOrder,action:ShippingAction):Promise<void> {
+    if (!this.shop?.shippingConnected || !validAction(order,this.shipping,action)) return;
+    await this.shipCommand(order,{op:'shipment',orderId:order.orderId,before:this.shop.before,
+      request:structuredClone(action)});
+  }
+
+  private async shipCommand(order:ShopOrder,command:ShippingCommand):Promise<void> {
+    const {origin,epoch,shop,shipping}=this;
+    const session=this.snapshot?.session;
+    const {orderId}=order;
+    const forget=command.op==='shippingDisconnect';
+    if (!origin || !shop?.reviews || !shop.connected || this.busy || this.confirmingOrder || this.review ||
+        !shop.events.includes(order) || !shop.reviews.entries.some(e=>e.orderId===orderId)) return;
+    const canSend=()=>forget || (this.context().online && this.context().tester===true && !this.shopError);
+    if (!canSend()) {
+      this.shippingError={orderId,code:'ship_failed'};
+      this.changed();
+      return;
+    }
+    const action=command.op==='shipment'?command.request:null;
+    if (action?.op!=='read') {
+      const lang=this.context().language;
+      const prompt=[shippingAccess(forget?'forget':action?'confirm':'approve',lang),origin,order.reference];
+      if (action) {
+        prompt.push(shippingText(action.op,lang));
+        if ('id' in action) prompt.push(shippingText('parcel',lang)+' '+action.id);
+        if (action.op==='ship') prompt.push(action.carrier+' · '+action.trackingCode);
+        if (action.op==='pack') prompt.push(shippingText('count',lang)+' · '+action.parcels.length);
+      }
+      this.confirmingOrder=true;
+      let yes=false;
+      try { yes=await this.confirmed(prompt.join('\n')); }
+      catch {
+        if (epoch===this.epoch && this.shop===shop) {
+          this.shippingError={orderId,code:'ship_failed'};
+          this.changed();
+        }
+      } finally { this.confirmingOrder=false; }
+      if (!yes || this.epoch!==epoch || this.origin!==origin || this.snapshot?.session!==session ||
+          this.busy || this.review || this.shop!==shop || this.shipping!==shipping || !canSend()) return;
+    }
+    this.shippingError=null;
+    await this.run({action:'orders',command});
+  }
+
   async refreshOrders(): Promise<void> {
     if (!this.origin || !this.shop || this.busy || this.review) return;
     await this.run({action:'orders',command:{op:'refresh'}});
@@ -233,8 +302,16 @@ export class SitePublisher {
       this.clearShop();
       return;
     }
-    const page = {...readShopPage(data.shop,data.siteId)};
-    const local=command.op==='page' || command.op==='record';
+    const shipping=command.op==='shipment'||command.op==='shippingConnect'||command.op==='shippingDisconnect';
+    let raw=data.shop;
+    let state:unknown;
+    if (shipping && command.op!=='shippingDisconnect') {
+      const {shipment,...rest}=(data.shop??{}) as {shipment?:unknown};
+      raw=rest;
+      state=shipment;
+    }
+    const page = {...readShopPage(raw,data.siteId)};
+    const local=command.op==='page' || command.op==='record' || shipping;
     if (page.before!==(local ? command.before : 0) ||
         page.cursor<(this.shop?.cursor ?? 0)) throw Error('shop_conflict');
     if (command.op==='record') {
@@ -245,6 +322,22 @@ export class SitePublisher {
           !page.events.some(event=>event.orderId===command.orderId && event.seq===command.seq))
         throw Error('review_conflict');
     }
+    if (shipping && command.op!=='shippingDisconnect') {
+      const order=page.events.find(o=>o.orderId===command.orderId);
+      if (!order || !page.shippingConnected || !page.reviews?.entries.some(e=>e.orderId===order.orderId))
+        throw Error('ship_conflict');
+      const next=readShipping(state,order,data.siteId,command.op==='shipment'?command.request:{op:'read'});
+      if (this.shipping?.orderId===next.orderId && next.revision<this.shipping.revision)
+        throw Error('ship_conflict');
+      this.shipping=next;
+      this.shippingError=null;
+    } else if (command.op==='shippingDisconnect' && page.shippingConnected!==false) {
+      throw Error('ship_conflict');
+    }
+    if (!page.shippingConnected || !page.reviews?.entries.some(e=>e.orderId===this.shipping?.orderId))
+      this.shipping=null;
+    if (!page.reviews?.entries.some(e=>e.orderId===this.shippingError?.orderId) || shipping)
+      this.shippingError=null;
     if (local && this.shop) {
       page.hasMore = this.shop.hasMore;
       page.syncedAt = this.shop.syncedAt;
@@ -377,7 +470,8 @@ export class SitePublisher {
     const c = this.context(), epoch = this.epoch;
     const checking = request.action === 'status';
     const orders = request.action === 'orders';
-    const receiving = orders && (request.command.op==='refresh' || request.command.op==='connect');
+    const receiving = orders && (request.command.op==='refresh' || request.command.op==='connect' ||
+      request.command.op==='shipment' || request.command.op==='shippingConnect');
     if (this.busy || this.destroyed || !c.signedIn || (checking ? c.tester !== true : !this.ready)) return false;
     const valid = () => !this.destroyed && epoch === this.epoch && c.revision === this.context().revision
       && this.context().signedIn && this.context().tester !== false;
@@ -415,6 +509,13 @@ export class SitePublisher {
       if (['pilot_denied', 'sign_in_required', 'session_changed', 'site_link_changed', 'invalid_snapshot'].includes(code)
           || (checking && code !== 'network_unavailable')) {
         this.invalidate();
+      } else if (orders && (request.command.op==='shipment' || request.command.op==='shippingConnect' ||
+                 request.command.op==='shippingDisconnect')) {
+        // A lost response may follow a successful dispatch. Never retry the
+        // command automatically or allow another write against stale data.
+        this.shipping=null;
+        this.shippingError={orderId:request.command.orderId,
+          code:['ship_invalid','ship_key','ship_conflict'].includes(code)?code:'ship_failed'};
       } else if (orders && request.command.op==='record' && code!=='shop_key' && code!=='shop_invalid') {
         this.reviewError={orderId:request.command.orderId,
           code:['review_changed','review_conflict','review_cost','review_collector'].includes(code)
@@ -427,6 +528,8 @@ export class SitePublisher {
           : ['storage_unavailable','shop_invalid','shop_key','shop_conflict','network_unavailable'].includes(code)
             ? code : 'shop_failed';
         if (this.shop && (code==='shop_key' || code==='shop_conflict' || code==='shop_invalid')) {
+          this.shipping=null;
+          this.shippingError=null;
           this.shop = {...this.shop,reviews:undefined,events:[],hasOlder:false,before:0,hasMore:false,syncedAt:null};
         }
       } else {
