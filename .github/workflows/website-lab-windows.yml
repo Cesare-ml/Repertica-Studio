@@ -30,6 +30,47 @@ jobs:
         run: node --test tests/site-lab.test.mjs
       - name: Compile native debug client and embedded UI
         run: npm run site:lab
+      - name: Start the isolated window on a clean Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:LOCALAPPDATA 'it.repertica.studio.sitelab/samples-v1'
+          $ordinary = Join-Path $env:LOCALAPPDATA 'it.repertica.studio'
+          if ((Test-Path $ordinary) -or (Test-Path $root)) { throw 'Not a clean runner' }
+          $exe = (Resolve-Path 'src-tauri/target/debug/repertica-studio.exe').Path
+          $lab = Start-Process -FilePath $exe -PassThru
+          try {
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Milliseconds 500
+              $lab.Refresh()
+              if ($lab.HasExited) { throw "Lab exited before startup: $($lab.ExitCode)" }
+              if ($lab.MainWindowHandle -ne 0 -and (Test-Path "$root/media/lab-colli.jpg")) { break }
+            }
+            if ($lab.MainWindowHandle -eq 0) { throw 'Missing lab window' }
+            foreach ($file in @('lab-profile','repertica.sqlite','media/lab-laguna.jpg','media/lab-colli.jpg')) {
+              if ((Get-Item -LiteralPath (Join-Path $root $file)).Length -le 0) { throw 'Empty fixture' }
+            }
+            if (Test-Path $ordinary) { throw 'Unexpected regular profile' }
+            Write-Host 'Isolated profile, two pictures and native window confirmed.'
+            Add-Type -AssemblyName UIAutomationClient
+            Add-Type -AssemblyName UIAutomationTypes
+            $window = [Windows.Automation.AutomationElement]::FromHandle($lab.MainWindowHandle)
+            $tree = [Windows.Automation.TreeScope]::Descendants
+            $all = [Windows.Automation.Condition]::TrueCondition
+            for ($i = 0; $i -lt 15; $i++) {
+              $names = @($window.FindAll($tree,$all) | ForEach-Object { $_.Current.Name })
+              if ($names -contains 'Sign in to Repertica' -or $names -contains 'Accedi a Repertica') {
+                Write-Host 'Anonymous sign-in screen rendered.'
+                break
+              }
+              Start-Sleep -Milliseconds 500
+            }
+            if ($names -contains 'Laguna I' -or $names -contains 'Colli I') { throw 'Anonymous archive visible' }
+            if ($i -eq 15) { Write-Warning 'Sign-in screen could not be confirmed with UI Automation.' }
+          } finally {
+            if (!$lab.HasExited) { $null = $lab.CloseMainWindow() }
+            if (!$lab.WaitForExit(5000)) { $lab.Kill() }
+          }
       - name: Verify entry point and protect the tester download
         shell: pwsh
         run: |

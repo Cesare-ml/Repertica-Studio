@@ -45,6 +45,7 @@ test('lab webview embeds only local assets and does not keep a browser copy of t
   assert.deepEqual(readdirSync(new URL('../site-lab/ui',import.meta.url)).sort(),['app.js','index.html','style.css']);
   const ui=read('site-lab/ui/app.js');
   assert.doesNotMatch(ui,/innerHTML|localStorage|sessionStorage|console\.|\bfetch\(|XMLHttpRequest|WebSocket|navigator\.clipboard|document\.cookie/);
+  assert.ok(ui.includes("art.heightCm+' × '+art.widthCm"), "Height precedes width in both Studio and the portfolio");
   assert.match(ui,/password\.value = ''/);
   assert.match(read('site-lab/ui/index.html'),/src="\.\/app\.js"/);
   assert.ok(ui.indexOf("await pilot({action:'status'})") < ui.indexOf("await invoke('lab_samples'"));

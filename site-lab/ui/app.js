@@ -256,7 +256,7 @@ function card(art) {
   heading.append(el('h3',art.title),badge);
   const medium = language==='en' && art.technique==='Studio digitale' && art.support==='Carta'
     ? 'Digital study on paper' : [art.technique,art.support].join(' · ');
-  info.append(heading,el('p',[art.year,medium,art.widthCm+' × '+art.heightCm+' cm'].join(' · ')));
+  info.append(heading,el('p',[art.year,medium,art.heightCm+' × '+art.widthCm+' cm'].join(' · ')));
   const groups = row?.options?.collections ?? [];
   if (groups.length) info.append(el('p',groups.join(' · ')));
   if (linked()) {
