@@ -2,6 +2,7 @@
 
 ## Non ancora pubblicato
 
+- Corretto il ripristino di un backup su Windows, che terminava con “Accesso negato” senza ripristinare nulla. Ora un ripristino interrotto viene annullato al riavvio e l’archivio precedente torna al suo posto. Dopo un ripristino i permessi per gli assistenti MCP ripartono da quelli iniziali.
 - Più artisti sullo stesso computer: dal pulsante in alto a destra aggiungi un account e passi dall’uno all’altro. Ogni account ha il proprio archivio con opere, collezionisti, vendite, posta, accesso online e backup.
 - PIN di accesso facoltativo per ogni account, con codice di recupero. Con il PIN anche gli assistenti MCP non possono accedere all’account. Il PIN non cifra i file sul computer.
 - L’aggiornamento non sposta e non modifica l’archivio esistente: diventa il primo account.

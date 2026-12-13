@@ -38,6 +38,7 @@ mod mcp_analysis;
 mod mcp_client;
 mod receipt_attachments;
 mod updater;
+mod restore_swap;
 mod reveal;
 mod mail_watch;
 mod auction_online;
