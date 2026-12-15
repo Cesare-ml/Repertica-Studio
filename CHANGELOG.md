@@ -1,5 +1,11 @@
 # Note di rilascio
 
+## 0.1.28
+
+- Per l’account abilitato, la nuova sezione Collezioni permette di scegliere opere del sito, ordinarle, impostare la copertina e preparare testi in italiano e inglese.
+- Le bozze restano private. Pubblicazione e ritiro sono azioni esplicite e non modificano le schede delle opere.
+- L’aggiornamento mantiene l’accesso al negozio privato sulle installazioni abilitate.
+
 ## 0.1.27
 
 - Studio Desktop riceve da Studio Online le schede, le copertine, le foto di galleria e i RAW collegati. Le opere restano consultabili offline.

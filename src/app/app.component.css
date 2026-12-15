@@ -23,6 +23,7 @@ nav button.active{background:#dfe9e2;color:#244d42;box-shadow:inset 3px 0 #517c6
 /* Studio navigation icons: monochrome SVG masks inherit hover/active text color. */
 .nav-icon{display:inline-block;flex:0 0 21px;width:21px;height:21px;background-color:currentColor;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat;-webkit-mask-position:center;mask-position:center;-webkit-mask-size:contain;mask-size:contain}
 .nav-icon--overview{-webkit-mask-image:url('/assets/icons/overview.svg');mask-image:url('/assets/icons/overview.svg')}
+.nav-icon--collections{-webkit-mask-image:url('/assets/icons/collections.svg');mask-image:url('/assets/icons/collections.svg')}
 .nav-icon--artworks{-webkit-mask-image:url('/assets/icons/artworks.svg');mask-image:url('/assets/icons/artworks.svg')}
 .nav-icon--collectors{-webkit-mask-image:url('/assets/icons/collectors.svg');mask-image:url('/assets/icons/collectors.svg')}
 .nav-icon--sales{-webkit-mask-image:url('/assets/icons/sales.svg');mask-image:url('/assets/icons/sales.svg')}

@@ -47,6 +47,7 @@ mod auction_bid_cache;
 mod auction_device_session;
 mod site_certificates;
 mod site_catalog;
+mod site_collections;
 mod site_queue;
 mod site_pilot;
 mod shop_inbox;
@@ -88,6 +89,8 @@ pub fn run() {
             studio_download::automatic::archive_resolve_review,
             studio_download::auction_artwork_identity,
             site_catalog::site_catalog_snapshot,
+            site_collections::site_collections_available,
+            site_collections::site_collections,
             site_pilot_available,
             site_pilot::site_pilot,
             site_pilot::private_shop_available,

@@ -1,0 +1,262 @@
+<fieldset [disabled]="busy" [attr.aria-busy]="busy" [attr.aria-label]="t('Collezioni del sito', 'Website collections')">
+  @if (!editor) {
+    <header class="row heading">
+      <div>
+        <h2 tabindex="-1" data-start>mirkolancerotto.it</h2>
+        <p>{{ t('Riunisci in collezioni le opere già pubblicate sul sito.', 'Group works already on the website into collections.') }}</p>
+      </div>
+      <div class="row">
+        <button type="button" class="quiet" (click)="close()">{{ t('Chiudi', 'Close') }}</button>
+        @if (snapshot) {
+          <button type="button" (click)="refresh()">{{ t('Aggiorna', 'Refresh') }}</button>
+          <button type="button" class="primary" (click)="open()">+ {{ t('Nuova collezione', 'New collection') }}</button>
+        }
+      </div>
+    </header>
+  }
+  <div class="feedback" aria-live="polite">
+    @if (busy) { <p>{{ t('Connessione al sito…', 'Connecting to the website…') }}</p> }
+    @else if (notice) { <p class="success" role="status">{{ notice }}</p> }
+    @if (manualLink) {
+      <label>{{ t('Copia il link', 'Copy this link') }}<input readonly [value]="manualLink" (focus)="$any($event.target).select()"></label>
+    }
+  </div>
+  @if (error) {
+    <div role="alert" tabindex="-1" class="error row">
+      <p>{{ message(error) }}</p>
+      @if (editor && error === 'conflict') {
+        <button type="button" (click)="recover()">{{ t('Crea una copia', 'Create a copy') }}</button>
+      }
+      @if (!editor || error === 'conflict' || error === 'missing_work' || error === 'unavailable') {
+        <button type="button" (click)="refresh()">{{ t('Ricarica', 'Reload') }}</button>
+      }
+    </div>
+  }
+  @if (editor; as e) {
+    @let d = e.draft;
+    @let saveIssue = e.issue('save', works);
+    @let publishIssue = e.issue('publish', works);
+    @let coverWork = cover(d.coverId);
+    <div class="editor-bar">
+      <div class="row heading">
+        <div class="row">
+          <button type="button" class="quiet" (click)="back()">← {{ t('Collezioni', 'Collections') }}</button>
+          <span class="state">{{ dirty ? t('Modifiche da salvare', 'Unsaved changes') :
+            e.record ? status(e.record) : t('Nuova collezione', 'New collection') }}</span>
+        </div>
+        <div class="row">
+          <button type="button" (click)="store('save')" [disabled]="!dirty || !!saveIssue || error === 'conflict'">
+            {{ t('Salva bozza', 'Save draft') }}
+          </button>
+          @if (step === 'preview') {
+            <button type="button" class="primary" (click)="store('publish')"
+              [disabled]="!!publishIssue || !e.changedForSite || error === 'conflict'">
+              {{ e.record?.published ? t('Pubblica modifiche', 'Publish changes') : t('Pubblica sul sito', 'Publish on website') }}
+            </button>
+          } @else {
+            <button type="button" class="primary" (click)="show(step === 'works' ? 'preview' : 'works')">
+              {{ step === 'works' ? t('Rivedi e pubblica', 'Review and publish') : t('Scegli opere', 'Choose works') }} →
+            </button>
+          }
+        </div>
+      </div>
+      <nav class="tabs" [attr.aria-label]="t('Modifica collezione', 'Edit collection')">
+        <button type="button" (click)="show('details')" [attr.aria-current]="step === 'details' ? 'step' : null">
+          1 · {{ t('Dettagli', 'Details') }}</button>
+        <button type="button" (click)="show('works')" [attr.aria-current]="step === 'works' ? 'step' : null">
+          2 · {{ t('Opere', 'Works') }} ({{ d.artworkIds.length }})</button>
+        <button type="button" (click)="show('preview')" [attr.aria-current]="step === 'preview' ? 'step' : null">
+          3 · {{ t('Anteprima', 'Preview') }}</button>
+      </nav>
+    </div>
+    @if ((step === 'preview' && publishIssue) || (step !== 'preview' && saveIssue && (dirty || step === 'works'))) {
+      <p class="hint">{{ message((step === 'preview' ? publishIssue : saveIssue) || '') }}</p>
+    }
+    @if (step === 'details') {
+      <div class="split">
+        <section class="panel fields">
+          <div class="row heading">
+            <h3>{{ t('Testi della collezione', 'Collection text') }}</h3>
+            <ng-container *ngTemplateOutlet="languages"></ng-container>
+          </div>
+          @if (locale === 'en') {
+            <p>{{ t('L’inglese è facoltativo. Se lasci un campo vuoto, resta il testo italiano.', 'English is optional. Empty fields use the Italian text.') }}</p>
+          }
+          <label>{{ t('Titolo', 'Title') }} {{ locale === 'it' ? '*' : '' }}
+            <input id="collection-title" type="text" [lang]="locale" maxlength="120" [required]="locale === 'it'"
+              [ngModel]="d.title[locale]" (ngModelChange)="locale === 'it' ? e.title($event) : d.title.en = $event; edited()"
+              [placeholder]="locale === 'it' ? 'Risuonatori solari' : 'Solar resonators'">
+          </label>
+          <label>{{ t('Sottotitolo', 'Subtitle') }}
+            <input [lang]="locale" type="text" [(ngModel)]="d.subtitle[locale]" (ngModelChange)="edited()" maxlength="200">
+          </label>
+          <label>{{ t('Descrizione', 'Description') }}
+            <textarea [lang]="locale" rows="5" [(ngModel)]="d.description[locale]" (ngModelChange)="edited()" maxlength="3000"></textarea>
+            <small>{{ d.description[locale].length }} / 3000</small>
+          </label>
+          <label>{{ t('Indirizzo pubblico', 'Public address') }}
+            <input type="text" [readonly]="!!e.record" [ngModel]="d.slug" (ngModelChange)="e.slug($event); edited()"
+              spellcheck="false" maxlength="80" autocomplete="off" aria-describedby="address-help">
+          </label>
+          <div id="address-help">
+            <p class="url">{{ publicUrl(d.slug, locale) }}</p>
+            <p>{{ e.record ? t('Il link resta invariato anche se cambi titolo.', 'The link stays the same when you rename the collection.') :
+              t('Puoi personalizzare il link fino al primo salvataggio.', 'You can edit the link until the first save.') }}</p>
+            @if (!e.record && !e.autoSlug) {
+              <button type="button" class="quiet" (click)="e.slug(); edited()">{{ t('Genera dal titolo', 'Generate from title') }}</button>
+            }
+          </div>
+        </section>
+        <aside>
+          <section class="panel fields">
+            <label>{{ t('Posizione sul sito', 'Website section') }}
+              <select [(ngModel)]="d.placement" (ngModelChange)="edited()">
+                <option value="CURRENT">{{ placement('CURRENT') }}</option>
+                <option value="FEATURED">{{ placement('FEATURED') }}</option>
+                <option value="ARCHIVE">{{ placement('ARCHIVE') }}</option>
+              </select>
+            </label>
+            @if (d.placement === 'FEATURED') {
+              <p>{{ t('In homepage compaiono le prime due collezioni in evidenza.', 'The first two featured collections appear on the home page.') }}</p>
+            }
+            @if (d.placement === 'ARCHIVE') {
+              <p>{{ t('Una volta pubblicata, la collezione resta visibile nell’archivio del sito.', 'After publishing, the collection remains visible in the website archive.') }}</p>
+            }
+            <h3>{{ t('Copertina', 'Cover') }}</h3>
+            @if (coverWork) { <img class="hero" [src]="coverWork.thumbnail" [alt]="workTitle(coverWork, ui)" referrerpolicy="no-referrer"> }
+            @else { <p>{{ t('La prima opera scelta diventa la copertina. Puoi cambiarla in Opere.', 'The first selected work becomes the cover. You can change it under Works.') }}</p> }
+            <button type="button" (click)="show('works')">{{ t('Gestisci opere', 'Manage works') }} · {{ d.artworkIds.length }}</button>
+          </section>
+          @if (e.record; as item) {
+            <section class="panel fields">
+              <h3>{{ status(item) }}</h3>
+              @if (item.published) {
+                <p>{{ t('Salvare la bozza lascia online la versione pubblicata.', 'Saving a draft keeps the published version online.') }}</p>
+                <button type="button" (click)="copyLink(item, locale)">{{ t('Copia link', 'Copy link') }} · {{ locale.toUpperCase() }}</button>
+              }
+              <button type="button" class="danger" [disabled]="dirty || error === 'conflict'" (click)="remove(item.published ? 'withdraw' : 'delete')">
+                {{ item.published ? t('Ritira dal sito', 'Take offline') : t('Elimina bozza', 'Delete draft') }}
+              </button>
+            </section>
+          }
+        </aside>
+      </div>
+    }
+    @if (step === 'works') {
+      <div class="split picker">
+        <section class="panel">
+          <label>{{ t('Opere pubblicate sul sito', 'Works on the website') }} · {{ matches.length }}
+            <input id="collection-search" type="search" [ngModel]="query" (ngModelChange)="search($event)"
+              [placeholder]="t('Cerca per titolo, anno o codice…', 'Search by title, year or code…')">
+          </label>
+          <div class="grid scroll">
+            @for (work of matches; track work.id) {
+              @let selectedIndex = d.artworkIds.indexOf(work.id);
+              <button type="button" class="tile" [attr.aria-pressed]="selectedIndex >= 0"
+                [disabled]="selectedIndex < 0 && d.artworkIds.length >= maxWorks" (click)="e.toggle(work.id); edited()">
+                <img [src]="work.thumbnail" alt="" loading="lazy" referrerpolicy="no-referrer">
+                @if (selectedIndex >= 0) { <span class="position">✓ {{ selectedIndex + 1 }}</span> }
+                <span>{{ workTitle(work, ui) }}</span>
+                <small>{{ work.year ? work.year + ' · ' : '' }}#{{ work.id }}</small>
+              </button>
+            } @empty {
+              <p>{{ query ? t('Nessuna opera trovata.', 'No works found.') : t('Non ci sono ancora opere sul sito.', 'There are no works on the website yet.') }}</p>
+            }
+          </div>
+        </section>
+        <section class="panel">
+          <h3 aria-live="polite">{{ t('Selezione', 'Selected') }} · {{ d.artworkIds.length }} / {{ maxWorks }}</h3>
+          <p>{{ t('Ordina con le frecce e scegli la copertina.', 'Use the arrows to reorder works and choose a cover.') }}</p>
+          <ol class="scroll">
+            @for (id of d.artworkIds; track id; let i = $index) {
+              @let work = works.get(id);
+              @let title = work ? workTitle(work, ui) : '#' + id;
+              <li>
+                <div class="selection">
+                  @if (work) { <img [src]="work.thumbnail" alt="" referrerpolicy="no-referrer" loading="lazy"> }
+                  <div>
+                    <strong>{{ i + 1 }} · {{ title }}</strong>
+                    @if (work) {
+                      <button type="button" class="quiet cover" [attr.aria-pressed]="d.coverId === id"
+                        [attr.aria-label]="t('Usa come copertina', 'Use as cover') + ' · ' + title"
+                        (click)="d.coverId = id; edited()">{{ d.coverId === id ? '✓ ' + t('Copertina', 'Cover') : t('Usa come copertina', 'Use as cover') }}</button>
+                    } @else { <p class="danger">{{ t('Non più sul sito', 'No longer online') }}</p> }
+                  </div>
+                </div>
+                <div class="row controls">
+                  <button type="button" [disabled]="i === 0" [attr.aria-label]="t('Sposta su', 'Move up') + ' · ' + title" (click)="e.move(i, -1); edited()">↑</button>
+                  <button type="button" [disabled]="i === d.artworkIds.length - 1" [attr.aria-label]="t('Sposta giù', 'Move down') + ' · ' + title" (click)="e.move(i, 1); edited()">↓</button>
+                  <button type="button" class="danger quiet" [attr.aria-label]="t('Rimuovi', 'Remove') + ' · ' + title" (click)="e.toggle(id); edited()">{{ t('Rimuovi', 'Remove') }}</button>
+                </div>
+              </li>
+            } @empty { <li><p>{{ t('Seleziona un’opera per iniziare.', 'Select a work to get started.') }}</p></li> }
+          </ol>
+        </section>
+      </div>
+    }
+    @if (step === 'preview') {
+      <section class="panel preview">
+        <div class="row heading">
+          <div>
+            <h3 data-preview tabindex="-1">{{ t('Anteprima della collezione', 'Collection preview') }}</h3>
+            <p>{{ placement(d.placement) }} · {{ count(d.artworkIds.length) }}</p>
+          </div>
+          <ng-container *ngTemplateOutlet="languages"></ng-container>
+        </div>
+        <p class="url">{{ publicUrl(d.slug, locale) }}</p>
+        <div class="presentation" [attr.lang]="locale">
+          @if (coverWork) { <img class="hero" [src]="coverWork.thumbnail" [alt]="workTitle(coverWork, locale)" referrerpolicy="no-referrer"> }
+          <div>
+            <h2>{{ d.title[locale].trim() || d.title.it }}</h2>
+            <p class="subtitle">{{ d.subtitle[locale].trim() || d.subtitle.it }}</p>
+            <p class="description">{{ d.description[locale].trim() || d.description.it }}</p>
+          </div>
+        </div>
+        <div class="grid">
+          @for (id of d.artworkIds; track id) {
+            @if (works.get(id); as work) {
+              <figure>
+                <img [src]="work.thumbnail" alt="" loading="lazy" referrerpolicy="no-referrer">
+                <figcaption>{{ workTitle(work, locale) }} {{ work.year ? ' · ' + work.year : '' }}</figcaption>
+              </figure>
+            }
+          }
+        </div>
+      </section>
+    }
+  } @else if (snapshot; as data) {
+    <div class="cards">
+      @for (item of data.collections; track item.id) {
+        <article class="panel">
+          <button type="button" class="card" (click)="open(item)">
+            @if (cover(item.draft.coverId); as photo) {
+              <img class="hero" [src]="photo.thumbnail" loading="lazy" alt="" referrerpolicy="no-referrer">
+            } @else { <span class="no-cover">{{ t('Copertina da scegliere', 'Choose a cover') }}</span> }
+            <span class="state" [class.live]="!!item.published">{{ status(item) }}</span>
+            <span class="name">{{ item.draft.title[ui] || item.draft.title.it }}</span>
+            <small>{{ count(item.draft.artworkIds.length) }} · {{ placement(item.draft.placement) }}</small>
+          </button>
+          <div class="row heading">
+            <button type="button" (click)="open(item)">{{ t('Modifica', 'Edit') }}</button>
+            @if (item.published) {
+              <button type="button" class="quiet" (click)="copyLink(item, ui)">{{ t('Copia link', 'Copy link') }} · {{ ui.toUpperCase() }}</button>
+            }
+          </div>
+        </article>
+      } @empty {
+        <section class="empty">
+          <h2>{{ t('Crea la prima collezione', 'Create your first collection') }}</h2>
+          <p>{{ t('Scegli un tema, ad esempio “Frutta” o “Risuonatori solari”. Ordina le opere e controlla l’anteprima prima di pubblicare.',
+            'Choose a theme, such as “Fruit” or “Solar resonators”. Order the works and check the preview before publishing.') }}</p>
+          <button type="button" class="primary" (click)="open()">+ {{ t('Crea collezione', 'Create collection') }}</button>
+        </section>
+      }
+    </div>
+  }
+</fieldset>
+<ng-template #languages>
+  <div class="row languages" role="group" [attr.aria-label]="t('Lingua del sito', 'Website language')">
+    <button type="button" lang="it" [attr.aria-pressed]="locale === 'it'" (click)="locale = 'it'">Italiano</button>
+    <button type="button" lang="en" [attr.aria-pressed]="locale === 'en'" (click)="locale = 'en'">English</button>
+  </div>
+</ng-template>
