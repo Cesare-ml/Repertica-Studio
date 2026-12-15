@@ -6,9 +6,10 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, sync::OnceLock};
 use tauri::Manager;
 
-const MANIFEST: &str = "ebad1bae87b968463b8edde9b8ac383c82edf915fc836eaa8f1f81bc23f68255";
+const MANIFEST: &str = "5648aab97533d42c13c95d73aefc500bd332fa8cb0827829de87367f36a563f7";
 // Existing machines can upgrade Studio before receiving the new private assets.
-const PREVIOUS_MANIFEST: &str = "4b4962e7ce2590cc986dfecc538ce823f9456bdc03defb356e5a73e09d2c2366";
+const PREVIOUS_MANIFEST: &str = "ebad1bae87b968463b8edde9b8ac383c82edf915fc836eaa8f1f81bc23f68255";
+const ARCHIVE_MANIFEST: &str = "4b4962e7ce2590cc986dfecc538ce823f9456bdc03defb356e5a73e09d2c2366";
 const LEGACY_MANIFEST: &str = "5343b17a3b5867fb0c46686a07268af01b47dbe6da66dce26050afadf0d19671";
 const RELEASE: &str = "release.json";
 static INSTALLED: OnceLock<Option<Runtime>> = OnceLock::new();
@@ -53,6 +54,7 @@ impl Runtime {
     pub(super) fn from_profile(profile: &Path) -> Result<Self, String> {
         Self::load(profile, MANIFEST)
             .or_else(|_| Self::load(profile, PREVIOUS_MANIFEST))
+            .or_else(|_| Self::load(profile, ARCHIVE_MANIFEST))
             .or_else(|_| Self::load(profile, LEGACY_MANIFEST))
     }
 
