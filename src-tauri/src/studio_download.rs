@@ -65,6 +65,7 @@ pub fn auction_artwork_identity(db:State<'_,Database>,artwork_id:String)->Result
 }
 
 pub(crate) mod automatic;
+pub(crate) mod assets;
 
 #[derive(Clone, Serialize)]
 struct Work {
@@ -92,6 +93,10 @@ struct Work {
     // A legacy pilot omits this field, so its downloads must preserve a local classification.
     #[serde(skip_serializing_if = "Option::is_none")]
     is_sculpture: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    details: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assets: Option<Vec<assets::Asset>>,
 }
 fn number(v: &Value) -> Option<i64> {
     v.as_i64()
@@ -115,6 +120,24 @@ impl Work {
         if number(&value["id_utente_proprietario"])? != owner {
             return None;
         }
+        let is_sculpture = value["is_sculpture"].as_bool().or_else(|| {
+            match value["tipo_opera"].as_str() {
+                Some("SCULTORIA") => Some(true),
+                Some("PITTORICA") => Some(false),
+                _ => None,
+            }
+        });
+        let details = value.get("desktop_details").filter(|item| item.is_object()).cloned().map(|mut item| {
+            item["stato"] = value["stato"].clone();
+            item["supporto"] = value["supporto"].clone();
+            item["vernice_finale"] = value["vernice_finale"].clone();
+            item
+        });
+        let attachments = if let Some(raw) = value.get("desktop_assets") {
+            let result: Vec<assets::Asset> = serde_json::from_value(raw.clone()).ok()?;
+            if !assets::validated(&result) { return None; }
+            Some(result)
+        } else { None };
         Some(Self {
             id: number(&value["id"])?,
             code: field(&value["codice_archivio"], 80),
@@ -123,12 +146,14 @@ impl Work {
                 .filter(|v| *v <= 9999)
                 .map(|v| v.to_string()),
             technique: field(&value["tecnica"], 300),
-            support: field(&value["supporto"], 300),
+            support: is_sculpture.filter(|value| *value)
+                .and_then(|_| details.as_ref().and_then(|item| field(&item["materiale"], 300)))
+                .or_else(|| field(&value["supporto"], 300)),
             description: field(&value["descrizione"], 40000),
             width: size(&value["larghezza_cm"]),
             height: size(&value["altezza_cm"]),
             depth: size(&value["profondita_cm"]),
-            is_sculpture: value["is_sculpture"].as_bool(),
+            is_sculpture,
             cover: number(&value["id_upload_immagine_principale"])
                 .or_else(|| number(&value["id_upload_cover"])),
             media_revision: field(&value["data_media_modifica"], 80)
@@ -141,9 +166,11 @@ impl Work {
             .to_owned(),
             signed: value["firma_presente"] == true,
             framed: value["cornice_presente"] == true,
-            varnish: value["vernice_finale"] == true,
+            varnish: value["vernice_finale"] == true || varnish_finish(&value["vernice_finale"]).is_some(),
             title_en: value.get("titolo_en").map(|v| field(v, 240)),
             description_en: value.get("descrizione_en").map(|v| field(v, 40_000)),
+            details,
+            assets: attachments,
         })
     }
     fn digest(&self) -> Result<String, String> {
@@ -223,6 +250,7 @@ fn apply(
 enum Cover<'a> {
     Local,
     Online(Option<(&'a [u8], &'static str)>),
+    Stored(String),
 }
 
 impl<'a> Cover<'a> {
@@ -238,7 +266,7 @@ impl<'a> Cover<'a> {
 }
 
 fn retired_cover(conn: &Connection, plan: &Action, cover: &Cover<'_>) -> Result<Option<String>, String> {
-    if let (Action::Update(id, Some(path)), Cover::Online(_)) = (plan, cover) {
+    if let (Action::Update(id, Some(path)), Cover::Online(_) | Cover::Stored(_)) = (plan, cover) {
         if !commands::image_used_by_certificate(conn, id, path)? {
             return Ok(Some(path.clone()));
         }
@@ -255,16 +283,25 @@ fn save_linked_work(
     plan: Action,
     cover: Cover<'_>,
 ) -> Result<Action, String> {
+    save_linked_work_with_assets(db, tx, owner, work, digest, plan, cover, |_, _| Ok(()))
+}
+
+fn save_linked_work_with_assets(
+    db: &Database, tx: Transaction<'_>, owner: i64, work: &Work, digest: &str,
+    plan: Action, cover: Cover<'_>, apply_assets: impl FnOnce(&Connection, &str) -> Result<(), String>,
+) -> Result<Action, String> {
     let (id, old) = match &plan {
         Action::New => (Uuid::new_v4().to_string(), None),
         Action::Update(id, old) => (id.clone(), old.clone()),
         Action::Same | Action::Conflict => return Ok(plan),
     };
     let keep_cover = matches!(cover, Cover::Local);
+    let copied_cover = matches!(cover, Cover::Online(Some(_)));
     let relative = match cover {
         Cover::Local => old.clone(),
         Cover::Online(Some((bytes, ext))) => Some(commands::store_media(&db.directory, bytes, ext)?),
         Cover::Online(None) => None,
+        Cover::Stored(path) => Some(path),
     };
     let write = (|| -> Result<(), String> {
         let stamp = Utc::now().to_rfc3339();
@@ -284,17 +321,64 @@ fn save_linked_work(
             VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(owner_id,online_id) DO UPDATE SET
             source_digest=excluded.source_digest,local_stamp=excluded.local_stamp,local_image=excluded.local_image",
             params![owner,work.id,id,digest,stamp,relative]).map_err(|_|"archive_write_failed")?;
+        apply_assets(&tx, &id)?;
         crate::imported_details::sync_translations_from_artwork(&tx, &id)?;
         tx.commit().map_err(|_| "archive_write_failed")?;
         Ok(())
     })();
     if let Err(e) = write {
-        if let Some(path) = relative.as_ref().filter(|_| !keep_cover) {
+        if let Some(path) = relative.as_ref().filter(|_| copied_cover) {
             let _ = std::fs::remove_file(db.directory.join(path));
         }
         return Err(e);
     }
     Ok(plan)
+}
+
+fn varnish_finish(value: &Value) -> Option<&'static str> {
+    match value.as_str()? {
+        "OPACA" => Some("OPACA"),
+        "LUCIDA" => Some("LUCIDA"),
+        "SATINATA" => Some("SATINATA"),
+        _ => None,
+    }
+}
+
+fn save_online_details(conn: &Connection, artwork_id: &str, owner: i64, work: &Work, native: bool) -> Result<(), String> {
+    let Some(details) = &work.details else { return Ok(()); };
+    let write_error = |_| -> String { "archive_write_failed".into() };
+    let coefficient = size(&details["coefficiente_artista_override"]);
+    let price = size(&details["prezzo_personalizzato"]).filter(|price| *price <= (i64::MAX / 100) as f64)
+        .map(|price| (price * 100.0).round() as i64);
+    if native {
+        conn.execute("UPDATE artworks SET artist_coefficient_override=?2,fixed_price_cents=?3,
+        varnish_finish=?4,location=COALESCE(?5,location),original_language=COALESCE(?6,original_language),
+        technique_en=COALESCE(?7,technique_en),support_en=COALESCE(?8,support_en) WHERE id=?1",
+        params![artwork_id,coefficient,price,varnish_finish(&details["vernice_finale"]),
+            field(&details["ubicazione"],300).or_else(|| field(&details["luogo"],300)),
+            field(&details["lingua_originale"],5),field(&details["tecnica_en"],300),field(&details["supporto_en"],300)])
+        .map_err(write_error)?;
+    }
+    let old: Option<String> = conn.query_row("SELECT payload_json FROM imported_artwork_details
+        WHERE artwork_id=?1 AND source='studio_online'", [artwork_id], |row| row.get(0)).optional().map_err(write_error)?;
+    let mut payload = old.and_then(|value| serde_json::from_str::<Value>(&value).ok())
+        .unwrap_or_else(|| serde_json::json!({"studio_online":true,"opera":{}}));
+    let baseline = payload["online_snapshot"].clone();
+    if let (Some(local), Some(remote)) = (payload["opera"].as_object_mut(), details.as_object()) {
+        for (key, value) in remote {
+            if !local.contains_key(key) || local.get(key) == baseline.get(key) {
+                local.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    payload["online_snapshot"] = details.clone();
+    conn.execute("INSERT INTO imported_artwork_details(artwork_id,source,source_owner,source_id,source_status,payload_json,imported_at)
+        VALUES(?1,'studio_online',?2,?3,?4,?5,?6) ON CONFLICT(artwork_id) DO UPDATE SET
+        source_status=excluded.source_status,payload_json=excluded.payload_json
+        WHERE imported_artwork_details.source='studio_online'",
+        params![artwork_id,owner.to_string(),work.id.to_string(),details["stato"].as_str(),payload.to_string(),Utc::now().to_rfc3339()])
+        .map_err(write_error)?;
+    Ok(())
 }
 
 async fn body(mut response: Response, limit: usize) -> Result<Vec<u8>, String> {

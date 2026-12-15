@@ -1,5 +1,11 @@
 # Note di rilascio
 
+## 0.1.27
+
+- Studio Desktop riceve da Studio Online le schede, le copertine, le foto di galleria e i RAW collegati. Le opere restano consultabili offline.
+- Le sculture conservano classificazione, materiale e profondità. I testi aggiuntivi e le note dell’opera sono consultabili nella scheda.
+- Al primo accesso con un account Repertica, Studio avvia la ricezione. La preferenza si può cambiare in Impostazioni → Archivio.
+
 ## Non ancora pubblicato
 
 - Corretto il ripristino di un backup su Windows, che terminava con “Accesso negato” senza ripristinare nulla. Ora un ripristino interrotto viene annullato al riavvio e l’archivio precedente torna al suo posto. Dopo un ripristino i permessi per gli assistenti MCP ripartono da quelli iniziali.

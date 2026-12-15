@@ -64,10 +64,10 @@ const STATUS: Record<string,string> = { DISPONIBILE:'Disponibile', RISERVATA:'Ri
   `],
   template: `
   <section class="ie-section">
-    <h3>{{ tr('Dati importati dal Gestionale') }}</h3>
+    <h3>{{ tr(details.data['studio_online'] ? 'Dati di Studio Online' : 'Dati importati dal Gestionale') }}</h3>
     <p class="ie-meta">{{ tr('Le modifiche sono salvate solo in questo archivio Desktop.') }}</p>
     <p class="ie-meta">{{ tr('L’indicazione sul sito è locale e può non essere aggiornata. Modificarla non pubblica né modifica l’opera sul sito.') }}</p>
-    <p *ngIf="details.source_status" class="ie-meta">{{ tr('Stato originale nel Gestionale') }}: {{ statusText(details.source_status) }}</p>
+    <p *ngIf="details.source_status" class="ie-meta">{{ tr(details.data['studio_online'] ? 'Stato in Studio Online' : 'Stato originale nel Gestionale') }}: {{ statusText(details.source_status) }}</p>
     <p *ngIf="error" class="ie-error" role="alert">{{ error }}</p><p *ngIf="notice" class="ie-success" role="status">{{ notice }}</p>
     <details open>
       <summary>{{ tr('Testi e dati aggiuntivi') }}</summary>
