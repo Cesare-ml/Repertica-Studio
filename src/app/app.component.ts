@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { ChangeDetectorRef, Component, isDevMode, OnDestroy, OnInit } from '@angular/core';
+import { ChangeDetectorRef, Component, isDevMode, OnDestroy, OnInit, ViewChild } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -21,6 +21,8 @@ import type { EditorResult } from './image-edit';
 import { BrochuresComponent } from './brochures.component';
 import { AuctionsComponent } from './auctions.component';
 import { AuctionOnlineService } from './auction-online.service';
+import { SiteCollectionsComponent } from './site-collections.component';
+import { SessionMenuAccess } from './session-menu-access';
 import { StudioShopComponent } from './studio-shop.component';
 import { StudioShopAccess } from './studio-shop-access';
 import { SitePublisher } from './site-publisher';
@@ -83,7 +85,7 @@ export const SETTINGS_TABS: readonly SettingsTabInfo[] = [
   { id: 'ai', label: 'Assistenti IA', title: 'Assistenti IA', description: 'Analisi e testi scritti con l’IA, e collegamento degli assistenti installati sul computer.' },
   { id: 'about', label: 'Aggiornamenti', title: 'Aggiornamenti e informazioni', description: 'Versione installata, aggiornamenti automatici e informazioni sul software.' },
 ];
-type Section = 'overview' | 'shop' | 'artworks' | 'media' | 'collectors' | 'sales' | 'certificates' | 'auctions' | 'brochures' | 'mail' | 'finance' | 'settings';
+type Section = 'overview' | 'collections' | 'shop' | 'artworks' | 'media' | 'collectors' | 'sales' | 'certificates' | 'auctions' | 'brochures' | 'mail' | 'finance' | 'settings';
 const freshFrame = (): ArtworkFrame => ({ height_cm: null, width_cm: null, depth_cm: null, color: null, gilded: false });
 const freshArtwork = (): ArtworkInput => ({
   code: null, title: '', title_en: null, original_language: null, year: null,
@@ -109,7 +111,7 @@ const sourceStatuses: Record<string, string> = { VENDUTA: 'Venduta', DONATA: 'Do
 @Component({
   selector: 'rp-root',
   standalone: true,
-  imports: [CommonModule, FormsModule, ImageDropDirective, StudioArchiveReviewComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent, AiAssistantComponent, AiCostsComponent, AccountsPanelComponent, SitePublisherReviewComponent, StudioShopComponent],
+  imports: [CommonModule, FormsModule, ImageDropDirective, StudioArchiveReviewComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent, AiAssistantComponent, AiCostsComponent, AccountsPanelComponent, SitePublisherReviewComponent, StudioShopComponent, SiteCollectionsComponent],
   templateUrl: './app.component.html',
   styleUrls: ['./app.component.css']
 })
@@ -168,6 +170,30 @@ export class AppComponent implements OnInit, OnDestroy {
     { id: 'finance', label: 'Economia' },
     { id: 'settings', label: 'Impostazioni' }
   ];
+  @ViewChild(SiteCollectionsComponent) private collectionsEditor?: SiteCollectionsComponent;
+  collectionsVisible = false;
+  private readonly collectionsAccess = new SessionMenuAccess(
+    () => invoke<unknown>('site_collections_available'),
+    visible => {
+      this.collectionsVisible = visible;
+      const i = this.sections.findIndex(item => item.id === 'collections');
+      if (!visible && i !== -1) this.sections.splice(i, 1);
+      if (visible && i === -1) {
+        const afterArtworks = this.sections.findIndex(item => item.id === 'artworks') + 1;
+        this.sections.splice(afterArtworks, 0, { id: 'collections', label: 'Collezioni' });
+      }
+      if (!visible && this.section === 'collections') this.showSection('artworks');
+      this.change.markForCheck();
+    });
+  private readonly refreshCollections = () => void this.collectionsAccess.refresh(
+    this.auctionOnline.sessionRevision, this.auctionOnline.status.signedIn,
+    !!(this.collectionsEditor?.dirty || this.collectionsEditor?.busy));
+  private collectionSession?: { unsubscribe(): void };
+  closeCollections(): void {
+    this.showSection('artworks');
+    this.refreshCollections();
+  }
+
   shopVisible = false;
   private readonly shopAccess = new StudioShopAccess(
     () => invoke<unknown>('private_shop_available'),
@@ -230,6 +256,9 @@ export class AppComponent implements OnInit, OnDestroy {
   private publisherSession?: { unsubscribe(): void };
   private readonly resumePublishing = () => void this.website.tick(true);
   ngOnDestroy(): void {
+    this.collectionsAccess.destroy();
+    this.collectionSession?.unsubscribe();
+    window.removeEventListener('online', this.refreshCollections);
     this.shopAccess.destroy();
     window.removeEventListener('offline', this.hideOfflineShop);
     window.removeEventListener('online', this.refreshShop);
@@ -565,6 +594,8 @@ export class AppComponent implements OnInit, OnDestroy {
         this.publisherInterval = setInterval(() => void this.website.tick(), 60_000);
         window.addEventListener('online', this.resumePublishing);
       }
+      window.addEventListener('online', this.refreshCollections);
+      this.collectionSession = this.auctionOnline.sessionChanges.subscribe(this.refreshCollections);
       window.addEventListener('online', this.refreshShop);
       window.addEventListener('offline', this.hideOfflineShop);
       this.auctionOnline.sessionChanges.subscribe(() => {
@@ -657,6 +688,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.accountBusy = true; this.offlineChosen = true;
     this.welcome = false; this.accountChecking = false; this.accountError = '';
     this.siteCatalog.invalidate();
+    this.collectionsAccess.hide();
     const signOut = this.auctionOnline.signOut();
     this.clearExperimentalUi();
     this.auctionOnline.initialize();
@@ -786,6 +818,17 @@ export class AppComponent implements OnInit, OnDestroy {
     this.navigate('mail');
   }
   navigate(section: Section): void {
+    const editor = this.collectionsEditor;
+    if (this.section === 'collections' && section !== 'collections' && editor) {
+      void editor.mayNavigate().then(allowed => {
+        if (allowed && editor === this.collectionsEditor && this.collectionsVisible) this.showSection(section);
+      });
+      return;
+    }
+    this.showSection(section);
+  }
+  private showSection(section: Section): void {
+    if (section === 'collections' && (!this.collectionsVisible || !this.auctionOnline.status.signedIn)) return;
     if (section === 'shop' && !this.shopVisible) return;
     this.section = section;
     if (section === 'mail') this.mailVisited = true;

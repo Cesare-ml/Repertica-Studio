@@ -1,0 +1,48 @@
+/** Menu state is ephemeral. Only the native owner check can grant access. */
+export class SessionMenuAccess {
+  private request = 0;
+  private grantedRevision: number | null = null;
+  private disposed = false;
+  private readonly verify: () => Promise<unknown>;
+  private readonly apply: (visible: boolean) => void;
+
+  constructor(verify: () => Promise<unknown>, apply: (visible: boolean) => void) {
+    this.verify = verify;
+    this.apply = apply;
+  }
+
+  hide() {
+    this.request++;
+    if (this.grantedRevision !== null) {
+      this.grantedRevision = null;
+      this.apply(false);
+    }
+  }
+
+  async refresh(revision: number, signedIn: boolean, editing = false) {
+    if (this.disposed) return;
+    if (!signedIn || this.grantedRevision !== revision) this.hide();
+    if (!signedIn) return;
+    // A background menu probe must not discard edits on a connection hiccup.
+    // This never grants a new session. Every operation still checks the server.
+    if (editing && this.grantedRevision === revision) {
+      this.request++;
+      return;
+    }
+    const pending = ++this.request;
+    let allowed = false;
+    try { allowed = await this.verify() === true; } catch { /* No current grant. */ }
+    if (this.disposed || pending !== this.request) return;
+    if (!allowed) this.hide();
+    else if (this.grantedRevision !== revision) {
+      this.grantedRevision = revision;
+      this.apply(true);
+    }
+  }
+
+  destroy() {
+    this.disposed = true;
+    this.request++;
+    this.grantedRevision = null;
+  }
+}

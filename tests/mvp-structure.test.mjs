@@ -11,7 +11,7 @@ test('network integrations use fixed native endpoints while local features stay 
   assert.doesNotMatch(cargo, /sqlx|postgres|aws-sdk/);
   // Network actions require an authorized Repertica session or a separate, explicit local operation.
   const sources = readdirSync(new URL('../src-tauri/src/', import.meta.url)).filter(file => file.endsWith('.rs'));
-  for (const file of sources.filter(file => !['ai_studio.rs', 'auction_online.rs', 'studio_download.rs', 'site_catalog.rs', 'site_pilot.rs'].includes(file))) {
+  for (const file of sources.filter(file => !['ai_studio.rs', 'auction_online.rs', 'studio_download.rs', 'site_catalog.rs', 'site_collections.rs', 'site_pilot.rs'].includes(file))) {
     assert.doesNotMatch(get('src-tauri/src/' + file), /reqwest|rustls/, file);
   }
   // AI: only the /ai path of the Studio origin (loopback in debug builds), never OpenAI and never a key.
@@ -30,6 +30,15 @@ test('network integrations use fixed native endpoints while local features stay 
   assert.match(siteCatalog, /client\.get\(url\)\.bearer_auth\(bearer\)/);
   assert.match(siteCatalog, /session\.is_current\(revision\)/);
   assert.doesNotMatch(siteCatalog, /\.post\(|\.put\(|\.patch\(|\.delete\(|\.redirect\(|https?:\/\//);
+  // A fresh limited grant is the only credential allowed on the artist site.
+  const collections = get('src-tauri/src/site_collections.rs');
+  assert.match(collections, /e\.studio == auction_online::STUDIO_ORIGIN/);
+  assert.match(collections, /auction_online::http_client\(&endpoints\)/);
+  assert.match(collections, /\/id\/api\/desktop\/archive\/v1\/site-collections/);
+  assert.match(collections, /https:\/\/www\.mirkolancerotto\.it\/api\/studio\/collections/);
+  assert.match(collections, /\.post\(SERVICE\)\s*\.bearer_auth\(grant\)/);
+  assert.match(collections, /session\.is_current\(revision\)/);
+  assert.doesNotMatch(collections, /keyring|\.redirect\(|\.put\(|\.patch\(|\.delete\(/);
   const receiver = get('src-tauri/src/studio_download/automatic.rs');
   assert.match(receiver, /\/api\/desktop\/archive\/v1\/artworks/);
   assert.match(receiver, /auction_online::http_client\(&endpoints\)/);
