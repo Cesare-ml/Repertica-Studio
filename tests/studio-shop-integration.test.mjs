@@ -92,3 +92,35 @@ test('ordinary releases keep the shop commands, separate storage and account res
     assert.doesNotMatch(assets,/runtime-v1|preview-v1|node[.]exe|shop[\\/]/i);
   }
 });
+
+// The installer leaves provisioned packages on disk. A new pin must not silently
+// strand an older installation. Keep this release check independent of the current
+// pin names and order. The real package and account mapping stay off the build host.
+test('Studio upgrades keep support for previously provisioned shop packages',()=>{
+  const read=name=>readFileSync(new URL('../src-tauri/src/'+name,import.meta.url),'utf8');
+  const runtime=read('studio_shop/runtime.rs');
+  const pins=new Map(Array.from(runtime.matchAll(/const\s+(\w+)\s*:\s*&str\s*=\s*"([0-9a-f]{64})"/g),
+    ([,name,digest])=>[name,digest]));
+  const loader=runtime.match(/fn from_profile\([\s\S]*?\n    \}/)?.[0] ?? '';
+  const accepted=new Set(Array.from(loader.matchAll(/Self::load\(\s*profile\s*,\s*(\w+)\s*,?\s*\)/g),
+    ([,name])=>pins.get(name)));
+  for(const digest of [
+    '5343b17a3b5867fb0c46686a07268af01b47dbe6da66dce26050afadf0d19671',
+    '4b4962e7ce2590cc986dfecc538ce823f9456bdc03defb356e5a73e09d2c2366',
+    'ebad1bae87b968463b8edde9b8ac383c82edf915fc836eaa8f1f81bc23f68255',
+    '5648aab97533d42c13c95d73aefc500bd332fa8cb0827829de87367f36a563f7',
+  ]) assert.ok(accepted.has(digest),'Upgrade drops support for package '+digest.slice(0,8));
+  assert.match(runtime,/Runtime::from_profile\(&dir\)/);
+  assert.match(runtime,/m\.protocol\s*!=\s*1\b/);
+});
+
+test('upgrades preserve the private storage path and check the same verified account',()=>{
+  const read=name=>readFileSync(new URL('../src-tauri/src/'+name,import.meta.url),'utf8');
+  const core=read('studio_shop.rs');
+  assert.match(core,/const PROFILE: &str = "it\.repertica\.studio\.shoplab"/);
+  assert.match(core,/join\("preview-v1"\)/);
+  assert.match(core,/primary && !locked && owner && archive_matches/);
+  const pilot=read('site_pilot.rs');
+  assert.match(pilot,/shop_owner\(response\.status, &response\.body, &bearer, &pack\.manifest\.owner\)/);
+  assert.match(pilot,/permitted\(status, response\) && auction_online::account_binding\(bearer\)\.as_deref\(\) == Some\(owner\)/);
+});
