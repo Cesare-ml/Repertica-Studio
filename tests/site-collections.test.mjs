@@ -203,3 +203,22 @@ test('snapshot rejects ambiguous IDs, malformed texts and unrelated image hosts'
   item.draft.title.it = null;
   assert.throws(() => collections.readSnapshot(input));
 });
+
+test('a background check cannot drop pending edits in the same session or retain them on account switch', async () => {
+  const { SessionMenuAccess } = await import('../src/app/session-menu-access.ts');
+  const changes = [];
+  let allowed = true;
+  const access = new SessionMenuAccess(async () => allowed, visible => changes.push(visible));
+  await access.refresh(1, true);
+  allowed = false;
+  const pending = access.refresh(1, true);
+  await access.refresh(1, true, true);
+  await pending;
+  assert.deepEqual(changes, [true]);
+  await access.refresh(2, true, true);
+  assert.deepEqual(changes, [true, false]);
+  allowed = true;
+  await access.refresh(3, true);
+  await access.refresh(3, false, true);
+  assert.deepEqual(changes, [true, false, true, false]);
+});

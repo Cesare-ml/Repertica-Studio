@@ -186,9 +186,13 @@ export class AppComponent implements OnInit, OnDestroy {
       this.change.markForCheck();
     });
   private readonly refreshCollections = () => void this.collectionsAccess.refresh(
-    this.auctionOnline.sessionRevision, navigator.onLine && this.auctionOnline.status.signedIn);
+    this.auctionOnline.sessionRevision, this.auctionOnline.status.signedIn,
+    !!(this.collectionsEditor?.dirty || this.collectionsEditor?.busy));
   private collectionSession?: { unsubscribe(): void };
-  closeCollections(): void { this.showSection('artworks'); }
+  closeCollections(): void {
+    this.showSection('artworks');
+    this.refreshCollections();
+  }
 
   shopVisible = false;
   private readonly shopAccess = new StudioShopAccess(

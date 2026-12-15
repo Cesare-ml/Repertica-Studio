@@ -19,10 +19,16 @@ export class SessionMenuAccess {
     }
   }
 
-  async refresh(revision: number, signedIn: boolean) {
+  async refresh(revision: number, signedIn: boolean, editing = false) {
     if (this.disposed) return;
     if (!signedIn || this.grantedRevision !== revision) this.hide();
     if (!signedIn) return;
+    // A background menu probe must not discard edits on a connection hiccup.
+    // This never grants a new session. Every operation still checks the server.
+    if (editing && this.grantedRevision === revision) {
+      this.request++;
+      return;
+    }
     const pending = ++this.request;
     let allowed = false;
     try { allowed = await this.verify() === true; } catch { /* No current grant. */ }
