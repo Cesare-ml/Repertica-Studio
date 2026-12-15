@@ -12,7 +12,9 @@ The default installer does not provision the runtime. Never commit or bundle it,
 
 The menu requires the unlocked primary local artist, a compatible archive binding, an authenticated online account matching the private manifest, and a current server authorization for that same session. Editable email and artist fields do not grant access. Logout, locking and switching invalidate access. The two local views cannot invoke archive commands. Only an explicit user selection copies public artwork fields and an image into the test archive.
 
-The pinned manifest identifies the compatible runtime and account binding. The native bridge verifies the exact file set and digests before launching the local service. A missing or invalid package must fail closed. Keep the existing manifest digest and protocol for ordinary Studio upgrades. A planned private runtime change needs a coordinated manifest and compatibility check. Keep its assets separate from release artifacts.
+The pinned manifest identifies the compatible runtime and account binding. The native bridge verifies the exact file set and digests before launching the local service. A missing or invalid package must fail closed. Keep the existing manifest digests and protocol for ordinary Studio upgrades. The current and immediately preceding packages can be checked together by also setting `REPERTICA_PREVIOUS_RUNTIME_PARENT` to a separate test directory. Keep assets separate from release artifacts.
+
+Copying an artwork resolves its price with the same pricing rules as the source archive. Only the resulting amount is stored in the private copy. The artist must explicitly refresh a copy to pick up later price changes.
 
 ## Release checks
 

@@ -64,6 +64,27 @@ fn find(dir: &Path, query: &str) -> Result<Value, String> {
     Ok(json!(results))
 }
 
+// Read the artwork and the artist's rates in one SQLite snapshot. Only the
+// resulting cents belong in the shop, never the artist's private price rules.
+fn snapshot_price(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<i64>> {
+    let method: Option<String> = row.get("artwork_method")?;
+    let default_method: String = row.get("default_method")?;
+    let (price, _) = crate::labor_time::price(&crate::labor_time::PriceInput {
+        width_cm: row.get("width_cm")?,
+        height_cm: row.get("height_cm")?,
+        rate_cm2_cents: row.get("base_price_cm2_cents")?,
+        artist_coefficient: row.get("artist_coefficient")?,
+        own_coefficient: row.get("artist_coefficient_override")?,
+        fixed_price_cents: row.get("fixed_price_cents")?,
+        work_hours: row.get("work_hours")?,
+        hourly_rate_override_cents: row.get("hourly_rate_override_cents")?,
+        method: method.as_deref(),
+        hourly_rate_cents: row.get("hourly_rate_cents")?,
+        default_method: &default_method,
+    });
+    Ok(price)
+}
+
 fn copy(dir: &Path, db: &Database, id: &str) -> Result<(), String> {
     if id.is_empty() || id.len() > 200 {
         return Err(BAD.into());
@@ -73,12 +94,16 @@ fn copy(dir: &Path, db: &Database, id: &str) -> Result<(), String> {
         .prepare(
             "SELECT code,title,year,technique,support,width_cm,height_cm,depth_cm,
         CASE WHEN EXISTS(SELECT 1 FROM sales WHERE artwork_id=artworks.id AND current_sale=1)
-        THEN 'sold' ELSE status END,fixed_price_cents,image_path,title_en
-        FROM artworks WHERE id=?",
+        THEN 'sold' ELSE status END,fixed_price_cents,image_path,title_en,
+        artist_coefficient_override,work_hours,hourly_rate_override_cents,
+        artworks.price_method AS artwork_method,s.price_method AS default_method,
+        s.base_price_cm2_cents,s.artist_coefficient,s.hourly_rate_cents
+        FROM artworks JOIN studio_settings s ON s.singleton=1 WHERE artworks.id=?",
         )
         .map_err(|_| BAD)?;
     let mut cursor = stmt.query([id]).map_err(|_| BAD)?;
     let row = cursor.next().map_err(|_| BAD)?.ok_or(BAD)?;
+    let price = snapshot_price(row).map_err(|_| BAD)?;
     let media: String = row.get(10).map_err(|_| BAD)?;
     let raw = crate::media::read_media_file(dir, &media).map_err(|_| BAD)?;
     let picture =
@@ -102,7 +127,7 @@ fn copy(dir: &Path, db: &Database, id: &str) -> Result<(), String> {
         depth_cm=excluded.depth_cm,status=excluded.status,fixed_price_cents=excluded.fixed_price_cents,
         image_path=excluded.image_path,title_en=excluded.title_en,updated_at=CURRENT_TIMESTAMP",
         params![key,field(0)?,field(1)?,field(2)?,field(3)?,field(4)?,field(5)?,field(6)?,field(7)?,
-            field(8)?,field(9)?,file,field(11)?]).map_err(|_|BAD)?;
+            field(8)?,price,file,field(11)?]).map_err(|_|BAD)?;
     Ok(())
 }
 
@@ -179,6 +204,47 @@ pub async fn shop_artworks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_price_uses_source_rules_and_changes_only_on_a_new_copy() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let archive = crate::db::open(src.path().to_owned()).unwrap();
+        let shop = crate::db::open(dst.path().to_owned()).unwrap();
+        crate::lab_samples::seed(&archive).unwrap();
+        let id = super::super::LAGOON;
+        let select = || copy(src.path(), &shop, id).unwrap();
+        let copied_price = || list(&shop).unwrap()[0]["fixed_price_cents"].as_i64();
+        let source = archive.conn.lock().unwrap();
+        source.execute_batch(
+            "UPDATE studio_settings SET base_price_cm2_cents=20,artist_coefficient=1.5;
+             UPDATE artworks SET width_cm=30,height_cm=40,fixed_price_cents=NULL;",
+        ).unwrap();
+        select();
+        assert_eq!(copied_price(), Some(36_000));
+        let fixed: Option<i64> = source.query_row(
+            "SELECT fixed_price_cents FROM artworks WHERE id=?", [id], |r| r.get(0),
+        ).unwrap();
+        assert_eq!(fixed, None);
+        source.execute("UPDATE artworks SET artist_coefficient_override=2 WHERE id=?", [id]).unwrap();
+        assert_eq!(copied_price(), Some(36_000));
+        select();
+        assert_eq!(copied_price(), Some(48_000));
+        source.execute("UPDATE artworks SET fixed_price_cents=12345 WHERE id=?", [id]).unwrap();
+        select();
+        assert_eq!(copied_price(), Some(12_345));
+        source.execute(
+            "UPDATE artworks SET fixed_price_cents=NULL,artist_coefficient_override=NULL,
+             price_method='time',work_hours=2.5,hourly_rate_override_cents=1800 WHERE id=?", [id],
+        ).unwrap();
+        select();
+        assert_eq!(copied_price(), Some(4_500));
+        source.execute("UPDATE artworks SET work_hours=NULL WHERE id=?", [id]).unwrap();
+        select();
+        assert_eq!(copied_price(), None);
+        assert_eq!(list(&shop).unwrap().as_array().unwrap().len(), 1);
+    }
+
     #[test]
     fn only_a_selected_image_and_public_fields_are_copied() {
         let tmp = tempfile::tempdir().unwrap();
