@@ -1,4 +1,5 @@
-use super::{action, body, read_json, retired_cover, save_linked_work, Action, Cover, Sha256, Digest, Work, MAX_COVER_BYTES, TABLE};
+use super::{action, assets, body, read_json, retired_cover, save_linked_work, save_linked_work_with_assets,
+    save_online_details, Action, Cover, Sha256, Digest, Work, MAX_COVER_BYTES, TABLE};
 use crate::{
     auction_online::{self, AuctionSession, Endpoints},
     commands,
@@ -60,6 +61,7 @@ fn db_error(_: rusqlite::Error) -> String {
 
 pub(crate) fn initialize(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(TABLE).map_err(db_error)?;
+    conn.execute_batch(assets::TABLE).map_err(db_error)?;
     conn.execute_batch(SCHEMA).map_err(db_error)
 }
 
@@ -119,7 +121,7 @@ pub(crate) fn archive_set_receive(db: State<'_, Database>, receive: bool) -> Res
     Ok(())
 }
 
-struct Remote {
+pub(super) struct Remote {
     base: String,
     client: Client,
     bearer: String,
@@ -142,7 +144,7 @@ impl Remote {
         })
     }
 
-    fn get(&self, suffix: &str) -> reqwest::RequestBuilder {
+    pub(super) fn get(&self, suffix: &str) -> reqwest::RequestBuilder {
         self.client.get(format!("{}{suffix}", self.base)).bearer_auth(&self.bearer)
     }
 
@@ -318,6 +320,15 @@ async fn receive_from(db: &Database, session: &AuctionSession, revision: &str, c
         for raw in page.items {
             let work = Work::read(&raw, owner).ok_or("studio_response")?;
             let digest = work.digest()?;
+            if let Some(manifest) = &work.assets {
+                match receive_complete_work(db, session, revision, owner, remote, &raw, &work, &digest, manifest).await {
+                    Ok(true) => *changed += 1,
+                    Ok(false) => {},
+                    Err(error) if error == "studio_cover_unavailable" || error == "studio_size" => image_issue = true,
+                    Err(error) => return Err(error),
+                }
+                continue;
+            }
             let keep_cover = {
                 let conn = db.conn.lock().map_err(|_| "archive_unavailable")?;
                 remote.current(session)?;
@@ -363,6 +374,60 @@ async fn receive_from(db: &Database, session: &AuctionSession, revision: &str, c
             return if image_issue { Err("studio_cover_unavailable".into()) } else { Ok(()) };
         }
     }
+}
+
+async fn receive_complete_work(
+    db: &Database, session: &AuctionSession, revision: &str, owner: i64, remote: &Remote,
+    raw: &Value, work: &Work, digest: &str, manifest: &[assets::Asset],
+) -> Result<bool, String> {
+    let pending = {
+        let conn = db.conn.lock().map_err(|_| "archive_unavailable")?;
+        remote.current(session)?;
+        check_preferences(&conn, revision, remote.account)?;
+        if matches!(plan_work(&conn, owner, work, raw, digest)?, Action::Conflict) { return Ok(false); }
+        let local = linked_work(&conn, owner, work.id)?;
+        assets::pending(&conn, &db.directory, local.as_deref(), manifest)?
+    };
+    let batch = assets::Batch::download(remote, &db.directory, work.id, pending).await?;
+    let mut conn = db.conn.lock().map_err(|_| "archive_unavailable")?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(db_error)?;
+    remote.current(session)?;
+    check_preferences(&tx, revision, remote.account)?;
+    let plan = plan_work(&tx, owner, work, raw, digest)?;
+    let mut retired = Vec::new();
+    match plan {
+        Action::Conflict => { tx.commit().map_err(db_error)?; return Ok(false); }
+        Action::Same if batch.is_empty() => { tx.commit().map_err(db_error)?; return Ok(false); }
+        Action::Same => {
+            let local = linked_work(&tx, owner, work.id)?.ok_or("archive_read_failed")?;
+            let mut primary = false;
+            if let Some(path) = batch.cover() {
+                primary = tx.execute("UPDATE artworks SET image_path=?2,image_media_id=NULL
+                    WHERE id=?1 AND image_path IS (SELECT local_image FROM studio_online_downloads WHERE artwork_id=?1)",
+                    params![local,path]).map_err(db_error)? == 1;
+                if primary {
+                    tx.execute("UPDATE studio_online_downloads SET local_image=?2 WHERE artwork_id=?1",params![local,path]).map_err(db_error)?;
+                }
+            }
+            retired.extend(batch.apply(&tx, &local, primary)?);
+            tx.commit().map_err(db_error)?;
+        }
+        _ => {
+            tx.execute("DELETE FROM studio_archive_reviews WHERE owner_id=?1 AND online_id=?2", params![owner, work.id]).map_err(db_error)?;
+            record_version(&tx, owner, work, false)?;
+            let cover = batch.cover().map(|path| Cover::Stored(path.to_owned())).unwrap_or(Cover::Local);
+            retired.extend(retired_cover(&tx, &plan, &cover)?);
+            let work = if matches!(plan, Action::New) { with_available_code(&tx, work.clone())? } else { work.clone() };
+            let primary = batch.cover().is_some();
+            save_linked_work_with_assets(db, tx, owner, &work, digest, plan, cover, |conn, local| {
+                save_online_details(conn, local, owner, &work, true)?;
+                retired.extend(batch.apply(conn, local, primary)?);
+                Ok(())
+            })?;
+        }
+    }
+    batch.keep(&conn, &db.directory, retired);
+    Ok(true)
 }
 
 #[tauri::command]
@@ -517,15 +582,31 @@ pub(crate) async fn archive_resolve_review(
         return Err("archive_review_changed".into());
     }
     let online_cover = keep_separate || online_fields.iter().any(|name| name == "cover");
-    let bytes = if online_cover { remote.cover(&review.work).await? } else { None };
-    let cover = if online_cover { Cover::downloaded(bytes.as_deref())? } else { Cover::Local };
+    let batch = if let Some(manifest) = &review.work.assets {
+        let pending = {
+            let conn = db.conn.lock().map_err(|_| "archive_unavailable")?;
+            let existing = (!keep_separate).then_some(review.local.id.as_str());
+            let mut pending = assets::pending(&conn, &db.directory, existing, manifest)?;
+            if online_cover { pending.include_cover(manifest); }
+            pending
+        };
+        Some(assets::Batch::download(&remote, &db.directory, online_id, pending).await?)
+    } else { None };
+    let bytes = if online_cover && batch.is_none() { remote.cover(&review.work).await? } else { None };
+    let cover = if online_cover {
+        match &batch {
+            Some(batch) => batch.cover().map(|path| Cover::Stored(path.to_owned())).unwrap_or(Cover::Local),
+            None => Cover::downloaded(bytes.as_deref())?,
+        }
+    } else { Cover::Local };
     commit_review(&db, &revision, remote.account, owner, review, &version, keep_separate, &online_fields, cover,
-        || remote.current(&session))
+        batch, || remote.current(&session))
 }
 
 fn commit_review(
     db: &Database, revision: &str, account: i64, owner: i64, review: Review, version: &str,
-    keep_separate: bool, online_fields: &[String], cover: Cover<'_>, assert_session: impl FnOnce() -> Result<(), String>,
+    keep_separate: bool, online_fields: &[String], cover: Cover<'_>, batch: Option<assets::Batch>,
+    assert_session: impl FnOnce() -> Result<(), String>,
 ) -> Result<ArchiveState, String> {
     let online_id = review.work.id;
     let differences = differences(&review);
@@ -556,7 +637,15 @@ fn commit_review(
     tx.execute("DELETE FROM studio_archive_reviews WHERE owner_id=?1 AND online_id=?2", params![owner, online_id]).map_err(db_error)?;
     record_version(&tx, owner, &review.work, local_choices)?;
     assert_session()?;
-    save_linked_work(db, tx, owner, &work, &review.digest, plan, cover)?;
+    let mut retired: Vec<String> = retired_cover(&tx, &plan, &cover)?.into_iter().collect();
+    let primary = matches!(cover, Cover::Stored(_));
+    save_linked_work_with_assets(db, tx, owner, &work, &review.digest, plan, cover, |conn, local| {
+        save_online_details(conn, local, owner, &review.work, keep_separate)?;
+        if let Some(batch) = &batch { retired.extend(batch.apply(conn, local, primary)?); }
+        Ok(())
+    })?;
+    if let Some(batch) = batch { batch.keep(&conn, &db.directory, retired); }
+    else { for path in retired { media::remove_file_unless_catalogued(&conn, &db.directory, &path); } }
     state(&conn, true, 1, None)
 }
 

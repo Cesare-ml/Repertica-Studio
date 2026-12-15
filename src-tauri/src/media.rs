@@ -208,7 +208,7 @@ fn path_has_live_references(conn: &Connection, relative: &str) -> Result<bool, S
           OR EXISTS(SELECT 1 FROM sale_receipt_attachments WHERE media_path=?1)",
         params![relative], |r| r.get(0),
     ).map_err(err)?;
-    if referenced { return Ok(true); }
+    if referenced || crate::studio_download::assets::references(conn, relative).map_err(err)? { return Ok(true); }
     certificate_uses(conn, relative)
 }
 

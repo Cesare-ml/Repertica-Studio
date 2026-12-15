@@ -63,6 +63,10 @@ export class StudioArchiveService {
   }
 
   async check(immediate = false): Promise<void> {
+    if (this.ready && this.receive === null && this.account.status.signedIn) {
+      await this.configure(true);
+      return;
+    }
     if (!this.ready || !this.receive || !this.account.status.signedIn) {
       const hadOnlineState = this.linked.size || this.reviews.length;
       this.clearOnlineState();

@@ -398,6 +398,7 @@ fn validate_snapshot(path: &Path) -> Result<(i64, [i64; 4], Vec<String>), String
         references.extend(raws.query_map([], |r| r.get::<_, String>(0)).map_err(error)?
             .collect::<Result<Vec<_>, _>>().map_err(error)?);
     }
+    references.extend(crate::studio_download::assets::paths(&conn).map_err(error)?);
     if schema >= 11 {
         validate_installment_schedule(&conn)?;
         let inconsistent: i64 = conn.query_row(
