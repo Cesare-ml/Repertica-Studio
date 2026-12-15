@@ -108,6 +108,8 @@ enum Line {
         numbers: Vec<i64>,
         #[serde(rename = "netUnit", default, skip_serializing_if = "Option::is_none")]
         net_unit: Option<i64>,
+        #[serde(rename = "originalListUnit", default, skip_serializing_if = "Option::is_none")]
+        original_list_unit: Option<i64>,
         #[serde(rename = "studioOriginal")]
         work: Publication,
     },
@@ -167,8 +169,9 @@ impl Line {
         require((1..=MAX_CENTS).contains(&unit) && (1..=999).contains(&qty))?;
         let amount = qty * unit;
         Ok(match self {
-            Self::Original { work, net_unit, .. } => {
+            Self::Original { work, net_unit, original_list_unit, .. } => {
                 require(net_unit.is_none_or(|net| (1..=unit).contains(&net)))?;
+                require(original_list_unit.is_none_or(|price| price > net_unit.unwrap_or(unit) && price <= MAX_CENTS))?;
                 require(work.valid(site) && sku.strip_prefix("ART-") == Some(work.id.as_str())
                     && qty == 1 && numbers.is_empty())?;
                 Product { sku, kind: "original", source: &work.id, size: 1, units: &[1], amount }

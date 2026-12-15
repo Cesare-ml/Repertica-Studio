@@ -13,6 +13,7 @@ export interface ShopLine {
   numbers:number[];
   unitPrices?:number[];
   netUnit?:number;
+  originalListUnit?:number;
   editionSize?:number;
   studioOriginal?:Publication;
   studioSource?:Publication;
@@ -53,6 +54,10 @@ function validLine(line:ShopLine,site:string): boolean {
   if (line.kind==='original' && Object.hasOwn(line,'netUnit')) {
     if(!integer(line.netUnit!,1,line.unit)) return false;
     common.push('netUnit');
+  }
+  if (line.kind==='original' && Object.hasOwn(line,'originalListUnit')) {
+    if(!integer(line.originalListUnit!,(line.netUnit??line.unit)+1,99_999_999)) return false;
+    common.push('originalListUnit');
   }
   if (line.kind==='original') return keys(line,[...common,'studioOriginal']) &&
     validRef(line.studioOriginal,site) && line.sku==='ART-'+line.studioOriginal.id &&
@@ -134,7 +139,7 @@ export function matchLine(line:ShopLine, site:string|null, rows:Iterable<LocalRo
   const title=artwork.title;
   if (line.kind==='original') {
     if (artwork.status!=='available' || currentSale?.(artwork.id)) return {state:'unavailable',title};
-    if (!row.options?.includePrice || !row.options.includeStatus || artwork.fixed_price_cents!==(line.netUnit??line.unit))
+    if (!row.options?.includePrice || !row.options.includeStatus || artwork.fixed_price_cents!==(line.originalListUnit??line.netUnit??line.unit))
       return {state:'changed',title};
   }
   return {state:'matched',title};

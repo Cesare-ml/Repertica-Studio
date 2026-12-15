@@ -105,9 +105,11 @@ pub(crate) fn record(
     let (mut originals,mut prints,mut objects)=(0_i64,0_i64,0_i64);
     for line in &event.lines {
         let (sku,kind,artwork,qty,unit) = match line {
-            Line::Original {sku,work,qty,unit,net_unit,..} => {
+            Line::Original {sku,work,qty,unit,net_unit,original_list_unit,..} => {
                 originals+=*qty;
-                let id=crate::site_queue::review_artwork(archive,q,scope,&work.id,work.revision,Some(net_unit.unwrap_or(*unit)))?;
+                // Verify the published list price while recording the amount actually paid.
+                let listed = original_list_unit.or(*net_unit).unwrap_or(*unit);
+                let id=crate::site_queue::review_artwork(archive,q,scope,&work.id,work.revision,Some(listed))?;
                 // Preserve the unique index for first sales. Only the exact
                 // successor validated by the inbox is a second journal line.
                 // A different publication cannot inherit another work's proof.

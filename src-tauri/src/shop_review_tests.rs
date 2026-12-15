@@ -95,6 +95,11 @@ fn mixed_review_is_atomic_replayable_and_separate_from_the_artist_archive() {
     second["orderId"] = json!(id2);
     second["reference"] = json!(format!("TEST-{id2}"));
     second["seq"] = json!(seq + 1);
+    // The discounted resale still matches the publication at the full list price.
+    second["lines"][0]["originalListUnit"] = json!(32000);
+    second["lines"][0]["unit"] = json!(28800);
+    second["subtotal"] = json!(30900);
+    second["total"] = json!(33400);
     second["reuses"] = json!([
         {"sku":second["lines"][0]["sku"],"unit":1,"previousSeq":seq},
         {"sku":"ED-3","unit":1,"previousSeq":seq},
@@ -109,6 +114,7 @@ fn mixed_review_is_atomic_replayable_and_separate_from_the_artist_archive() {
         review::record(archive, q, &scope, site, id2, seq + 1, &input)
     }).unwrap();
     assert_eq!(read(&reopened)["reviews"]["totals"]["originals"],2);
+    assert_eq!(read(&reopened)["reviews"]["totals"]["total"],70000);
     assert_eq!(changes(&reopened), archive_writes);
     let unchanged: bool = reopened.conn.lock().unwrap().query_row("
         SELECT (SELECT count(*) FROM collectors)=1

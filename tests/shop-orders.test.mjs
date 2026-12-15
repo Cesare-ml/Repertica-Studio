@@ -46,6 +46,25 @@ test('a mixed payment retains the original, numbered copies, object and shipping
   }
 });
 
+test('a discounted original keeps the paid total and matches the published price before discounts and tax',()=>{
+  const copy=structuredClone(page), event=copy.events[0], line=event.lines[0];
+  const work={id:'work',title:'Copy',status:'available',fixed_price_cents:34000};
+  line.originalListUnit=34000;
+  assert.equal(readShopPage(copy,siteId).events[0].total,36600);
+  assert.equal(matchLine(line,siteId,[row],[work]).state,'matched');
+  assert.equal(matchLine(line,siteId,[row],[{...work,fixed_price_cents:32000}]).state,'changed');
+  for (const bad of [0,32000,32000.5,100000000,'34000',null]) {
+    line.originalListUnit=bad;
+    assert.throws(()=>readShopPage(copy,siteId),/shop_invalid/);
+  }
+  line.netUnit=30000;
+  event.vatCents=2000;
+  line.originalListUnit=31000;
+  assert.equal(readShopPage(copy,siteId).events[0].total,36600);
+  event.lines[1].originalListUnit=31000;
+  assert.throws(()=>readShopPage(copy,siteId),/shop_invalid/);
+});
+
 test('only a unique confirmed publication links a work, a print never transfers its source',()=>{
   const work=Object.freeze({id:'work',title:'Copy',status:'available',fixed_price_cents:32000});
   const local=[{...work,id:'different'},work];
