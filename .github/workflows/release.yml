@@ -18,12 +18,17 @@ on:
         required: false
         default: false
         type: boolean
+      apple_silicon_on_intel:
+        description: 'Build only the Apple Silicon package on a macOS Intel runner to complete an existing draft'
+        required: false
+        default: false
+        type: boolean
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 permissions:
   contents: write
 concurrency:
-  group: repertica-release-${{ inputs.tag || github.ref }}
+  group: repertica-release-${{ inputs.apple_silicon_on_intel && format('refs/tags/{0}', inputs.tag) || inputs.tag || github.ref }}
   cancel-in-progress: false
 jobs:
   check:
@@ -70,12 +75,19 @@ jobs:
         shell: bash
         env:
           ONLY_MACOS: ${{ inputs.only_macos }}
+          APPLE_SILICON_ON_INTEL: ${{ inputs.apple_silicon_on_intel }}
         run: |
           set -euo pipefail
           windows='{"name":"Windows","runner":"windows-latest","args":"","target":""}'
           arm='{"name":"macOS Apple Silicon","runner":"macos-15","args":"--target aarch64-apple-darwin","target":"aarch64-apple-darwin"}'
           intel='{"name":"macOS Intel","runner":"macos-15-intel","args":"--target x86_64-apple-darwin","target":"x86_64-apple-darwin"}'
-          if [ "$ONLY_MACOS" = "true" ]; then list="$arm,$intel"; else list="$windows,$arm,$intel"; fi
+          if [ "$APPLE_SILICON_ON_INTEL" = "true" ]; then
+            list='{"name":"macOS Apple Silicon","runner":"macos-15-intel","args":"--target aarch64-apple-darwin","target":"aarch64-apple-darwin"}'
+          elif [ "$ONLY_MACOS" = "true" ]; then
+            list="$arm,$intel"
+          else
+            list="$windows,$arm,$intel"
+          fi
           echo "matrix={\"include\":[$list]}" >> "$GITHUB_OUTPUT"
           echo "Building: $list"
   publish:
@@ -144,6 +156,17 @@ jobs:
           tauriScript: npx tauri
           # The extra config only switches on the signed update packages, which need the private key.
           args: ${{ matrix.args }} --config src-tauri/tauri.release.conf.json
+      - name: Verify the recovered Apple Silicon executable
+        if: inputs.apple_silicon_on_intel
+        shell: bash
+        run: |
+          set -euo pipefail
+          bundle='src-tauri/target/aarch64-apple-darwin/release/bundle/macos'
+          binary=$(find "$bundle" -path '*/Contents/MacOS/repertica-studio' -type f -print -quit)
+          test -n "$binary"
+          test "$(lipo -archs "$binary")" = arm64
+          codesign --verify --strict "$binary"
+
   attest-schema:
     # tauri-action merges the same feed one platform at a time. Attest it only
     # after *all* selected jobs complete, so adding Intel/ARM cannot invalidate
