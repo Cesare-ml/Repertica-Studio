@@ -27,11 +27,13 @@ const SQLITE_COMPANIONS: &[&str] = &["-wal", "-shm", "-journal"];
 /// What belongs to an archive, each with the files SQLite keeps beside it. The database comes
 /// first: if something else holds it open, nothing has been moved yet. The thumbnail cache and
 /// the assistant permissions leave with their archive.
-const PARTS: [(&str, &[&str]); 4] = [
+const PARTS: [(&str, &[&str]); 5] = [
     (DATABASE, SQLITE_COMPANIONS),
     ("media", &[]),
     ("thumbs", &[]),
     ("mcp-control.sqlite", SQLITE_COMPANIONS),
+    // Queued publication decisions belong only to the archive that created them.
+    ("site-pilot.sqlite", SQLITE_COMPANIONS),
 ];
 
 fn error(e: impl std::fmt::Display) -> String {
@@ -229,6 +231,8 @@ mod tests {
             ("media/old.png", "old photo"),
             ("thumbs/old.jpg", "old thumbnail"),
             ("mcp-control.sqlite", "old permissions"),
+            ("site-pilot.sqlite", "old publication queue"),
+            ("site-pilot.sqlite-wal", "old pending changes"),
             ("EBWebView/state", "web view"),
         ] {
             write(&data, name, content);
@@ -284,7 +288,7 @@ mod tests {
             moves += 1;
         }
         // Database and its two companions, photos, thumbnails, permissions, two in, one commit.
-        assert_eq!(moves, 9, "every move should have been interrupted");
+        assert_eq!(moves, 11, "every move should have been interrupted");
     }
 
     #[test]

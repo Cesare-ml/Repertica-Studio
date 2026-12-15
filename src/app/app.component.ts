@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import { ChangeDetectorRef, Component, OnInit } from '@angular/core';
+import { ChangeDetectorRef, Component, isDevMode, OnDestroy, OnInit } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -21,6 +21,11 @@ import type { EditorResult } from './image-edit';
 import { BrochuresComponent } from './brochures.component';
 import { AuctionsComponent } from './auctions.component';
 import { AuctionOnlineService } from './auction-online.service';
+import { StudioShopComponent } from './studio-shop.component';
+import { StudioShopAccess } from './studio-shop-access';
+import { SitePublisher } from './site-publisher';
+import { copyWebsiteCodes } from './site-artwork-codes';
+import { SitePublisherReviewComponent } from './site-publisher-review.component';
 import { SiteCatalogView, type SiteCatalogSnapshot } from './site-catalog-view';
 import { BusinessMailComponent } from './business-mail.component';
 import type { WinnerMailDraft } from './auction-winner-mail';
@@ -78,7 +83,7 @@ export const SETTINGS_TABS: readonly SettingsTabInfo[] = [
   { id: 'ai', label: 'Assistenti IA', title: 'Assistenti IA', description: 'Analisi e testi scritti con l’IA, e collegamento degli assistenti installati sul computer.' },
   { id: 'about', label: 'Aggiornamenti', title: 'Aggiornamenti e informazioni', description: 'Versione installata, aggiornamenti automatici e informazioni sul software.' },
 ];
-type Section = 'overview' | 'artworks' | 'media' | 'collectors' | 'sales' | 'certificates' | 'auctions' | 'brochures' | 'mail' | 'finance' | 'settings';
+type Section = 'overview' | 'shop' | 'artworks' | 'media' | 'collectors' | 'sales' | 'certificates' | 'auctions' | 'brochures' | 'mail' | 'finance' | 'settings';
 const freshFrame = (): ArtworkFrame => ({ height_cm: null, width_cm: null, depth_cm: null, color: null, gilded: false });
 const freshArtwork = (): ArtworkInput => ({
   code: null, title: '', title_en: null, original_language: null, year: null,
@@ -104,11 +109,11 @@ const sourceStatuses: Record<string, string> = { VENDUTA: 'Venduta', DONATA: 'Do
 @Component({
   selector: 'rp-root',
   standalone: true,
-  imports: [CommonModule, FormsModule, ImageDropDirective, StudioArchiveReviewComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent, AiAssistantComponent, AiCostsComponent, AccountsPanelComponent],
+  imports: [CommonModule, FormsModule, ImageDropDirective, StudioArchiveReviewComponent, PaymentPlanComponent, MediaCenterComponent, MediaEditorComponent, BrochuresComponent, AuctionsComponent, BusinessMailComponent, ArtworkViewerComponent, CertificateSheetComponent, CertificateDesignerComponent, AiAssistantComponent, AiCostsComponent, AccountsPanelComponent, SitePublisherReviewComponent, StudioShopComponent],
   templateUrl: './app.component.html',
   styleUrls: ['./app.component.css']
 })
-export class AppComponent implements OnInit {
+export class AppComponent implements OnInit, OnDestroy {
   artworkStatusLabel(artwork: Artwork): string {
     const source = artwork.local_status ?? artwork.source_status;
     const imported = artwork.status === 'archived' && source ? sourceStatuses[source] : undefined;
@@ -163,6 +168,26 @@ export class AppComponent implements OnInit {
     { id: 'finance', label: 'Economia' },
     { id: 'settings', label: 'Impostazioni' }
   ];
+  shopVisible = false;
+  private readonly shopAccess = new StudioShopAccess(
+    () => invoke<unknown>('private_shop_available'),
+    visible => {
+      if (!visible && this.shopVisible) void invoke('private_shop_close').catch(() => undefined);
+      this.shopVisible = visible;
+      const i = this.sections.findIndex(item => item.id === 'shop');
+      if (!visible && i !== -1) this.sections.splice(i, 1);
+      if (visible && i === -1) {
+        const afterSales = this.sections.findIndex(item => item.id === 'sales') + 1;
+        this.sections.splice(afterSales, 0, { id:'shop', label:'Negozio' });
+      }
+      if (!visible && this.section === 'shop') this.navigate('overview');
+      this.change.markForCheck();
+    });
+  private readonly refreshShop = () => void this.shopAccess.refresh(
+    this.auctionOnline.sessionRevision, navigator.onLine && this.auctionOnline.status.signedIn);
+  private readonly hideOfflineShop = () => this.shopAccess.hide();
+  shopDenied() { this.shopAccess.hide(); }
+
   readonly statusLabels = statusLabels;
   language: AppLanguage = 'en';
   systemLanguage: AppLanguage = chooseLanguage(typeof navigator !== 'undefined' ? navigator.language : 'en');
@@ -193,6 +218,27 @@ export class AppComponent implements OnInit {
     revision: this.auctionOnline.sessionRevision,
     online: typeof navigator === 'undefined' || navigator.onLine
   }));
+  // The independent site does not reuse the read-only historical catalog or its state.
+  private publisherEnabled = isDevMode() && isTauri();
+  readonly website = new SitePublisher(request => invoke('site_pilot', { request }), () => ({
+    signedIn: this.publisherEnabled && this.auctionOnline.status.signedIn, revision: this.auctionOnline.sessionRevision,
+    currentSale: id => !!this.salesByArtwork[id],
+    tester: this.auctionOnline.testCapability, online: navigator.onLine, language: this.language
+  }), () => this.change.detectChanges(), confirmed);
+  private publisherInterval?: ReturnType<typeof setInterval>;
+  private publisherSubscription?: { unsubscribe(): void };
+  private publisherSession?: { unsubscribe(): void };
+  private readonly resumePublishing = () => void this.website.tick(true);
+  ngOnDestroy(): void {
+    this.shopAccess.destroy();
+    window.removeEventListener('offline', this.hideOfflineShop);
+    window.removeEventListener('online', this.refreshShop);
+    this.publisherSubscription?.unsubscribe();
+    this.publisherSession?.unsubscribe();
+    clearInterval(this.publisherInterval);
+    window.removeEventListener('online', this.resumePublishing);
+    this.website.destroy();
+  }
   private async refreshSiteCatalog(): Promise<void> {
     const pending = this.siteCatalog.refresh();
     this.change.detectChanges();
@@ -510,7 +556,19 @@ export class AppComponent implements OnInit {
       void this.studioArchive.initialize();
       window.addEventListener('offline', () => { this.siteCatalog.invalidate(); this.change.detectChanges(); });
       window.addEventListener('online', () => { void this.refreshSiteCatalog(); void this.studioArchive.check(true); });
+      if (!this.publisherEnabled) {
+        this.publisherEnabled = await invoke<unknown>('site_pilot_available').catch(() => false) === true;
+      }
+      if (this.publisherEnabled) {
+        this.publisherSubscription = this.auctionOnline.testCapabilityChanges.subscribe(() => this.website.sessionChanged());
+        this.publisherSession = this.auctionOnline.sessionChanges.subscribe(() => this.website.sessionChanged());
+        this.publisherInterval = setInterval(() => void this.website.tick(), 60_000);
+        window.addEventListener('online', this.resumePublishing);
+      }
+      window.addEventListener('online', this.refreshShop);
+      window.addEventListener('offline', this.hideOfflineShop);
       this.auctionOnline.sessionChanges.subscribe(() => {
+        this.refreshShop();
         void this.studioArchive.check();
         void this.refreshSiteCatalog();
         if (!this.ai.ready) this.clearExperimentalUi();
@@ -612,6 +670,19 @@ export class AppComponent implements OnInit {
   goToSettings(tab: SettingsTab): void {
     this.settingsTab = tab === 'ai' && !this.ai.ready ? 'profile' : tab;
     this.navigate('settings');
+  }
+  async visitWebsite(artworkId?: string): Promise<void> {
+    const url = artworkId === undefined ? this.website.origin : this.website.publishedUrl(artworkId);
+    if (!url) return;
+    // The existing native link opener validates web addresses and launches the system browser.
+    try { await api.mailOpenLink(url); }
+    catch {
+      if (this.website.origin) this.errorMessage = this.website.text('browserFailed');
+      this.change.detectChanges();
+    }
+  }
+  websiteArtworkTitle(artworkId: string): string | undefined {
+    return this.artworks.find(work => work.id === artworkId)?.title;
   }
   // ---------------------------------------------------------------- mail
   badge(count: number): string { return badgeText(count); }
@@ -715,6 +786,7 @@ export class AppComponent implements OnInit {
     this.navigate('mail');
   }
   navigate(section: Section): void {
+    if (section === 'shop' && !this.shopVisible) return;
     this.section = section;
     if (section === 'mail') this.mailVisited = true;
     this.mediaOpenId = null;
@@ -932,6 +1004,19 @@ export class AppComponent implements OnInit {
     }
     this.change.detectChanges();
   }
+  copyingWebsiteCodes = false;
+  async copySelectedWebsiteCodes(): Promise<void> {
+    if (this.busy || this.copyingWebsiteCodes) return;
+    this.copyingWebsiteCodes = true;
+    this.notice = this.errorMessage = '';
+    const result = await copyWebsiteCodes(this.pickedArtworks, text => navigator.clipboard.writeText(text));
+    this.copyingWebsiteCodes = false;
+    if (this.section === 'artworks') {
+      if (result === 'codesCopied') this.notice = this.website.text(result);
+      else this.errorMessage = this.website.text(result);
+    }
+    this.change.detectChanges();
+  }
   get currentTitle(): string {
     return this.tr(this.sections.find(item => item.id === this.section)?.label ?? 'Repertica Studio');
   }
@@ -1022,6 +1107,7 @@ export class AppComponent implements OnInit {
         api.listSaleReceipts(), api.listSaleBalances(), api.receiptYearOverview(this.financeYear),
         invoke<ArtworkTransfer[]>('list_artwork_transfers')
       ]);
+      this.website.archiveChanged();
       this.artworks=artworks; this.collectors=collectors; this.sales=sales; this.certificates=certificates;
       if (this.auctionOnline.status.signedIn) { this.siteCatalog.invalidate(); void this.refreshSiteCatalog(); }
       this.overview=overview; this.dataPath=dataPath; this.expenses=expenses; this.finances=finances; this.transfers=transfers;
@@ -1173,7 +1259,9 @@ export class AppComponent implements OnInit {
     if (this.busy || this.restoreCandidate !== candidate) return;
     this.busy = true; this.errorMessage = ''; this.notice = '';
     try {
+      if (this.publisherEnabled) this.website.invalidate();
       this.lastRestore = await api.restoreBackup(candidate.directory);
+      if (this.publisherEnabled) this.website.invalidate();
       this.thumbnails = {};
       this.collectorThumbs = {};
       this.closeGallery();

@@ -17,3 +17,7 @@ Thumbs.db
 *.zip
 *.bak
 .local-import/
+/shop/
+/runtime-v1/
+/preview-v1/
+node.exe

@@ -99,6 +99,20 @@ impl AuctionSession {
         session
     }
 
+    pub(crate) fn matches_pilot_account(&self, revision: u64, account: &str) -> bool {
+        self.revision() == revision && self.bearer().and_then(|b| account_binding(&b)).as_deref() == Some(account)
+            && self.revision() == revision
+    }
+
+    pub(crate) fn signed_in_as(&self, id: i64) -> bool {
+        self.bearer().as_deref().and_then(account_id) == Some(id)
+    }
+
+    pub(crate) fn shop_candidate(&self) -> bool {
+        crate::studio_shop::runtime::installed().is_some_and(|pack|
+            self.matches_pilot_account(self.revision(), &pack.manifest.owner))
+    }
+
     pub(crate) fn revision(&self) -> u64 { self.generation.load(Ordering::SeqCst) }
     pub(crate) fn is_current(&self, revision: u64) -> bool {
         self.revision() == revision && self.bearer().is_some() && self.revision() == revision
@@ -148,7 +162,7 @@ impl AuctionSession {
         }
     }
 
-    fn sign_out(&self) {
+    pub(crate) fn sign_out(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.forget();
     }
@@ -190,7 +204,7 @@ pub(crate) fn account_id(bearer: &str) -> Option<i64> {
 }
 
 /// Keep the token native and expose only a stable binding to its account.
-fn account_binding(bearer: &str) -> Option<String> {
+pub(crate) fn account_binding(bearer: &str) -> Option<String> {
     let sub = account_subject(bearer)?;
     let mut hash=Sha256::new();
     hash.update(b"repertica-desktop-gallery-account-v1\0");
@@ -728,15 +742,18 @@ pub(crate) async fn send_image(client: &reqwest::Client, endpoints: &Endpoints, 
 // Commands
 
 #[tauri::command]
-pub async fn auction_connection_status(session: tauri::State<'_, AuctionSession>) -> Result<ConnectionStatus,String> {
+pub async fn auction_connection_status(app: tauri::AppHandle, session: tauri::State<'_, AuctionSession>) -> Result<ConnectionStatus,String> {
     if let Some(endpoints)=Endpoints::current(){let _=refresh_if_needed(&session,&endpoints).await;}
+    if !session.shop_candidate() { crate::studio_shop::revoke(&app); }
     Ok(status_of(&session))
 }
 
 #[tauri::command]
-pub async fn auction_sign_out(session: tauri::State<'_, AuctionSession>) -> Result<ConnectionStatus,String> {
+pub async fn auction_sign_out(app: tauri::AppHandle, session: tauri::State<'_, AuctionSession>) -> Result<ConnectionStatus,String> {
     let endpoints=Endpoints::current().ok_or_else(||"auctions_not_available".to_string())?;
-    let previous=session.end_and_remove_credential(&endpoints.studio)?;
+    let previous=session.end_and_remove_credential(&endpoints.studio);
+    crate::studio_shop::revoke(&app);
+    let previous=previous?;
     if let (Some(credential),Ok(client))=(previous,http_client(&endpoints)) {
         // Local logout is immediate even when the service is offline; revoke remotely when reachable.
         let _=device_grant(&client,&endpoints,&credential,true).await;
@@ -794,9 +811,10 @@ pub(crate) async fn sign_in_flow(session: &AuctionSession, endpoints: &Endpoints
 }
 
 #[tauri::command]
-pub async fn auction_sign_in(session: tauri::State<'_, AuctionSession>, accounts: tauri::State<'_, crate::accounts::Accounts>)
+pub async fn auction_sign_in(app: tauri::AppHandle, session: tauri::State<'_, AuctionSession>, accounts: tauri::State<'_, crate::accounts::Accounts>)
     -> Result<ConnectionStatus, String> {
     let endpoints = Endpoints::current().ok_or_else(|| "auctions_not_available".to_string())?;
+    crate::studio_shop::revoke(&app);
     let claim = |online: i64| accounts.claim_online_account(online, |artist| {
         let stored = crate::auction_device_session::load_for(&endpoints.studio, artist).ok().flatten()?;
         account_id(&stored.refresh_token)

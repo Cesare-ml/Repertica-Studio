@@ -7,7 +7,12 @@
 .brand span{display:block;letter-spacing:3.1px;font-size:9px;margin-top:7px;color:#6c7b76;font-weight:700}
 .side-caption,.eyebrow{font-size:10px;letter-spacing:1.7px;font-weight:800;color:#8d938d;margin:0 0 12px}
 .side-caption{margin-left:17px}
-nav{display:flex;flex-direction:column;gap:5px}
+nav{display:flex;flex-direction:column;gap:5px;overflow-y:auto;min-height:0}
+nav button{flex-shrink:0}
+.nav-icon.nav-icon--shop{background-color:transparent;position:relative}
+.nav-icon--shop::before,.nav-icon--shop::after{content:'';position:absolute;box-sizing:border-box;border:1.6px solid currentColor}
+.nav-icon--shop::before{inset:6px 2px 1px;border-radius:2px 2px 4px 4px}
+.nav-icon--shop::after{inset:1px 6px 11px;border-bottom:0;border-radius:6px 6px 0 0}
 .archive-sync-icon{display:inline-grid;place-items:center;vertical-align:middle;margin-inline:.35rem;width:1.15rem;height:1.15rem;border-radius:50%;font-size:.77rem;line-height:1;background:#e4eee6;color:#285d45}
 nav button{display:flex;align-items:center;gap:13px;width:100%;border:0;background:transparent;color:#5c6764;text-align:left;padding:13px 16px;border-radius:11px;font-size:13px;font-weight:600;transition:background .16s}
 nav button{position:relative}
@@ -168,6 +173,12 @@ td.money{color:#234f3c;font-weight:700;font-variant-numeric:tabular-nums}
 .backup-field{margin:16px 0}
 .backup-field strong{font-size:11px;color:#536b5b;display:block;margin-bottom:9px}
 .backup-actions{display:flex;flex-wrap:wrap;align-items:center;gap:9px;margin:14px 0}
+.website-help{margin:0 0 16px;padding:12px 16px;border:1px solid #dce5de;border-radius:10px;background:#f8faf7;color:#314f3e;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.website-help summary{cursor:pointer;font-weight:600}
+.website-help p{margin:8px 0}
+.website-controls{display:flex;gap:5px 8px;align-items:center;flex-wrap:wrap;min-width:145px;max-width:210px}
+.website-controls [role=status]{width:100%;line-height:1.45}
+.website-controls .confirmed{color:#2c6a3e;font-weight:700}
 .backup-result{padding:15px;border-radius:10px;background:#edf5ed;border:1px solid #cde4d1;margin:15px 0}
 .backup-result>strong{color:#326447;font-size:12px}
 .backup-result .path{background:#fff;margin:10px 0}
@@ -506,7 +517,7 @@ td.money{color:#234f3c;font-weight:700;font-variant-numeric:tabular-nums}
 .raw-badge{display:inline-block;margin-left:6px;font-size:10px;font-weight:700;padding:2px 6px;border-radius:5px;background:#e6ece7;color:#37574a;vertical-align:middle}
 .pick{width:38px;padding-right:0;text-align:center}
 .pick input{width:16px;height:16px;cursor:pointer;accent-color:#37574a}
-.bulk-bar{display:flex;align-items:center;gap:12px;margin:0 0 12px;padding:10px 16px;background:#f3f4f0;border:1px solid #e5e8e1;border-radius:10px;font-size:13px}
+.bulk-bar{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:0 0 12px;padding:10px 16px;background:#f3f4f0;border:1px solid #e5e8e1;border-radius:10px;font-size:13px}
 
 /* Account welcome: optional online services, local archive always available. */
 .welcome-screen{min-height:100vh;position:relative;display:grid;place-items:center;padding:32px 32px 90px;background:linear-gradient(135deg,#e4ece3,#f8f8f5 65%);box-sizing:border-box}

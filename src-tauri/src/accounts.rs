@@ -543,6 +543,10 @@ impl Accounts {
 fn restart(app: &AppHandle) -> Result<(), String> {
     drop(app.state::<Database>().conn.lock().map_err(text)?);
     // Requested, not forced: the event loop ends the process, so no command can be left waiting on it.
+    // A restart ends the in-memory session, leaving the artist’s own vault entry intact.
+    app.state::<Accounts>().locked.store(true, Ordering::SeqCst);
+    app.state::<crate::auction_online::AuctionSession>().sign_out();
+    crate::studio_shop::revoke(app);
     app.request_restart();
     Ok(())
 }

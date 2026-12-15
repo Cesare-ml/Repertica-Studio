@@ -47,6 +47,16 @@ mod auction_bid_cache;
 mod auction_device_session;
 mod site_certificates;
 mod site_catalog;
+mod site_queue;
+mod site_pilot;
+mod shop_inbox;
+mod studio_shop;
+mod lab_samples;
+
+#[tauri::command]
+fn site_pilot_available() -> bool {
+    studio_shop::runtime::installed().is_some()
+}
 
 /// Background work that reads or changes the archive on its own starts only once the account is open.
 pub(crate) fn start_services(app: &tauri::AppHandle) {
@@ -78,6 +88,13 @@ pub fn run() {
             studio_download::automatic::archive_resolve_review,
             studio_download::auction_artwork_identity,
             site_catalog::site_catalog_snapshot,
+            site_pilot_available,
+            site_pilot::site_pilot,
+            site_pilot::private_shop_available,
+            site_pilot::private_shop_pilot,
+            site_pilot::private_shop_close,
+            studio_shop::shop_window,
+            studio_shop::artworks::shop_artworks,
             business_mail::mail_list_accounts,
             business_mail::mail_save_account,
             business_mail::mail_remove_account,
@@ -278,6 +295,7 @@ pub fn run() {
             if let (Some(name), Some(window)) = (accounts.title_name(), app.get_webview_window("main")) {
                 window.set_title(&format!("Repertica Studio — {name}"))?;
             }
+            studio_shop::runtime::discover(app.handle());
             let locked = accounts.is_locked();
             app.manage(database);
             app.manage(accounts);
@@ -288,11 +306,19 @@ pub fn run() {
             }
             Ok(())
         })
+        .on_window_event(|window, event| {
+            use tauri::Manager;
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                studio_shop::revoke(window.app_handle());
+            }
+        })
         .invoke_handler(move |invoke| {
             use tauri::Manager;
             // While an account is locked the window can only ask to open it or to switch.
-            let allowed = invoke.message.webview_ref().try_state::<accounts::Accounts>()
-                .is_none_or(|accounts| accounts.permits(invoke.message.command()));
+            // The local storefront and desk have no native archive privileges.
+            let allowed = invoke.message.webview_ref().label() == "main"
+                && invoke.message.webview_ref().try_state::<accounts::Accounts>()
+                .is_some_and(|accounts| accounts.permits(invoke.message.command()));
             if !allowed {
                 invoke.resolver.reject("account_locked");
                 return true;

@@ -11,7 +11,7 @@ test('network integrations use fixed native endpoints while local features stay 
   assert.doesNotMatch(cargo, /sqlx|postgres|aws-sdk/);
   // Network actions require an authorized Repertica session or a separate, explicit local operation.
   const sources = readdirSync(new URL('../src-tauri/src/', import.meta.url)).filter(file => file.endsWith('.rs'));
-  for (const file of sources.filter(file => !['ai_studio.rs', 'auction_online.rs', 'studio_download.rs', 'site_catalog.rs'].includes(file))) {
+  for (const file of sources.filter(file => !['ai_studio.rs', 'auction_online.rs', 'studio_download.rs', 'site_catalog.rs', 'site_pilot.rs'].includes(file))) {
     assert.doesNotMatch(get('src-tauri/src/' + file), /reqwest|rustls/, file);
   }
   // AI: only the /ai path of the Studio origin (loopback in debug builds), never OpenAI and never a key.
@@ -35,6 +35,22 @@ test('network integrations use fixed native endpoints while local features stay 
   assert.match(receiver, /auction_online::http_client\(&endpoints\)/);
   assert.match(receiver, /auction_online::refresh_if_needed\(session, &endpoints\)/);
   assert.doesNotMatch(receiver, /\/auth\/login|\.post\(|\.put\(|\.patch\(|\.delete\(/);
+  // Ordinary updates carry the integration. A missing runtime or wrong identity
+  // must never grant access to either the archive or local shopping operations.
+  const pilot = get('src-tauri/src/site_pilot.rs');
+  const entry = get('src-tauri/src/lib.rs').replaceAll('\r\n','\n');
+  for (const item of ['mod site_queue;', 'mod site_pilot;', 'site_pilot::site_pilot,']) {
+    assert.ok(entry.includes(item));
+  }
+  assert.match(entry, /studio_shop::runtime::installed\(\).is_some\(\)/);
+  assert.match(entry, /webview_ref\(\).label\(\) == "main"/);
+  assert.match(entry, /accounts.permits\(invoke.message.command\(\)\)/);
+  assert.match(pilot, /crate::studio_shop::eligible\(&app\)/);
+  assert.match(pilot, /shop_owner\(response.status, &response.body, &bearer, &pack.manifest.owner\)/);
+  for (const marker of ['.https_only(true)', 'reqwest::redirect::Policy::none()', '.resolve_to_addrs(',
+    '.no_proxy()', '"/api/artist/test-capability"', 'keyring::Entry', '"X-Catalog-Site"']) {
+    assert.ok(pilot.includes(marker), marker);
+  }
   const online = get('src-tauri/src/auction_online.rs');
   assert.match(online, /\.https_only\(endpoints\.secure\(\)\)/);
   assert.match(online, /reqwest::redirect::Policy::none\(\)/);
@@ -311,4 +327,14 @@ test('the release build can load its styles under the strict CSP', () => {
   assert.deepEqual(conf.app.security.dangerousDisableAssetCspModification, ['style-src']);
   assert.match(conf.app.security.csp, /script-src 'self';/);
   assert.doesNotMatch(conf.app.security.csp, /script-src[^;]*unsafe-inline/);
+});
+
+test('MCP does not expose the tester publisher or its private queue and credential', () => {
+  const files = readdirSync(new URL('../src-tauri/src/', import.meta.url))
+    .filter(file => /^mcp(?:_.*)?[.]rs$/.test(file));
+  assert.ok(files.includes('mcp.rs'));
+  for (const file of files) {
+    assert.doesNotMatch(get('src-tauri/src/' + file),
+      /site_pilot|site_queue|site-pilot[.]sqlite|repertica-studio-site-pilot|\/v1\/publisher\//, file);
+  }
 });

@@ -107,6 +107,8 @@ jobs:
         with:
           workspaces: src-tauri
       - run: npm install --no-audit --no-fund
+      - name: Check integrated shop access and update compatibility
+        run: node --experimental-strip-types --import ./tests/ts-resolve.mjs --test tests/studio-shop-integration.test.mjs tests/private-shop.test.mjs
       - run: npm run prepare:icons
       - name: Add the public key to the release configuration
         # The bundler reads the key from the configuration (the Rust build reads it from the environment).

@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "siteId": "sample-site",
+  "test": true,
+  "events": [
+    {
+      "seq": 6,
+      "createdAt": 1750000000000,
+      "orderId": "00000000-0000-4000-8000-000000000001",
+      "reference": "TEST-00000000-0000-4000-8000-000000000001",
+      "currency": "EUR",
+      "subtotal": 34100,
+      "shipping": 2500,
+      "total": 36600,
+      "lines": [
+        {
+          "sku": "ART-55555555555555555555555555555555",
+          "kind": "original",
+          "unit": 32000,
+          "qty": 1,
+          "numbers": [],
+          "studioOriginal": {
+            "siteId": "sample-site",
+            "id": "55555555555555555555555555555555",
+            "revision": 1
+          }
+        },
+        {
+          "sku": "ED-3",
+          "kind": "print",
+          "unit": 700,
+          "qty": 2,
+          "numbers": [
+            1,
+            2
+          ],
+          "studioSource": {
+            "siteId": "sample-site",
+            "id": "55555555555555555555555555555555",
+            "revision": 1
+          },
+          "editionSize": 3
+        },
+        {
+          "sku": "3D",
+          "kind": "object",
+          "unit": 700,
+          "qty": 1,
+          "numbers": []
+        }
+      ]
+    }
+  ],
+  "nextCursor": 6,
+  "hasMore": false
+}

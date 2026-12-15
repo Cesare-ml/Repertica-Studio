@@ -1,0 +1,146 @@
+<section class="shop" aria-labelledby="shop-title">
+  <header class="toolbar">
+    <div>
+      <div class="row heading">
+        <h2 id="shop-title">{{ heading }}</h2>
+        <span class="badge private">Anteprima privata</span>
+      </div>
+      <p>La prova resta su questo PC. Pagamenti, rimborsi ed email sono simulati.</p>
+    </div>
+    @if (publisher.ready && !working) {
+      <div class="row actions">
+        <button type="button" [disabled]="busy" (click)="open(true)">Gestisci negozio</button>
+        <button class="primary" type="button" [disabled]="busy" (click)="open(false)">Apri vetrina ↗</button>
+      </div>
+    }
+  </header>
+
+  @if (working || !publisher.ready) {
+    <div class="panel setup">
+      @if (working) {
+        <p role="status">Preparazione della vetrina e degli ordini di prova…</p>
+      } @else {
+        <p role="alert">{{ error || 'Il negozio di prova non è disponibile.' }}</p>
+        <button class="primary" type="button" (click)="connect()">Riprova</button>
+      }
+    </div>
+  } @else {
+    <div class="switcher">
+      <nav aria-label="Sezioni del negozio">
+        <button type="button" [attr.aria-pressed]="selectedTab === 'works'" (click)="selectedTab='works'">
+          Opere <span aria-hidden="true">{{ works.length }}</span>
+        </button>
+        <button type="button" [attr.aria-pressed]="selectedTab === 'orders'"
+          (click)="selectedTab='orders'; sync()">Ordini</button>
+      </nav>
+      <button type="button" class="text" [disabled]="busy" (click)="sync()">
+        {{ publisher.busy || pending === 'sync' ? 'Sincronizzazione…' : 'Sincronizza' }}
+      </button>
+    </div>
+    @if (error) { <p class="warning" role="alert">{{ error }}</p> }
+    @if (publisher.error; as problem) {
+      <div class="row warning" role="alert">
+        <span>{{ publisher.text(problem) }}</span>
+        <button type="button" [disabled]="busy" (click)="sync()">Riprova</button>
+      </div>
+    }
+    @if (pending === 'open') { <p role="status">Apertura in corso…</p> }
+    @if (selectedTab === 'works') {
+      <section class="panel archive" aria-labelledby="shop-search-title">
+        <div class="search">
+          <div>
+            <h3 id="shop-search-title">Scegli dall’archivio di Studio</h3>
+            <p>Copia una singola opera o aggiorna la copia esistente. L’originale resta invariato.</p>
+          </div>
+          <div class="row field">
+            <input type="search" #searchBox aria-label="Titolo o codice" placeholder="Titolo o codice dell’opera"
+              maxlength="160" [value]="query" (input)="query=searchBox.value; results=null"
+              (keydown.enter)="$event.preventDefault(); find()">
+            <button type="button" (click)="find()" [disabled]="busy || !query.trim()">
+              {{ pending === 'search' ? 'Cerco…' : 'Cerca' }}
+            </button>
+            @if (results) {
+              <button type="button" class="text" [disabled]="busy" (click)="clearSearch(); searchBox.focus()">Chiudi</button>
+            }
+          </div>
+        </div>
+        @if (results) {
+          <div class="matches">
+            @for (work of results; track work.id) {
+              <div class="row result">
+                <div>
+                  <strong>{{ work.title }}</strong>
+                  <small>{{ work.code }} @if (work.year) { · {{ work.year }} }</small>
+                </div>
+                <button type="button" [disabled]="busy" (click)="copy(work)">Copia o aggiorna</button>
+              </div>
+            } @empty {
+              <p role="status">Nessuna opera con copertina trovata. Prova con un altro titolo o codice.</p>
+            }
+          </div>
+        }
+        @if (pending === 'copy') { <p class="feedback" role="status">Copia in corso…</p> }
+        @else if (notice) { <p class="feedback" role="status">{{ notice }}</p> }
+      </section>
+
+      <section aria-labelledby="shop-works-title">
+        <h3 id="shop-works-title">Opere per la vetrina</h3>
+        <p>In <strong>Gestisci negozio</strong> puoi collegare le schede del sito, attivare l’acquisto degli originali e creare stampe numerate e oggetti.</p>
+        <div class="cards">
+          @for (work of works; track work.id) {
+            @let visible = publisher.selected(work.id);
+            @let state = publisher.status(work.id);
+            <article class="panel">
+              <div class="image">
+                @if (images.get(work.id); as cover) {
+                  <img [src]="cover" [alt]="work.title">
+                } @else {
+                  <span>{{ work.code }}</span>
+                }
+              </div>
+              <div class="detail">
+                <div class="row meta">
+                  <small>{{ work.code }} @if (work.year) { · {{ work.year }} }</small>
+                  <span class="badge" [class.visible]="visible" [class.conflict]="publisher.conflict(work.id)">
+                    {{ state === publisher.text('published') ? 'In vetrina' : state }}
+                  </span>
+                </div>
+                <h4>{{ work.title }}</h4>
+                <div class="row bottom">
+                  <strong>{{ work.fixed_price_cents ? prices.format(work.fixed_price_cents / 100) : 'Prezzo da definire' }}</strong>
+                  <button type="button" [class.primary]="!visible" [disabled]="busy" (click)="toggle(work)">
+                    {{ visible ? 'Ritira dalla prova' : 'Mostra in vetrina' }}
+                  </button>
+                </div>
+              </div>
+            </article>
+          } @empty {
+            <p class="panel setup">Cerca un’opera nell’archivio per preparare la prima scheda di prova.</p>
+          }
+        </div>
+        @if (works.length) {
+          <p class="hint">Laguna I e Colli I sono esempi. Per provare un acquisto, apri la vetrina e scegli una stampa di Laguna I.</p>
+        }
+      </section>
+    } @else {
+      @if (publisher.shop?.connected) {
+        <rp-shop-inbox [publisher]="publisher" [artworks]="works" language="it" />
+      } @else {
+        <div class="row panel setup">
+          <p role="alert">Gli ordini di prova non sono disponibili.</p>
+          <button type="button" (click)="connect()" [disabled]="busy">Riprova</button>
+        </div>
+      }
+    }
+  }
+</section>
+
+<dialog #question aria-labelledby="shop-confirm-title" aria-describedby="shop-confirm-message"
+  (cancel)="$event.preventDefault(); decide(false)">
+  <h3 id="shop-confirm-title">Conferma operazione di prova</h3>
+  <p id="shop-confirm-message">{{ prompt }}</p>
+  <div class="row actions">
+    <button type="button" autofocus (click)="decide(false)">Annulla</button>
+    <button type="button" class="primary" (click)="decide(true)">Conferma</button>
+  </div>
+</dialog>

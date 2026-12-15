@@ -40,6 +40,7 @@ export class AuctionOnlineService {
   /** null until the server confirms the signed-in account's test-auction permission. */
   testCapability: boolean | null = null;
   publicationCurrencies: AuctionCurrency[] = ['EUR'];
+  readonly testCapabilityChanges = new Subject<void>();
   publications: PendingPublication[] = [];
   pendingChange: PendingAuctionChange | null = null;
   cache: AuctionCache | null = null;
@@ -273,6 +274,7 @@ export class AuctionOnlineService {
     if (!this.status.signedIn || revision !== this.sessionRevision) throw new Error('sign_in_required');
     this.testCapability = allowed;
     this.publicationCurrencies = advertisedAuctionCurrencies((response.body as Record<string, unknown>)['currencies']);
+    this.testCapabilityChanges.next();
     return allowed;
   }
 
